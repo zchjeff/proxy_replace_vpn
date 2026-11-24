@@ -1,0 +1,23 @@
+{{define "page"}}
+<h1>连接日志(S10)</h1>
+<div class="card">
+  <table>
+    <tr><th>#</th><th>用户</th><th>通道</th><th>云</th><th>开始</th><th>结束</th><th>下行</th><th>上行</th></tr>
+    {{range .Logs}}
+    <tr>
+      <td class="muted">{{.ID}}</td>
+      <td>{{.UserName}}</td>
+      <td><code>{{.ChannelID}}</code></td>
+      <td>{{.CloudID}}</td>
+      <td>{{fmtTime .StartedAt}}</td>
+      <td>{{if .EndedAt}}{{fmtTime .EndedAt}}{{else}}<span class="badge on">在线</span>{{end}}</td>
+      <td>{{fmtBytes .BytesIn}}</td>
+      <td>{{fmtBytes .BytesOut}}</td>
+    </tr>
+    {{else}}
+    <tr><td colspan="8" class="muted">暂无记录</td></tr>
+    {{end}}
+  </table>
+  <p class="muted">最近 200 条;客户端只显示本地端口+通道名+所属云,这里才是完整留痕。</p>
+</div>
+{{end}}

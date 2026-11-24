@@ -188,6 +188,8 @@ CREATE TABLE IF NOT EXISTS packages (
   created_at INTEGER NOT NULL
 );
 `,
+	// v2:控制台管理员标记
+	`ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func (s *Store) migrate() error {
@@ -254,6 +256,7 @@ type User struct {
 	PasswordHash string `json:"-"`
 	TOTPSecret   string `json:"-"`
 	Status       string `json:"status"`
+	IsAdmin      bool   `json:"is_admin"`
 }
 
 type CloudPolicy struct {
@@ -520,15 +523,17 @@ func (s *Store) UpsertUser(ctx context.Context, name, passwordHash string) (int6
 
 func (s *Store) UserByName(ctx context.Context, name string) (*User, error) {
 	var u User
+	var admin int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, password_hash, totp_secret, status FROM users WHERE name=?`, name).
-		Scan(&u.ID, &u.Name, &u.PasswordHash, &u.TOTPSecret, &u.Status)
+		`SELECT id, name, password_hash, totp_secret, status, is_admin FROM users WHERE name=?`, name).
+		Scan(&u.ID, &u.Name, &u.PasswordHash, &u.TOTPSecret, &u.Status, &admin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	u.IsAdmin = admin != 0
 	return &u, nil
 }
 
@@ -539,16 +544,49 @@ func (s *Store) SetUserStatus(ctx context.Context, userID int64, status string) 
 
 func (s *Store) UserByID(ctx context.Context, userID int64) (*User, error) {
 	var u User
+	var admin int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, password_hash, totp_secret, status FROM users WHERE id=?`, userID).
-		Scan(&u.ID, &u.Name, &u.PasswordHash, &u.TOTPSecret, &u.Status)
+		`SELECT id, name, password_hash, totp_secret, status, is_admin FROM users WHERE id=?`, userID).
+		Scan(&u.ID, &u.Name, &u.PasswordHash, &u.TOTPSecret, &u.Status, &admin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	u.IsAdmin = admin != 0
 	return &u, nil
+}
+
+// SetAdmin 设置/取消管理员标记(控制台登录需要 is_admin=1)。
+func (s *Store) SetAdmin(ctx context.Context, userID int64, admin bool) error {
+	v := 0
+	if admin {
+		v = 1
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE users SET is_admin=? WHERE id=?`, v, userID)
+	return err
+}
+
+// ListUsers 全部用户(控制台用户管理页)。
+func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, name, password_hash, totp_secret, status, is_admin FROM users ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []User
+	for rows.Next() {
+		var u User
+		var admin int
+		if err := rows.Scan(&u.ID, &u.Name, &u.PasswordHash, &u.TOTPSecret, &u.Status, &admin); err != nil {
+			return nil, err
+		}
+		u.IsAdmin = admin != 0
+		out = append(out, u)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) SetTOTP(ctx context.Context, userID int64, secret string) error {
@@ -586,6 +624,70 @@ func (s *Store) Revoke(ctx context.Context, groupID int64, channelRowID int64) e
 	_, err := s.db.ExecContext(ctx,
 		`DELETE FROM grants WHERE group_id=? AND channel_id=?`, groupID, channelRowID)
 	return err
+}
+
+// Group 是授权组。
+type Group struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// ListGroups 全部组。
+func (s *Store) ListGroups(ctx context.Context) ([]Group, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name FROM groups ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Group
+	for rows.Next() {
+		var g Group
+		if err := rows.Scan(&g.ID, &g.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// GroupGrants 是组授权视图(通道名列表)。
+func (s *Store) GroupGrants(ctx context.Context, groupID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT c.channel_id FROM grants g JOIN channels c ON c.id = g.channel_id
+		WHERE g.group_id=? AND c.deleted_at IS NULL ORDER BY c.channel_id`, groupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var cid string
+		if err := rows.Scan(&cid); err != nil {
+			return nil, err
+		}
+		out = append(out, cid)
+	}
+	return out, rows.Err()
+}
+
+// GroupMembers 是组成员用户名。
+func (s *Store) GroupMembers(ctx context.Context, groupID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT u.name FROM user_groups ug JOIN users u ON u.id = ug.user_id
+		WHERE ug.group_id=? ORDER BY u.name`, groupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
 }
 
 // ---- 配置版本 ----
@@ -641,6 +743,68 @@ func (s *Store) CountConnLogs(ctx context.Context, channelID string) (int, error
 	err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM conn_logs WHERE channel_id=?`, channelID).Scan(&n)
 	return n, err
+}
+
+// ConnLog 是连接留痕行。
+type ConnLog struct {
+	ID        int64  `json:"id"`
+	UserName  string `json:"user"`
+	ChannelID string `json:"channel_id"`
+	CloudID   string `json:"cloud_id"`
+	StartedAt int64  `json:"started_at"`
+	EndedAt   int64  `json:"ended_at"`
+	BytesIn   int64  `json:"bytes_in"`
+	BytesOut  int64  `json:"bytes_out"`
+}
+
+// ListConnLogs 最近 limit 条连接留痕(带用户名)。
+func (s *Store) ListConnLogs(ctx context.Context, limit int) ([]ConnLog, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT l.id, COALESCE(u.name,'?'), l.channel_id, l.cloud_id, l.started_at, COALESCE(l.ended_at,0), l.bytes_in, l.bytes_out
+		FROM conn_logs l LEFT JOIN users u ON u.id = l.user_id
+		ORDER BY l.id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ConnLog
+	for rows.Next() {
+		var l ConnLog
+		if err := rows.Scan(&l.ID, &l.UserName, &l.ChannelID, &l.CloudID, &l.StartedAt, &l.EndedAt, &l.BytesIn, &l.BytesOut); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// ChangeLog 是操作留痕行。
+type ChangeLog struct {
+	ID        int64  `json:"id"`
+	Actor     string `json:"actor"`
+	Action    string `json:"action"`
+	Target    string `json:"target"`
+	Detail    string `json:"detail"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+// ListChangeLogs 最近 limit 条操作留痕。
+func (s *Store) ListChangeLogs(ctx context.Context, limit int) ([]ChangeLog, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, actor, action, target, detail, created_at FROM change_logs ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ChangeLog
+	for rows.Next() {
+		var l ChangeLog
+		if err := rows.Scan(&l.ID, &l.Actor, &l.Action, &l.Target, &l.Detail, &l.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) Log(ctx context.Context, actor, action, target, detail string) error {

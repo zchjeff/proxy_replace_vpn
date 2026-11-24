@@ -1,0 +1,48 @@
+{{define "page"}}
+<h1>授权管理</h1>
+<div class="card">
+  <h2>组列表</h2>
+  <table>
+    <tr><th>组</th><th>成员</th><th>已授权通道</th><th>操作</th></tr>
+    {{range .Rows}}
+    <tr>
+      <td><b>{{.Group.Name}}</b></td>
+      <td>{{range .Members}}<code>{{.}}</code> {{else}}<span class="muted">无</span>{{end}}</td>
+      <td>{{range .Grants}}<code>{{.}}</code> {{else}}<span class="muted">无</span>{{end}}</td>
+      <td class="row">
+        <form class="inline" method="post" action="/grants/revoke" class="row">
+          <input type="hidden" name="group" value="{{.Group.Name}}">
+          <select name="channel_id">{{range $.Channels}}<option value="{{.ChannelID}}">{{.ChannelID}}</option>{{end}}</select>
+          <button class="danger">取消授权</button>
+        </form>
+      </td>
+    </tr>
+    {{else}}
+    <tr><td colspan="4" class="muted">暂无组</td></tr>
+    {{end}}
+  </table>
+</div>
+<div class="card">
+  <h2>建组</h2>
+  <form method="post" action="/grants/new-group" class="row">
+    <input name="name" placeholder="组名,如 dev" required>
+    <button>建组</button>
+  </form>
+</div>
+<div class="card">
+  <h2>授权通道给组</h2>
+  <form method="post" action="/grants/grant" class="row">
+    <select name="group">{{range .Rows}}<option value="{{.Group.Name}}">{{.Group.Name}}</option>{{end}}</select>
+    <select name="channel_id">{{range .Channels}}<option value="{{.ChannelID}}">{{.ChannelID}} {{.Name}}</option>{{end}}</select>
+    <button>授权</button>
+  </form>
+</div>
+<div class="card">
+  <h2>用户入组</h2>
+  <form method="post" action="/grants/member" class="row">
+    <select name="group">{{range .Rows}}<option value="{{.Group.Name}}">{{.Group.Name}}</option>{{end}}</select>
+    <select name="user">{{range .Users}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select>
+    <button>入组</button>
+  </form>
+</div>
+{{end}}

@@ -1,0 +1,13 @@
+{{define "page"}}
+<h1>下载</h1>
+<div class="card">
+  <h2>agent 安装包</h2>
+  <p>到 <a href="/">总览</a> → 云「详情」→ 生成安装包,获得一次性下载链接(24h 有效)。</p>
+  <p class="muted">安装:解包后执行 <code>sudo ./install.sh</code>;关键一步是 <code>zz agent cap set &lt;内网段&gt;</code>,然后 <code>zz agent selfcheck</code> 全绿再启动 systemd 服务。</p>
+</div>
+<div class="card">
+  <h2>客户端(zz-gui)</h2>
+  <p>Windows / macOS 客户端由管理员从 CI 产物分发(内部渠道),不在本页公开下载。</p>
+  <p class="muted">首次运行输入账号密码;设备证书自动注册(每账号 2 台);通道卡 = 本地端口 + 通道名 + 所属云。</p>
+</div>
+{{end}}

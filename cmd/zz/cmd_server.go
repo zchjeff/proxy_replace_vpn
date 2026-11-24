@@ -19,6 +19,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"zz/internal/authn"
+	"zz/internal/notify"
 	"zz/internal/server"
 	"zz/internal/signer"
 	"zz/internal/store"
@@ -34,6 +35,13 @@ type ServerConfig struct {
 		Level string `yaml:"level"`
 		File  string `yaml:"file"`
 	} `yaml:"log"`
+	Console struct {
+		Listen     string `yaml:"listen"`      // 如 127.0.0.1:7001;空 = 不启控制台
+		PackageDir string `yaml:"package_dir"` // 安装包生成目录
+	} `yaml:"console"`
+	Notify struct {
+		Webhook string `yaml:"webhook"` // 企业微信机器人 webhook;空 = 不告警
+	} `yaml:"notify"`
 }
 
 const serverUsage = `用法: zz server <子命令> [参数]
@@ -146,6 +154,9 @@ func serverInit(args []string) error {
 	if _, err := st.UpsertUser(ctx, *adminUser, hash); err != nil {
 		return err
 	}
+	if uid, err := st.UserByName(ctx, *adminUser); err == nil && uid != nil {
+		_ = st.SetAdmin(ctx, uid.ID, true)
+	}
 	fmt.Printf("已初始化: 配置 %s\n           密钥 %s\n           数据 %s\n", *cfgPath, cfg.KeysDir, cfg.DataDir)
 	fmt.Printf("ZZ 隧道证书指纹(装到各 agent 的 zz.sha256):\n  %s\n", sg.TunnelPin().Colons())
 	fmt.Printf("配置签名公钥(agent policy.yaml 的 zz.sign_pubkey):\n  %s\n", sg.ConfigPubHex())
@@ -191,13 +202,22 @@ func serverRun(args []string) error {
 		Signer:     sg,
 		Logger:     logger,
 		StateDir:   cfg.DataDir,
+		Notify:     notify.New(cfg.Notify.Webhook),
+		Console: server.ConsoleConfig{
+			Listen:     cfg.Console.Listen,
+			PackageDir: cfg.Console.PackageDir,
+		},
 	})
 	if err != nil {
 		return err
 	}
+	if cfg.Console.PackageDir != "" {
+		_ = os.MkdirAll(cfg.Console.PackageDir, 0o700)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	logger.Info("zz-server starting", "listen", cfg.Listen)
+	logger.Info("zz-server starting", "listen", cfg.Listen,
+		"console", cfg.Console.Listen, "notify", cfg.Notify.Webhook != "")
 	return srv.Run(ctx)
 }
 

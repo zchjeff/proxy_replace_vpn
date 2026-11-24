@@ -1,0 +1,31 @@
+{{define "page"}}
+<h1>用户管理</h1>
+<div class="card">
+  <h2>用户列表</h2>
+  <table>
+    <tr><th>用户</th><th>状态</th><th>管理员</th><th>TOTP</th><th>操作</th></tr>
+    {{range .Users}}
+    <tr>
+      <td><b>{{.Name}}</b></td>
+      <td>{{if eq .Status "active"}}<span class="badge on">active</span>{{else}}<span class="badge off">{{.Status}}</span>{{end}}</td>
+      <td>{{if .IsAdmin}}<span class="badge on">是</span>{{else}}<span class="muted">否</span>{{end}}</td>
+      <td>{{if .TOTPSecret}}<span class="badge on">已启用</span>{{else}}<span class="muted">未启用</span>{{end}}</td>
+      <td class="row">
+        <form class="inline" method="post" action="/users/toggle"><input type="hidden" name="name" value="{{.Name}}"><button class="ghost">{{if eq .Status "active"}}禁用{{else}}启用{{end}}</button></form>
+        <form class="inline" method="post" action="/users/totp"><input type="hidden" name="name" value="{{.Name}}"><button class="ghost">{{if .TOTPSecret}}关闭 TOTP{{else}}生成 TOTP{{end}}</button></form>
+      </td>
+    </tr>
+    {{end}}
+  </table>
+  <p class="muted">禁用用户立即断开其在线会话(下次登录被拒);设备证书每账号最多 2 张。</p>
+</div>
+<div class="card">
+  <h2>新建用户</h2>
+  <form method="post" action="/users/new" class="row">
+    <input name="name" placeholder="用户名" required>
+    <input name="password" placeholder="初始密码(留空自动生成)">
+    <label class="row" style="gap:4px"><input type="checkbox" name="is_admin" value="1">管理员(可登录控制台)</label>
+    <button>创建</button>
+  </form>
+</div>
+{{end}}

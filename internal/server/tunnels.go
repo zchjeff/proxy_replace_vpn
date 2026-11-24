@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"zz/internal/notify"
 	"zz/internal/proto"
 	"zz/internal/signer"
 	"zz/internal/store"
@@ -38,11 +39,12 @@ type route struct {
 
 // TunnelMgr 管理每云一条出站隧道。
 type TunnelMgr struct {
-	st       *store.Store
-	signer   *signer.Signer
-	cert     tls.Certificate
+	st     *store.Store
+	signer *signer.Signer
+	cert   tls.Certificate
 	stateDir string
-	log      *slog.Logger
+	log    *slog.Logger
+	notify *notify.Notifier
 
 	mu      sync.Mutex
 	tunnels map[string]*agentTunnel
@@ -51,9 +53,9 @@ type TunnelMgr struct {
 }
 
 // NewTunnelMgr 构造隧道管理器。
-func NewTunnelMgr(st *store.Store, sg *signer.Signer, cert tls.Certificate, stateDir string, logger *slog.Logger) *TunnelMgr {
+func NewTunnelMgr(st *store.Store, sg *signer.Signer, cert tls.Certificate, stateDir string, nf *notify.Notifier, logger *slog.Logger) *TunnelMgr {
 	return &TunnelMgr{
-		st: st, signer: sg, cert: cert, stateDir: stateDir, log: logger,
+		st: st, signer: sg, cert: cert, stateDir: stateDir, log: logger, notify: nf,
 		tunnels: make(map[string]*agentTunnel),
 		routes:  make(map[uint32]*route),
 	}
@@ -262,8 +264,9 @@ func (t *agentTunnel) readLoop(ctx context.Context) {
 			var alarm proto.Alarm
 			_ = env.Decode(&alarm)
 			t.mgr.log.Warn("agent alarm", "cloud", t.agent.CloudID, "code", alarm.Code, "detail", alarm.Detail)
-			_ = t.mgr.st.Log(context.Background(), "agent:"+t.agent.CloudID, "alarm", t.agent.Name,
-				fmt.Sprintf("E%d %s", alarm.Code, alarm.Detail))
+			detail := fmt.Sprintf("E%d %s", alarm.Code, alarm.Detail)
+			_ = t.mgr.st.Log(context.Background(), "agent:"+t.agent.CloudID, "alarm", t.agent.Name, detail)
+			t.mgr.notify.Send("agent/"+t.agent.CloudID, detail)
 		case proto.TypeStats:
 			var st proto.Stats
 			if err := env.Decode(&st); err == nil {

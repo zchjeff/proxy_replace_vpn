@@ -159,7 +159,7 @@ func (l *Limiter) Success(key string) {
 
 // GenerateTOTP 生成 base32 secret(控制台管理员二次验证)。
 func GenerateTOTP() (string, error) {
-	key, err := totp.Generate(totp.GenerateOpts{Issuer: "zz", Period: 30, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1})
+	key, err := totp.Generate(totp.GenerateOpts{Issuer: "zz", AccountName: "console", Period: 30, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1})
 	if err != nil {
 		return "", err
 	}

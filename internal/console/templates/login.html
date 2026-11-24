@@ -1,0 +1,12 @@
+{{define "page"}}
+<div class="login-box card">
+  <h1>登录 ZZ 控制台</h1>
+  <form method="post" action="/login">
+    <input name="user" placeholder="管理员账号" autocomplete="username" required>
+    <input name="password" type="password" placeholder="密码" autocomplete="current-password" required>
+    <input name="totp" placeholder="动态口令(未启用可留空)" autocomplete="one-time-code">
+    <button type="submit">登录</button>
+  </form>
+  <p class="muted">控制台仅办公室内网可达;登录失败 5 次锁定 15 分钟。</p>
+</div>
+{{end}}

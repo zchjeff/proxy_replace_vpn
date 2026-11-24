@@ -15,10 +15,15 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"path/filepath"
 	"sync"
+	"time"
 
 	"zz/internal/authn"
 	"zz/internal/config"
+	"zz/internal/console"
+	"zz/internal/notify"
 	"zz/internal/proto"
 	"zz/internal/signer"
 	"zz/internal/store"
@@ -37,6 +42,16 @@ type Config struct {
 	Signer     *signer.Signer
 	Logger     *slog.Logger
 	StateDir   string // last-good 缓存等运行时状态
+	Notify     *notify.Notifier
+
+	// Console 是控制台配置;Listen 为空则不启控制台。
+	Console ConsoleConfig
+}
+
+// ConsoleConfig 是控制台 SSR 配置。
+type ConsoleConfig struct {
+	Listen     string // 如 127.0.0.1:7001(仅办公室内网)
+	PackageDir string // 安装包生成目录
 }
 
 // Server 是 ZZ 服务端实例。
@@ -57,13 +72,16 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	if cfg.Notify == nil {
+		cfg.Notify = notify.New("")
+	}
 	srv := &Server{
 		cfg:      cfg,
 		st:       cfg.Store,
 		log:      cfg.Logger,
 		lim:      authn.NewLimiter(),
 		sessions: make(map[uint64]*clientSession),
-		tunnels:  NewTunnelMgr(cfg.Store, cfg.Signer, cfg.TunnelCert, cfg.StateDir, cfg.Logger),
+		tunnels:  NewTunnelMgr(cfg.Store, cfg.Signer, cfg.TunnelCert, cfg.StateDir, cfg.Notify, cfg.Logger),
 	}
 	return srv, nil
 }
@@ -94,6 +112,34 @@ func (srv *Server) Run(ctx context.Context) error {
 	defer ln.Close()
 	srv.log.Info("gateway listening", "addr", srv.cfg.Listen, "agents", len(agents))
 
+	// 控制台(SSR;Listen 为空则不启)
+	if srv.cfg.Console.Listen != "" {
+		c, err := console.New(srv.st, srv.cfg.Signer, console.Hooks{
+			Rebuild:      srv.RebuildConfig,
+			BuildPackage: srv.BuildAgentPackage,
+			AgentStatuses: func() map[string]string {
+				m := map[string]string{}
+				srv.tunnels.mu.Lock()
+				for id, t := range srv.tunnels.tunnels {
+					m[id] = t.conn.Transport()
+				}
+				srv.tunnels.mu.Unlock()
+				return m
+			},
+		}, srv.cfg.Notify, srv.cfg.Console.PackageDir, srv.log)
+		if err != nil {
+			return err
+		}
+		httpSrv := &http.Server{Addr: srv.cfg.Console.Listen, Handler: c.Handler()}
+		go func() {
+			srv.log.Info("console listening", "addr", srv.cfg.Console.Listen)
+			if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				srv.log.Error("console", "err", err)
+			}
+		}()
+		defer httpSrv.Close()
+	}
+
 	for {
 		conn, err := ln.Accept(ctx)
 		if err != nil {
@@ -105,6 +151,39 @@ func (srv *Server) Run(ctx context.Context) error {
 		}
 		go srv.serveClient(ctx, conn)
 	}
+}
+
+// BuildAgentPackage 生成某云 agent 安装包(控制台/CLI 共用)。
+func (srv *Server) BuildAgentPackage(cloudID, name, listen string) (token, archivePath, manifestSHA string, err error) {
+	outDir := filepath.Join(srv.cfg.Console.PackageDir, time.Now().Format("20060102-150405")+"-"+cloudID)
+	pkg, err := srv.cfg.Signer.BuildAgentPackage(outDir, cloudID, name, listen)
+	if err != nil {
+		return "", "", "", err
+	}
+	token, tokenHash, err := authn.NewToken()
+	if err != nil {
+		return "", "", "", err
+	}
+	// 登记 agent(已存在则保持 endpoint 不动)
+	agents, _ := srv.st.ListAgents(context.Background())
+	agentID := int64(0)
+	for _, a := range agents {
+		if a.CloudID == cloudID {
+			agentID = a.ID
+		}
+	}
+	if agentID == 0 {
+		agentID, err = srv.st.UpsertAgent(context.Background(), cloudID, name, "0.0.0.0:0", string(pkg.AgentCertFP))
+		if err != nil {
+			return "", "", "", err
+		}
+	}
+	if err := srv.st.SavePackage(context.Background(), agentID, tokenHash, pkg.ArchivePath, pkg.ManifestSHA, time.Now().Add(24*time.Hour).Unix()); err != nil {
+		return "", "", "", err
+	}
+	_ = srv.st.Log(context.Background(), "server", "agent.package", cloudID, filepath.Base(pkg.ArchivePath))
+	srv.cfg.Notify.Info("package", "为云 "+cloudID+" 生成了 agent 安装包")
+	return token, pkg.ArchivePath, pkg.ManifestSHA, nil
 }
 
 // serveClient 处理一条客户端连接:数据流 + 控制流 + 数据报。

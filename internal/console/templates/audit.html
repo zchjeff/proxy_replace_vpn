@@ -1,0 +1,21 @@
+{{define "page"}}
+<h1>操作留痕(S11)</h1>
+<div class="card">
+  <table>
+    <tr><th>#</th><th>时间</th><th>操作者</th><th>动作</th><th>对象</th><th>详情</th></tr>
+    {{range .Logs}}
+    <tr>
+      <td class="muted">{{.ID}}</td>
+      <td>{{fmtTime .CreatedAt}}</td>
+      <td>{{.Actor}}</td>
+      <td><code>{{.Action}}</code></td>
+      <td>{{.Target}}</td>
+      <td class="muted">{{.Detail}}</td>
+    </tr>
+    {{else}}
+    <tr><td colspan="6" class="muted">暂无记录</td></tr>
+    {{end}}
+  </table>
+  <p class="muted">最近 200 条:控制台操作、登录、配置下发、agent 告警、安装包生成全部入库。</p>
+</div>
+{{end}}

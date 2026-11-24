@@ -1,0 +1,39 @@
+{{define "page"}}
+<h1>总览</h1>
+<div class="card">
+  <h2>云与隧道</h2>
+  {{if not .Rows}}<p class="muted">还没有登记任何云。先用 CLI 引导:<code>zz server admin add-cloud a "A 云"</code></p>{{end}}
+  <table>
+    <tr><th>云</th><th>agent</th><th>endpoint</th><th>隧道</th><th>配置版本</th><th>最近心跳</th><th></th></tr>
+    {{range .Rows}}
+    <tr>
+      <td><b>{{.Cloud.Display}}</b> <span class="muted">({{.Cloud.ID}})</span></td>
+      {{if .Agent}}<td>{{.Agent.Name}}</td><td><code>{{.Agent.Endpoint}}</code></td>
+      <td>{{$s := .Agent.Status}}<span class="badge {{if eq $s "online"}}on{{else if eq $s "degraded"}}degraded{{else}}off{{end}}">{{$s}}</span>{{if .TunStat}} <span class="muted">{{.TunStat}}</span>{{end}}</td>
+      <td>v{{.Version}}</td><td>{{fmtDur .Agent.LastSeen}}</td>{{else}}
+      <td colspan="4" class="muted">未登记 agent</td>{{end}}
+      <td class="row">
+        <a href="/agent/{{.Cloud.ID}}">详情</a>
+        <form class="inline" method="post" action="/rebuild/{{.Cloud.ID}}"><button>rebuild + 推送</button></form>
+      </td>
+    </tr>
+    {{end}}
+  </table>
+</div>
+<div class="card">
+  <h2>接入信息(装 agent 时使用)</h2>
+  <p>ZZ 隧道证书指纹(policy.yaml 的 <code>zz.sha256</code>):<br><code>{{.TunnelPin}}</code></p>
+  <p>配置签名公钥(policy.yaml 的 <code>zz.sign_pubkey</code>):<br><code>{{.SignPub}}</code></p>
+  <p class="muted">安全组:入向仅放 ZZ 出口 IP 的 UDP:443 + TCP:443;出向按 allowed_cidrs 收紧。</p>
+</div>
+<div class="card">
+  <h2>通道(全部)</h2>
+  <table>
+    <tr><th>通道</th><th>云</th><th>协议</th><th>后端</th><th>状态</th></tr>
+    {{range .Channels}}
+    <tr><td><code>{{.ChannelID}}</code> {{.Name}}</td><td>{{.CloudID}}</td><td>{{.Proto}}</td><td><code>{{.Target}}</code></td>
+      <td>{{if .Enabled}}<span class="badge on">启用</span>{{else}}<span class="badge off">停用</span>{{end}}</td></tr>
+    {{end}}
+  </table>
+</div>
+{{end}}

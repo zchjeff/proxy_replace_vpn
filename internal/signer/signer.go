@@ -221,24 +221,38 @@ cap: /etc/zz/cap.yaml
 	}
 
 	// cap 模板:agent 端必须 `zz agent cap set` 后才能启动
-	if err := os.WriteFile(filepath.Join(outDir, "cap.yaml.example"), []byte("# 先改成实际内网段,再执行:\n#   zz agent cap set 10.0.0.0/8,172.16.0.0/12\ncap_cidrs:\n  - 10.0.0.0/8\n"), 0o644); err != nil {
+	if err := writeFileStr(filepath.Join(outDir, "cap.yaml.example"),
+		"# 先改成实际内网段,再执行:\n#   zz agent cap set 10.0.0.0/8,172.16.0.0/12\ncap_cidrs:\n  - 10.0.0.0/8\n", 0o644); err != nil {
+		return nil, err
+	}
+	// systemd 单元 + 安装脚本
+	if err := writeFileStr(filepath.Join(outDir, "zz-agent.service"), agentServiceUnit, 0o644); err != nil {
+		return nil, err
+	}
+	if err := writeFileStr(filepath.Join(outDir, "install.sh"), installScript, 0o755); err != nil {
 		return nil, err
 	}
 
 	manifest := map[string]any{
-		"cloud":       cloudID,
-		"agent":       agentName,
+		"cloud":              cloudID,
+		"agent":              agentName,
 		"tunnel_cert_sha256": transport.Fingerprint(der).String(),
-		"created_at":  time.Now().UTC().Format(time.RFC3339),
+		"created_at":         time.Now().UTC().Format(time.RFC3339),
 	}
 	manifestJSON, _ := json.MarshalIndent(manifest, "", "  ")
 	if err := os.WriteFile(filepath.Join(outDir, "manifest.json"), manifestJSON, 0o644); err != nil {
 		return nil, err
 	}
 
+	// 打包 tar.gz
+	archive, err := tarDir(outDir)
+	if err != nil {
+		return nil, err
+	}
+
 	return &AgentPackage{
 		Dir:         outDir,
-		ArchivePath: filepath.Join(filepath.Dir(outDir), filepath.Base(outDir)+".tar.gz"),
+		ArchivePath: archive,
 		ManifestSHA: config.SumHex(manifestJSON),
 		AgentCertFP: transport.Fingerprint(cert.Certificate[0]),
 	}, nil

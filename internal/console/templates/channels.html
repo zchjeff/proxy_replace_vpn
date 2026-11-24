@@ -1,0 +1,49 @@
+{{define "page"}}
+<h1>通道管理</h1>
+<div class="card">
+  <h2>通道列表</h2>
+  <table>
+    <tr><th>通道 ID</th><th>名称</th><th>云</th><th>协议</th><th>后端</th><th>并发上限</th><th>空闲超时</th><th>状态</th><th>操作</th></tr>
+    {{range .Channels}}
+    <tr>
+      <td><code>{{.ChannelID}}</code></td><td>{{.Name}}</td><td>{{.CloudID}}</td><td>{{.Proto}}</td>
+      <td><code>{{.Target}}</code></td><td>{{.MaxSessions}}</td><td>{{.IdleTimeoutS}}s</td>
+      <td>{{if .Enabled}}<span class="badge on">启用</span>{{else}}<span class="badge off">停用</span>{{end}}</td>
+      <td class="row">
+        <form class="inline" method="post" action="/channels/toggle"><input type="hidden" name="channel_id" value="{{.ChannelID}}"><button class="ghost">{{if .Enabled}}停用{{else}}启用{{end}}</button></form>
+        <form class="inline" method="post" action="/channels/del"><input type="hidden" name="channel_id" value="{{.ChannelID}}"><button class="danger">删除</button></form>
+      </td>
+    </tr>
+    {{else}}
+    <tr><td colspan="9" class="muted">暂无通道</td></tr>
+    {{end}}
+  </table>
+  <p class="muted">删除为软删:通道名永久占用,不可复用;停用通道存量会话立即断开。变更后需 rebuild 下发。</p>
+</div>
+<div class="card">
+  <h2>新建通道</h2>
+  <form method="post" action="/channels/new" class="row">
+    <select name="cloud">{{range .Clouds}}<option value="{{.ID}}">{{.Display}}</option>{{end}}</select>
+    <input name="channel_id" placeholder="ch-a-01" required>
+    <input name="name" placeholder="名称,如 A 云 MySQL" required>
+    <select name="proto"><option value="tcp">tcp</option><option value="udp">udp</option></select>
+    <input name="target" placeholder="10.0.0.5:3306" required style="flex:1">
+    <input name="max_sessions" type="number" value="4" style="width:70px" title="并发上限">
+    <input name="idle_timeout_s" type="number" value="1800" style="width:90px" title="空闲超时(秒)">
+    <button>创建</button>
+  </form>
+</div>
+<div class="card">
+  <h2>云级 allowed 白名单(签名配置的内容)</h2>
+  {{range .Clouds}}
+  <form method="post" action="/policy" class="row" style="margin-bottom:6px">
+    <b style="width:120px">{{.Display}}</b>
+    <input type="hidden" name="cloud" value="{{.ID}}">
+    <input name="cidrs" placeholder="10.0.0.0/8,172.16.0.0/12" style="flex:1">
+    <input name="ports" placeholder="3306,6379,22" style="width:180px">
+    <button class="ghost">保存</button>
+  </form>
+  {{end}}
+  <p class="muted">allowed ⊆ 云侧 agent 本地 cap;target ⊆ allowed(域名在拨号时再校验解析 IP)。保存后需 rebuild 下发。</p>
+</div>
+{{end}}

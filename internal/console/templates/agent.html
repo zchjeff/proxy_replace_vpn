@@ -1,0 +1,27 @@
+{{define "page"}}
+<h1>云 {{.Cloud}} · agent 详情(S3)</h1>
+<div class="card">
+  {{if .Agent}}
+  <table>
+    <tr><th>agent</th><td>{{.Agent.Name}}</td></tr>
+    <tr><th>endpoint</th><td><code>{{.Agent.Endpoint}}</code>(ZZ 主动连入,agent 不出站)</td></tr>
+    <tr><th>证书指纹</th><td><code>{{.Agent.CertFP}}</code></td></tr>
+    <tr><th>状态</th><td>{{.Agent.Status}}</td></tr>
+    <tr><th>生效配置</th><td>v{{.Agent.AppliedVersion}} <span class="muted">{{.Agent.AppliedSha256}}</span></td></tr>
+    <tr><th>最近心跳</th><td>{{fmtDur .Agent.LastSeen}}</td></tr>
+  </table>
+  {{else}}
+  <p class="muted">该云尚未登记 agent(未生成安装包)。</p>
+  {{end}}
+</div>
+<div class="card">
+  <h2>生成 agent 安装包</h2>
+  <form method="post" action="/agent/{{.Cloud}}/package" class="row">
+    <input name="name" placeholder="agent 名称(默认 agent-{{.Cloud}})">
+    <input name="listen" placeholder="监听(默认 0.0.0.0:443,UDP+TCP 同端口)">
+    <button>生成安装包</button>
+  </form>
+  <p class="muted">包内:一次性证书对 + policy.yaml(写死 zz.sha256/sign_pubkey)+ install.sh + manifest。
+  下载 token 只显示一次、24h 有效、用后即焚;ZZ 侧不留 agent 私钥。</p>
+</div>
+{{end}}
