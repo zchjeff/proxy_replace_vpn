@@ -1,0 +1,211 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"zz/internal/policy"
+	"zz/internal/proto"
+	"zz/internal/transport"
+)
+
+// defaultIdleS / defaultMaxSessions 是通道级参数缺省值。
+const (
+	defaultIdleS    = 1800
+	defaultMaxSess  = 8
+	dialBackendWait = 5 * time.Second
+)
+
+// streamSess 是一条 TCP 通道会话(数据流 ↔ 后端连接)。
+type streamSess struct {
+	channelID string
+	stream    transport.Stream
+	backend   net.Conn
+	idle      time.Duration
+	closed    chan struct{}
+	closeOnce sync.Once
+	rx, tx    atomic.Int64
+}
+
+func (ss *streamSess) close(reason string) {
+	ss.closeOnce.Do(func() { close(ss.closed) })
+	ss.stream.Close()
+	ss.backend.Close()
+}
+
+// channelView 是从配置包取出的通道快照。
+type channelView struct {
+	id      string
+	proto   string
+	target  string
+	maxSess int
+	idleS   int
+}
+
+// serveData 处理一条数据流:OPEN → 校验 → 拨后端 → OK → 双向转发。
+// 校验顺序即错误码顺序:无配置 E2010 → 通道不存在/停用 E2002 →
+// 并发超限 E2003 →(拨号前)target 越界 E3002 + 告警 → 后端失败 E3003。
+func (a *Agent) serveData(ctx context.Context, tun *tunnel, s transport.Stream) {
+	defer s.Close()
+	id, err := proto.ReadDataOpen(s)
+	if err != nil {
+		return
+	}
+	pkg, allowed, _ := a.snapshot()
+	if pkg == nil {
+		proto.WriteDataErr(s, proto.E2010, "")
+		return
+	}
+	var ch *channelView
+	for i := range pkg.Channels {
+		c := &pkg.Channels[i]
+		if c.ChannelID == id {
+			ch = &channelView{id: c.ChannelID, proto: c.Proto, target: c.Target,
+				maxSess: c.MaxSessions, idleS: c.IdleTimeoutS}
+			break
+		}
+	}
+	if ch == nil || ch.proto != "tcp" {
+		proto.WriteDataErr(s, proto.E2002, "")
+		return
+	}
+	if ch.maxSess <= 0 {
+		ch.maxSess = defaultMaxSess
+	}
+	if ch.idleS <= 0 {
+		ch.idleS = defaultIdleS
+	}
+	// 并发上限(该通道的 TCP 流 + UDP 会话)
+	if n := a.channelSessionCount(ch.id); n >= ch.maxSess {
+		proto.WriteDataErr(s, proto.E2003, "")
+		return
+	}
+	// 拨号前用当前 allowed 再校验(配置可能已轮转)
+	host, port, err := policy.ParseTarget(ch.target)
+	if err != nil || allowed == nil || allowed.CheckTarget(host, port) != nil {
+		proto.WriteDataErr(s, proto.E3002, "")
+		go tun.sendAlarm(a.logger, proto.E3002, "channel "+ch.id+" target out of allowed set: "+ch.target)
+		return
+	}
+	if !isIPLiteral(host) {
+		if err := resolveAndCheck(host, allowed); err != nil {
+			proto.WriteDataErr(s, proto.E3002, "")
+			go tun.sendAlarm(a.logger, proto.E3002, "channel "+ch.id+" resolved target rejected: "+err.Error())
+			return
+		}
+	}
+	backend, err := net.DialTimeout("tcp", ch.target, dialBackendWait)
+	if err != nil {
+		proto.WriteDataErr(s, proto.E3003, "")
+		return
+	}
+	if err := proto.WriteDataOK(s); err != nil {
+		backend.Close()
+		return
+	}
+
+	ss := &streamSess{channelID: ch.id, stream: s, backend: backend,
+		idle: time.Duration(ch.idleS) * time.Second, closed: make(chan struct{})}
+	a.sessMu.Lock()
+	a.streams[ss] = struct{}{}
+	a.sessMu.Unlock()
+	defer func() {
+		a.sessMu.Lock()
+		delete(a.streams, ss)
+		a.sessMu.Unlock()
+		ss.close("stream end")
+	}()
+	a.logger.Info("channel open", "channel", ch.id, "backend", ch.target, "tunnel", tun.key)
+
+	splice(ss)
+	a.logger.Info("channel close", "channel", ch.id, "rx", ss.rx.Load(), "tx", ss.tx.Load())
+}
+
+// splice 双向搬运,任一方向出错/空闲超时即结束。
+func splice(ss *streamSess) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		copyLoop(ss.backend, ss.stream, ss.idle, &ss.rx)
+		ss.close("upstream done")
+	}()
+	go func() {
+		defer wg.Done()
+		copyLoop(ss.stream, ss.backend, ss.idle, &ss.tx)
+		ss.close("downstream done")
+	}()
+	wg.Wait()
+}
+
+func copyLoop(r io.Reader, w io.Writer, idle time.Duration, counter *atomic.Int64) {
+	buf := make([]byte, 32*1024)
+	for {
+		_ = setReadDeadline(r, time.Now().Add(idle))
+		n, err := r.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return
+			}
+			counter.Add(int64(n))
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// setReadDeadline 对实现了 deadline 接口的 reader 设置读超时。
+func setReadDeadline(r io.Reader, t time.Time) error {
+	if d, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
+		return d.SetReadDeadline(t)
+	}
+	return nil
+}
+
+// channelSessionCount 统计某通道的并发会话数(TCP 流 + UDP 会话)。
+func (a *Agent) channelSessionCount(channelID string) int {
+	n := 0
+	a.sessMu.Lock()
+	for ss := range a.streams {
+		if ss.channelID == channelID {
+			n++
+		}
+	}
+	a.sessMu.Unlock()
+	a.tunMu.Lock()
+	for _, tun := range a.tunnels {
+		tun.udpMu.Lock()
+		for _, u := range tun.udp {
+			if u.channel == channelID {
+				n++
+			}
+		}
+		tun.udpMu.Unlock()
+	}
+	a.tunMu.Unlock()
+	return n
+}
+
+func isIPLiteral(host string) bool {
+	ip := net.ParseIP(host)
+	return ip != nil
+}
+
+func resolveAndCheck(host string, allowed *policy.Set) error {
+	ips, err := net.LookupIP(host)
+	if err != nil {
+		return err
+	}
+	for _, ip := range ips {
+		if !allowed.ContainsIP(ip) {
+			return errors.New(ip.String() + " not in allowed cidrs")
+		}
+	}
+	return nil
+}

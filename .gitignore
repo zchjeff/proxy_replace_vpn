@@ -1,0 +1,8 @@
+dist/
+*.key
+*.tgz
+*.age
+*.db
+*.db-wal
+*.db-shm
+.codegraph/
