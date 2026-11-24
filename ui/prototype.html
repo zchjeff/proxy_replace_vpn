@@ -1,0 +1,1189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ZZ 内网服务安全接入平台 · UI 交互原型</title>
+<style>
+  :root{--ink:#15181d;--muted:#6b7280;--faint:#9aa1ab;--line:#d8dbe1;--line2:#eef0f3;--bg:#f4f5f7;--card:#fff;--accent:#2563eb;--accentbg:#eff6ff;--ok:#0f9d58;--warn:#b45309;--bad:#dc2626}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{font:13px/1.6 -apple-system,"PingFang SC","Helvetica Neue",Arial,sans-serif;color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased}
+  a{color:var(--accent);text-decoration:none;cursor:pointer}
+  code{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:#f5f6f8;border:1px solid var(--line2);border-radius:4px;padding:1px 5px}
+  /* ---------- 顶部 ---------- */
+  .topbar{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:14px;height:52px;padding:0 18px;background:#fff;border-bottom:1px solid var(--line)}
+  .tbrand{display:flex;align-items:center;gap:9px;font-weight:600;font-size:13px}
+  .tbrand i{width:22px;height:22px;border-radius:6px;background:var(--ink);color:#fff;font-style:normal;font-size:11px;display:grid;place-items:center;letter-spacing:.5px}
+  .tbrand span{color:var(--faint);font-weight:400}
+  .tspacer{flex:1}
+  .tgroup{display:flex;background:#f3f4f6;border-radius:8px;padding:2px}
+  .tbtn{border:0;background:none;font:inherit;font-size:12px;color:var(--muted);padding:4px 11px;border-radius:6px;cursor:pointer}
+  .tbtn.on{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+  .thint{font-size:12px;color:var(--faint)}
+  /* ---------- 布局 ---------- */
+  .shell{display:flex;height:calc(100% - 52px)}
+  .nav{width:236px;flex:0 0 236px;overflow:auto;background:#fff;border-right:1px solid var(--line);padding:12px 0 30px}
+  .nav h5{margin:14px 0 6px;padding:0 16px;font-size:11px;font-weight:600;letter-spacing:.08em;color:var(--faint);text-transform:uppercase}
+  .nav h5:first-child{margin-top:2px}
+  .nav button{display:block;width:100%;text-align:left;border:0;background:none;font:inherit;font-size:12.5px;color:#3d434d;padding:6px 16px;cursor:pointer;border-left:2px solid transparent}
+  .nav button:hover{background:#fafbfc}
+  .nav button.on{background:var(--accentbg);color:var(--accent);border-left-color:var(--accent);font-weight:600}
+  .nav button em{font-style:normal;color:var(--faint);font-size:11px;margin-left:6px}
+  .main{flex:1;overflow:auto;padding:22px 26px 80px}
+  /* ---------- 屏 ---------- */
+  .screen{display:none;max-width:1180px;margin:0 auto}
+  .screen.on{display:block}
+  .scr-head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+  .scr-no{font:600 11px/1 ui-monospace,Menlo,monospace;background:var(--ink);color:#fff;padding:5px 7px;border-radius:5px}
+  .scr-head h2{margin:0;font-size:16px;font-weight:600}
+  .scr-tag{margin-left:auto;font-size:11.5px;color:var(--muted);border:1px solid var(--line);border-radius:20px;padding:2px 10px;background:#fff}
+  /* ---------- 窗口壳 ---------- */
+  .win{background:var(--card);border:1px solid var(--line);border-radius:11px;overflow:hidden;box-shadow:0 1px 2px rgba(16,24,40,.04),0 12px 28px -18px rgba(16,24,40,.25)}
+  .win-bar{display:flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-bottom:1px solid var(--line);background:#fafbfc;font-size:11.5px;color:var(--faint)}
+  .dots{width:34px;height:8px;background:radial-gradient(circle 3px at 4px 4px,#d9dde3 98%,transparent),radial-gradient(circle 3px at 15px 4px,#d9dde3 98%,transparent),radial-gradient(circle 3px at 26px 4px,#d9dde3 98%,transparent);flex:0 0 34px}
+  .win-bar b{margin-left:6px;font-weight:500;color:#4b5158}
+  .app{display:grid;grid-template-columns:134px 1fr;min-height:462px}
+  .appnav{display:flex;flex-direction:column;gap:1px;border-right:1px solid var(--line);background:#fcfcfd;padding:10px 0;font-size:12px}
+  .appnav span{padding:6px 14px;color:var(--muted);cursor:default}
+  .appnav span.cur{background:var(--accentbg);color:var(--accent);font-weight:600;box-shadow:inset 2px 0 0 var(--accent)}
+  .appnav em{margin-top:auto;padding:10px 14px 2px;font-style:normal;font-size:11px;color:var(--faint);border-top:1px solid var(--line2)}
+  .appnav em b{display:block;color:var(--ink);font-weight:500;font-size:12px}
+  .appbody{padding:14px 16px 18px;min-width:0;overflow-x:auto}
+  .tbl td b{white-space:nowrap}
+  .s3 th:nth-child(5),.s3 td:nth-child(5),.s3 th:nth-child(10),.s3 td:nth-child(10){display:none}
+  .s3{font-size:11.5px}
+  .tbl.s3{font-size:11.5px}
+  .tbl.s3 th,.tbl.s3 td{padding:7px 4px}
+  @media (max-width:1240px){.s3 th:nth-child(7),.s3 td:nth-child(7){display:none}}
+  .pagehead{display:flex;align-items:flex-start;gap:10px;margin-bottom:12px}
+  .pagehead h4{margin:0;font-size:14px;font-weight:600}
+  .pagehead p{margin:2px 0 0;font-size:11.5px;color:var(--faint)}
+  .ph-r{margin-left:auto;display:flex;gap:6px;align-items:center}
+  /* ---------- 元件 ---------- */
+  .btn{border:1px solid var(--line);background:#fff;border-radius:6px;padding:5px 11px;font:inherit;font-size:12px;color:#3d434d;cursor:pointer;white-space:nowrap}
+  .btn:hover{border-color:#c2c7cf}
+  .btn.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.danger{color:var(--bad);border-color:#f3c9c9;background:#fff7f7}
+  .btn.ghost{border-color:transparent;color:var(--muted)}
+  .btn.sm{padding:3px 8px;font-size:11.5px}
+  .wide{width:100%;padding:8px}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px}
+  .kpi{border:1px solid var(--line);border-radius:9px;padding:10px 12px;background:#fff}
+  .kl{font-size:11.5px;color:var(--muted)}
+  .kv{font-size:21px;font-weight:600;letter-spacing:-.01em;margin-top:2px}
+  .kv small{font-size:12px;font-weight:400;color:var(--faint)}
+  .kd{font-size:11px;color:var(--faint);margin-top:2px}
+  .grid2{display:grid;grid-template-columns:1.35fr 1fr;gap:12px}
+  .card{border:1px solid var(--line);border-radius:9px;padding:11px 13px;background:#fff;margin-bottom:12px}
+  .card h4{margin:0 0 8px;font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:8px}
+  .card h4 span{margin-left:auto;font-size:11px;font-weight:400;color:var(--faint)}
+  .tbl{width:100%;border-collapse:collapse;font-size:12px}
+  .tbl th{text-align:left;font-weight:600;color:var(--muted);background:#fafbfc;border-bottom:1px solid var(--line);padding:7px 8px;white-space:nowrap}
+  .tbl td{padding:7px 8px;border-bottom:1px solid var(--line2);vertical-align:middle}
+  .tbl tr:last-child td{border-bottom:0}
+  .tbl tr.clickable{cursor:pointer}
+  .tbl tr.clickable:hover td{background:#fafbff}
+  .chip{display:inline-block;padding:0 7px;border-radius:20px;border:1px solid var(--line);font-size:11px;line-height:17px;color:var(--muted);background:#fff;white-space:nowrap}
+  .chip.a{color:#1d4ed8;border-color:#c7d9fb;background:#f2f7ff}
+  .chip.b{color:#7c3aed;border-color:#ddd0fb;background:#f8f5ff}
+  .chip.warn{color:var(--warn);border-color:#f2dcbb;background:#fffaf0}
+  .st{font-size:11.5px;white-space:nowrap}
+  .st::before{content:"●";font-size:8px;margin-right:4px;vertical-align:1px}
+  .st.ok{color:var(--ok)}.st.warn{color:var(--warn)}.st.bad{color:var(--bad)}.st.idle{color:var(--faint)}
+  .st.bad::before{animation:bl 1.2s infinite}
+  @keyframes bl{50%{opacity:.25}}
+  .tb{display:flex;align-items:center;gap:6px;margin-bottom:10px;flex-wrap:wrap}
+  .tb .grow{flex:1}
+  .inp{border:1px solid var(--line);border-radius:6px;padding:6px 9px;font:inherit;font-size:12px;color:#3d434d;background:#fff;width:100%}
+  .inp.ph{color:var(--faint)}
+  .lbl{display:block;font-size:11.5px;color:var(--muted);margin-bottom:4px}
+  .lbl b{color:var(--bad);font-weight:400}
+  .field{margin-bottom:10px}
+  .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .wf{background:repeating-linear-gradient(45deg,#f2f4f7 0 6px,#e9ecf1 6px 12px);border:1px solid #e4e7ec;border-radius:6px;display:grid;place-items:center;color:#9aa1ab;font-size:11px;min-height:52px}
+  .steps{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+  .step{border:1px solid var(--line);border-radius:20px;padding:2px 10px;font-size:11px;color:var(--muted);background:#fff}
+  .step.on{border-color:var(--accent);color:var(--accent);background:var(--accentbg);font-weight:600}
+  .step.done{color:var(--ok);border-color:#c6e9d4;background:#f2fcf6}
+  .tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:2px 0 10px}
+  .tab{padding:6px 11px;font-size:12px;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;background:none;border-top:0;border-left:0;border-right:0;font-family:inherit}
+  .tab.on{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+  .panel{display:none}.panel.on{display:block}
+  .deploy{border:1px dashed #cfd4dc;border-radius:8px;padding:10px 12px;background:#fbfcfe;margin-top:10px}
+  .deploy li{font-size:11.5px;color:var(--faint);list-style:none;padding:3px 0 3px 18px;position:relative}
+  .deploy li::before{content:"○";position:absolute;left:0;color:var(--faint)}
+  .deploy li.done{color:var(--ok)}
+  .deploy li.done::before{content:"●";color:var(--ok)}
+  .deploy ul{margin:0;padding:0}
+  .kv2{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+  .kv2 div{border:1px solid var(--line2);border-radius:7px;padding:7px 10px;background:#fcfcfd}
+  .kv2 dt{font-size:11px;color:var(--faint)}
+  .kv2 dd{margin:1px 0 0;font-size:12px}
+  .alert{display:flex;gap:9px;align-items:flex-start;border-left:3px solid var(--bad);background:#fff7f7;border-radius:0 7px 7px 0;padding:8px 11px;margin-bottom:7px;font-size:12px}
+  .alert.warn{border-color:#f0b429;background:#fffaf0}
+  .alert .tm{margin-left:auto;color:var(--faint);font-size:11px;white-space:nowrap}
+  /* ---------- 说明 ---------- */
+  .notes{margin-top:14px;border:1px solid var(--line);border-radius:10px;background:#fff;padding:12px 16px 14px}
+  .notes h3{margin:0 0 6px;font-size:11.5px;letter-spacing:.06em;color:var(--faint);text-transform:uppercase}
+  .notes h3+.notes h3{margin-top:12px}
+  .notes ol,.notes ul{margin:0 0 10px;padding-left:20px;font-size:12.5px;color:#39404a}
+  .notes li{margin:3px 0}
+  .notes li b{color:var(--ink)}
+  .notes .q{color:var(--warn)}
+  /* ---------- 登录页 ---------- */
+  .authwrap{display:grid;place-items:center;min-height:520px;background:radial-gradient(circle at 50% 0,#f0f3f8,#fff 65%)}
+  .authcard{width:314px;padding:24px 24px 20px;border:1px solid var(--line);border-radius:12px;background:#fff;box-shadow:0 18px 40px -28px rgba(16,24,40,.5)}
+  .brand{width:34px;height:34px;border-radius:9px;background:var(--ink);color:#fff;display:grid;place-items:center;font-weight:600;font-size:13px;letter-spacing:.5px;margin-bottom:12px}
+  .authcard h4{margin:0;font-size:14.5px}
+  .authcard .hint{margin:2px 0 16px;font-size:11.5px;color:var(--faint)}
+  .authcard label{display:block;font-size:11.5px;color:var(--muted);margin-bottom:10px}
+  .authcard label .inp{margin-top:4px}
+  .rowline{display:flex;align-items:center;gap:8px;margin:2px 0 14px;font-size:11.5px}
+  .rowline a{margin-left:auto}
+  .tiny{font-size:11px;color:var(--faint);text-align:center;margin:12px 0 0;line-height:1.5}
+  /* ---------- 客户端 ---------- */
+  .client{width:452px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff;box-shadow:0 18px 40px -26px rgba(16,24,40,.45)}
+  .cbar{display:flex;align-items:center;gap:7px;height:36px;padding:0 12px;border-bottom:1px solid var(--line);background:#fafbfc;font-size:11.5px;color:var(--faint)}
+  .cbar b{color:#4b5158;font-weight:500}
+  .cbar .dots{width:26px;flex:0 0 26px}
+  .cbody{padding:0 0 12px}
+  .statusbar{display:flex;align-items:center;gap:8px;padding:9px 13px;background:#f2fcf6;border-bottom:1px solid #e2f2e8;font-size:11.5px;color:#1c6b41}
+  .statusbar.warn{background:#fffaf0;border-color:#f6e6c8;color:#8a5a08}
+  .statusbar.bad{background:#fff7f7;border-color:#f6dcdc;color:#9b2c2c}
+  .statusbar .dot{width:7px;height:7px;border-radius:50%;background:currentColor}
+  .statusbar .lat{margin-left:auto;color:#6b7280;font-size:11px}
+  .csearch{display:flex;gap:6px;padding:10px 13px 4px}
+  .csearch .inp{flex:1}
+  .chgroup{font-size:10.5px;letter-spacing:.06em;color:var(--faint);padding:9px 14px 3px;text-transform:uppercase}
+  .ch{margin:0 10px 6px;border:1px solid var(--line);border-radius:9px;padding:8px 10px;background:#fff}
+  .ch.off{background:#fbfbfc;border-style:dashed}
+  .ch-h{display:flex;align-items:center;gap:6px}
+  .ch-h b{font-size:12.5px;font-weight:600}
+  .ch-h .sw{margin-left:auto;width:30px;height:17px;border-radius:20px;background:var(--ok);position:relative;cursor:pointer;flex:0 0 30px}
+  .ch-h .sw::after{content:"";position:absolute;top:2px;left:15px;width:13px;height:13px;border-radius:50%;background:#fff;transition:.15s}
+  .ch-h .sw.off{background:#cfd4dc}
+  .ch-h .sw.off::after{left:2px}
+  .ch-b{display:flex;align-items:center;gap:8px;margin-top:5px;font-size:11.5px;color:var(--muted)}
+  .ch-b .chst{margin-left:auto;font-size:11px;color:var(--ok)}
+  .ch.off .ch-b .chst{color:var(--faint)}
+  .mini{border:1px solid var(--line);background:#fff;border-radius:5px;font:inherit;font-size:10.5px;color:var(--muted);padding:1px 6px;cursor:pointer}
+  .cfoot{display:flex;gap:6px;padding:8px 12px 0;border-top:1px solid var(--line2);margin-top:10px}
+  .cfoot .btn{flex:1;text-align:center}
+  .toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,20px);background:#15181d;color:#fff;font-size:12px;padding:8px 16px;border-radius:8px;opacity:0;pointer-events:none;transition:.22s;z-index:99}
+  .toast.on{opacity:1;transform:translate(-50%,0)}
+  .tray{width:238px;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#fff;box-shadow:0 18px 40px -26px rgba(16,24,40,.45)}
+  .tray .row{display:flex;align-items:center;gap:8px;padding:7px 12px;font-size:12px;border-bottom:1px solid var(--line2);cursor:default}
+  .tray .row:hover{background:#fafbfc}
+  .tray .row.sect{font-size:10.5px;color:var(--faint);letter-spacing:.06em;background:#fafbfc;cursor:default}
+  .tray .row .k{margin-left:auto;color:var(--faint);font-size:11px}
+  /* ---------- 流程 ---------- */
+  .flowbox{background:#fff;border:1px solid var(--line);border-radius:11px;padding:18px}
+  .lane{display:grid;grid-template-columns:120px 1fr;gap:12px;align-items:start;margin-bottom:14px}
+  .lane>h4{margin:0;font-size:12px;color:var(--muted);text-align:right;padding-top:6px}
+  .nodes{display:flex;flex-wrap:wrap;gap:8px}
+  .node{border:1px solid var(--line);border-radius:8px;padding:6px 12px;font-size:12px;background:#fff}
+  .node.on{border-color:var(--accent);background:var(--accentbg);color:var(--accent);font-weight:600}
+  .node i{font-style:normal;color:var(--faint);font-size:11px;display:block;margin-top:1px}
+  .arw{color:var(--faint);align-self:center}
+  .legend{font-size:11.5px;color:var(--faint);margin-top:6px}
+  /* ---------- 弹层 / 矩阵 / 时间线 ---------- */
+  .ovl{position:relative;padding:26px;background:#e9ecf1;min-height:470px;display:grid;place-items:center}
+  .ovl .bg{position:absolute;inset:0;opacity:.28;filter:blur(1.5px);pointer-events:none;overflow:hidden;padding:14px}
+  .modal{position:relative;z-index:2;width:430px;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 30px 60px -22px rgba(16,24,40,.45);overflow:hidden}
+  .modal .mh{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line2);font-size:12.5px;font-weight:600}
+  .modal .mh .x{margin-left:auto;color:var(--faint);font-weight:400;cursor:pointer}
+  .modal .mb{padding:12px 14px}
+  .modal .mf{display:flex;gap:6px;justify-content:flex-end;padding:10px 14px;border-top:1px solid var(--line2);background:#fafbfc}
+  .cmd{border:1px solid var(--line2);background:#f8f9fb;border-radius:6px;padding:7px 9px;font:11.5px/1.6 ui-monospace,Menlo,monospace;color:#334155;word-break:break-all}
+  .mat td{text-align:center;font-size:11.5px}
+  .mat td:first-child{text-align:left}
+  .chk{width:15px;height:15px;border:1px solid var(--line);border-radius:4px;display:inline-block;position:relative;background:#fff;cursor:pointer}
+  .chk.on{background:var(--accent);border-color:var(--accent)}
+  .chk.on::after{content:"✓";position:absolute;left:2px;top:-3px;color:#fff;font-size:10px}
+  .tl{margin:0;padding:0 0 0 14px;border-left:1px dashed #dfe3e9;list-style:none}
+  .tl li{position:relative;font-size:12px;padding:0 0 11px 12px;color:#39404a}
+  .tl li::before{content:"";position:absolute;left:-19px;top:5px;width:7px;height:7px;border-radius:50%;background:#cbd2db;border:2px solid #fff}
+  .tl li.ok::before{background:var(--ok)}.tl li.bad::before{background:var(--bad)}
+  .tl .t{color:var(--faint);font-size:11px;margin-left:6px}
+  @media (max-width:1080px){
+    .grid2{grid-template-columns:1fr}
+    .kpis{grid-template-columns:repeat(2,1fr)}
+    .app{grid-template-columns:1fr}
+    .appnav{display:none}
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="tbrand"><i>ZZ</i>内网服务安全接入平台<span>· UI 交互原型（线框）</span></div>
+  <div class="tspacer"></div>
+  <div class="tgroup" id="filter">
+    <button class="tbtn on" data-f="all">全部</button>
+    <button class="tbtn" data-f="server">服务端</button>
+    <button class="tbtn" data-f="client">员工客户端</button>
+  </div>
+  <span class="thint">点击左侧条目切换 · 带下划线的按钮可点</span>
+</header>
+
+<div class="shell">
+  <nav class="nav" id="nav">
+    <h5>ZZ 服务端 · 控制台（管理员）</h5>
+    <button data-go="s-login" data-f="server">S1 登录 / 角色入口</button>
+    <button data-go="s-dash" data-f="server">S2 总览告警</button>
+    <button data-go="s-channels" data-f="server">S3 通道列表</button>
+    <button data-go="s-form" data-f="server">S4 新增 / 编辑通道</button>
+    <button data-go="s-detail" data-f="server">S5 通道详情 · 会话 · 下发</button>
+    <button data-go="s-del" data-f="server">S6 删除向导（四步反向）</button>
+    <button data-go="s-users" data-f="server">S7 用户 / 组 / 权限矩阵</button>
+    <button data-go="s-logs" data-f="server">S8 连接日志 · 变更留痕</button>
+    <button data-go="s-sys" data-f="server">S9 转发机与准入闭环</button>
+
+    <h5>ZZ 员工客户端（桌面）</h5>
+    <button data-go="c-login" data-f="client">C1 登录 / 首次签发证书</button>
+    <button data-go="c-main" data-f="client">C2 主窗口 · 通道列表</button>
+    <button data-go="c-detail" data-f="client">C3 连接串与测试</button>
+    <button data-go="c-retry" data-f="client">C4 断链重连中</button>
+    <button data-go="c-tray" data-f="client">C5 托盘菜单</button>
+    <button data-go="c-settings" data-f="client">C6 设置 / 设备与安全</button>
+    <button data-go="c-log" data-f="client">C7 本地诊断</button>
+    <button data-go="c-revoke" data-f="client">C8 权限变更 / 被踢</button>
+
+    <h5>流程</h5>
+    <button data-go="f-life" data-f="all">F1 通道生命周期</button>
+    <button data-go="f-client" data-f="all">F2 客户端状态机</button>
+  </nav>
+
+  <main class="main" id="main">
+
+  <!-- ================= S1 登录 ================= -->
+  <article class="screen" id="s-login" data-f="server">
+    <div class="scr-head"><span class="scr-no">S1</span><h2>控制台登录</h2><span class="scr-tag">入口 · 管理员</span></div>
+    <div class="win">
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 — https://zz.corp.local</b></div>
+      <div class="authwrap">
+        <div class="authcard">
+          <div class="brand">ZZ</div>
+          <h4>内网服务安全接入平台</h4>
+          <p class="hint">管理控制台 · 生产环境</p>
+          <label>管理员账号<input class="inp" value="ops-admin"></label>
+          <label>密码<input class="inp" value="••••••••••"></label>
+          <label>动态验证码 TOTP<input class="inp" value="812 446"></label>
+          <div class="rowline"><span class="chip">设备证书已绑定</span><a>用备用码</a></div>
+          <button class="btn pri wide">登 录</button>
+          <p class="tiny">连续 5 次失败锁定 10 分钟<br>员工请使用 ZZ 客户端，不要登录控制台</p>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>控制台与员工客户端<b>共用一套账号</b>，登录后按角色分流：<code>admin</code>/<code>ops</code> 进控制台，<code>employee</code> 直接踢回客户端并提示。</li>
+        <li>控制台操作属于<B>高危动作</B>，建议进入后 15 分钟无操作自动锁定，不做「记住我」。</li>
+        <li>失败态：限速倒计时（"请 42s 后重试"）就地显示在按钮上方，不整页报错。</li>
+      </ol>
+      <h3>已定</h3>
+      <ul>
+        <li>管理员账号<b>独立于员工账号</b>（不复用、不进员工目录），强制 TOTP；员工账号即使被判定为 admin 组也不得登录控制台。</li>
+        <li>控制台 15 分钟无操作自动锁屏，不提供“记住我”。</li>
+      </ul>
+    </div>
+  </article>
+
+  <!-- ================= S2 总览 ================= -->
+  <article class="screen" id="s-dash" data-f="server">
+    <div class="scr-head"><span class="scr-no">S2</span><h2>总览 / 告警</h2><span class="scr-tag">admin · 30s 自动刷新</span></div>
+    <div class="win">
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 总览</b></div>
+      <div class="app">
+        <aside class="appnav"><span class="cur">总览</span><span>通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span>系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
+        <div class="appbody">
+          <div class="pagehead">
+            <div><h4>总览</h4><p>最近更新 12:04:31 · 30s 自动刷新</p></div>
+            <div class="ph-r"><button class="btn sm">刷新</button><button class="btn sm pri" data-go="s-form">+ 新增通道</button></div>
+          </div>
+          <div class="kpis">
+            <div class="kpi"><div class="kl">在线客户端</div><div class="kv">24<small> / 28</small></div><div class="kd">2 台重连中 · 2 台离线</div></div>
+            <div class="kpi"><div class="kl">活跃会话</div><div class="kv">37</div><div class="kd">今日峰值 52 · 上限 90</div></div>
+            <div class="kpi"><div class="kl">通道数</div><div class="kv">8</div><div class="kd">A 云 4 · B 云 4</div></div>
+            <div class="kpi"><div class="kl">今日告警</div><div class="kv" style="color:#dc2626">3</div><div class="kd">绕过尝试 2 · 心跳超时 1</div></div>
+          </div>
+          <div class="grid2">
+            <div class="card" style="margin-bottom:0">
+              <h4>转发机与链路 <span>规则版本 v117</span></h4>
+              <table class="tbl">
+                <tr><th>节点</th><th>状态</th><th>规则</th><th>最后下发</th><th>ZZ→节点</th><th>conntrack</th></tr>
+                <tr><td><span class="chip a">A</span> 47.100.12.8</td><td><span class="st ok">正常</span></td><td>v117</td><td>8 分钟前</td><td>12.4 Mbps</td><td>21%</td></tr>
+                <tr><td><span class="chip b">B</span> 47.100.24.31</td><td><span class="st ok">正常</span></td><td>v117</td><td>8 分钟前</td><td>8.1 Mbps</td><td>17%</td></tr>
+              </table>
+              <h4 style="margin-top:14px">最近变更 <span><a data-go="s-logs">全部</a></span></h4>
+              <table class="tbl">
+                <tr><td>12:01</td><td>ops-admin</td><td>新增 <code>b-biz-mysql</code></td><td><span class="st ok">已生效</span></td></tr>
+                <tr><td>10:47</td><td>ops-liu</td><td>撤销 <code>analyst</code> → <code>a-prod-mysql-ro</code></td><td><span class="st ok">已生效</span></td></tr>
+                <tr><td>09:12</td><td>system</td><td>B 侧 DNAT 重下发（v116→v117）</td><td><span class="st ok">已生效</span></td></tr>
+              </table>
+            </div>
+            <div class="card" style="margin-bottom:0">
+              <h4>需要处理 <span><a data-go="s-logs">全部告警</a></span></h4>
+              <div class="alert"><div><b>绕过尝试</b><br>192.168.1.77 → A_IP:13306 被路由到 ZZ 后丢弃<div class="tm">10:22</div></div></div>
+              <div class="alert"><div><b>绕过尝试</b><br>192.168.1.41 → B_IP:13306 同上<div class="tm">10:19</div></div></div>
+              <div class="alert warn"><div><b>心跳超时</b><br>zhangchanghong 的客户端连续 3 次无响应，已判定断链<div class="tm">09:55</div></div></div>
+              <h4 style="margin-top:14px">准入闭环</h4>
+              <table class="tbl">
+                <tr><td>路由器静态路由 → ZZ</td><td><span class="st ok">已配置</span></td></tr>
+                <tr><td>ZZ 源地址 PBR 例外</td><td><span class="st warn">待实测</span></td></tr>
+                <tr><td>ZZ <code>ip_forward=0</code></td><td><span class="st ok">已生效</span></td></tr>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>首屏只回答三件事：<b>有没有人连不上 / 有没有人绕过 / 通道有没有漂移</b>。其余指标下钻到 S9。</li>
+        <li>「最近变更」与「需要处理」并排：改配置的人与被打断的人在同一屏，才看得出因果（12:01 加了通道 → 10:22 的绕过是另一回事）。</li>
+        <li>KPI 数字可直接点：在线客户端 → 会话/客户端列表；告警 → S8 告警 tab。</li>
+      </ol>
+      <h3>需要你拍板</h3>
+      <ul>
+        <li class="q">绕过尝试告警是否要推企业微信/邮件？按 PROJECT 的设计，这类事件"可见"才是价值，但 24h 内重复 200 次会刷屏，需要聚合策略。</li>
+      </ul>
+      <h3>已定</h3>
+      <ul><li>外推企业微信，但<b>10 分钟内同源同类告警合并为一条</b>，只累加次数；绕过尝试与心跳超时分开聚合。</li></ul>
+    </div>
+  </article>
+
+  <!-- ================= S3 通道列表 ================= -->
+  <article class="screen" id="s-channels" data-f="server">
+    <div class="scr-head"><span class="scr-no">S3</span><h2>通道列表</h2><span class="scr-tag">唯一事实来源</span></div>
+    <div class="win">
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 通道管理</b></div>
+      <div class="app">
+        <aside class="appnav"><span>总览</span><span class="cur">通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span>系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
+        <div class="appbody">
+          <div class="pagehead">
+            <div><h4>通道（8）</h4><p>转发机规则、客户端列表、授权关系全部由这张表派生</p></div>
+            <div class="ph-r"><button class="btn sm">YAML 导入</button><button class="btn sm pri" data-go="s-form">+ 新增通道</button></div>
+          </div>
+          <div class="tb">
+            <input class="inp ph" style="width:190px" value="搜索通道名 / 目标">
+            <span class="chip">云：全部 ▾</span><span class="chip">组：全部 ▾</span><span class="chip">状态：全部 ▾</span>
+            <span class="grow"></span><span class="chip">端口段 13xxx–16xxx</span>
+          </div>
+          <table class="tbl s3">
+            <tr><th>通道名</th><th>云</th><th>转发机入口</th><th>DNAT 目标</th><th>协议</th><th>授权</th><th>限制</th><th>会话</th><th>状态</th><th></th></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>a-prod-mysql-ro</b></td><td><span class="chip a">A</span></td><td>47.100.12.8:13306</td><td>rds1:3306</td><td>tcp</td><td>dba, dev</td><td>10 并发 · 30m</td><td>6</td><td><span class="st ok">正常</span></td><td><a>详情</a></td></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>a-report-mysql</b></td><td><span class="chip a">A</span></td><td>47.100.12.8:13307</td><td>rds2:3306</td><td>tcp</td><td>analyst</td><td>5 并发 · 60m</td><td>2</td><td><span class="st ok">正常</span></td><td><a>详情</a></td></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>a-redis-cache</b></td><td><span class="chip a">A</span></td><td>47.100.12.8:16379</td><td>10.0.1.30:6379</td><td>tcp</td><td>dev</td><td>—</td><td>4</td><td><span class="st ok">正常</span></td><td><a>详情</a></td></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>a-ssh-jump</b></td><td><span class="chip a">A</span></td><td>47.100.12.8:12222</td><td>10.0.1.5:22</td><td>tcp</td><td>ops</td><td>3 并发</td><td>1</td><td><span class="st bad">规则漂移</span></td><td><a>详情</a></td></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>b-biz-mysql</b></td><td><span class="chip b">B</span></td><td>47.100.24.31:13306</td><td>rds3:3306</td><td>tcp</td><td>dba, dev</td><td>10 并发 · 30m</td><td>9</td><td><span class="st ok">正常</span></td><td><a>详情</a></td></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>b-report-mysql</b></td><td><span class="chip b">B</span></td><td>47.100.24.31:13307</td><td>rds4:3306</td><td>tcp</td><td>analyst</td><td>5 并发 · 60m</td><td>0</td><td><span class="st warn">下发中</span></td><td><a>详情</a></td></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>b-redis-cache</b></td><td><span class="chip b">B</span></td><td>47.100.24.31:16379</td><td>10.2.1.30:6379</td><td>tcp</td><td>dev</td><td>—</td><td>7</td><td><span class="st ok">正常</span></td><td><a>详情</a></td></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>b-ssh-jump</b></td><td><span class="chip b">B</span></td><td>47.100.24.31:12222</td><td>10.2.1.5:22</td><td>tcp</td><td>ops</td><td>3 并发</td><td>0</td><td><span class="st idle">已停用</span></td><td><a>详情</a></td></tr>
+          </table>
+          <p style="font-size:11.5px;color:#9aa1ab;margin:9px 0 0">端口号可跨云重复（公网 IP 不同），通道名必须全局唯一 —— 两个 prod-mysql 长得一样是跨账号最常见的连错事故。</p>
+          <p style="font-size:11.5px;color:#9aa1ab;margin:4px 0 0">已停用：保留配置、不下发规则、不接受新连接；与删除的区别是随时可恢复，且通道名仍被占用。</p>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>「入口」与「目标」必须<b>并排列出</b>：用户连错时第一时间要能对比"我以为连的哪个"和"实际 DNAT 到哪"。</li>
+        <li>状态只有四种：正常 / 下发中 / 规则漂移（转发机实际规则 ≠ 通道表）/ 停用。漂移判断靠定时 diff，不靠人看。</li>
+        <li>整行可点进详情；列表本身不做编辑，避免误改线上通道。</li>
+        <li>YAML 导入 → 先出"差异预览 + 校验结果"，确认后才落库，不直接写。</li>
+      </ol>
+      <h3>需要你拍板</h3>
+      <ul>
+        <li class="q">是否需要「复制连接串」快捷操作？我倾向放在详情页而不是列表，防止随手贴错库。</li>
+      </ul>
+    </div>
+  </article>
+
+  <!-- ================= S4 新增通道 ================= -->
+  <article class="screen" id="s-form" data-f="server">
+    <div class="scr-head"><span class="scr-no">S4</span><h2>新增 / 编辑通道</h2><span class="scr-tag">填表 → 校验 → 下发</span></div>
+    <div class="win">
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 通道管理 · 新增</b></div>
+      <div class="app">
+        <aside class="appnav"><span>总览</span><span class="cur">通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span>系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
+        <div class="appbody">
+          <div class="pagehead">
+            <div><h4>新增通道</h4><p>保存后自动写表 → 渲染规则 → 下发转发机 → 热加载</p></div>
+            <div class="ph-r"><button class="btn sm" data-go="s-channels">取消</button></div>
+          </div>
+          <div class="steps" id="f-steps"><span class="step on">1 填写</span><span class="step">2 校验</span><span class="step">3 下发</span><span class="step">4 生效</span></div>
+          <div class="alert warn" style="margin-bottom:12px"><div><b>新增 vs 编辑的差异</b>：新增只加端口，不影响存量连接；<b>编辑改目标会重建 DNAT，存量会话必断</b>，保存前需确认受影响会话数。</div></div>
+          <div class="grid2">
+            <div>
+              <div class="field"><label class="lbl">通道名 <b>*</b> 全局唯一，强制带云前缀</label><input class="inp" id="f-name" value="b-biz-mysql" placeholder="b-xxx"></div>
+              <div class="row2">
+                <div class="field"><label class="lbl">所属云 <b>*</b></label><div class="tb" style="margin:0"><span class="chip a">A</span><span class="chip b" style="outline:2px solid #7c3aed;outline-offset:1px">B</span><span style="font-size:11px;color:#9aa1ab">决定走哪台转发机</span></div></div>
+                <div class="field"><label class="lbl">监听端口 <b>*</b></label><input class="inp" value="13308（系统分配）"><span style="font-size:11px;color:#9aa1ab">同云内唯一，13xxx–16xxx</span></div>
+              </div>
+              <div class="field"><label class="lbl">DNAT 目标 <b>*</b> 必须是本云 VPC 内地址</label><div class="tb" style="margin:0"><input class="inp" value="10.2.1.15:3306"><button class="btn sm">探测</button><span class="st ok" style="align-self:center">TCP 可达 · 12ms</span></div></div>
+              <div class="row2">
+                <div class="field"><label class="lbl">协议</label><input class="inp" value="tcp（唯一选项）" disabled></div>
+                <div class="field"><label class="lbl">最大并发</label><input class="inp" value="10"></div>
+              </div>
+              <div class="field"><label class="lbl">授权组 <b>*</b> 必须已存在，否则拒绝保存</label>
+                <div class="tb" style="margin:0"><span class="chip">dba ×</span><span class="chip">dev ×</span><span class="chip" style="border-style:dashed">+ 选择组</span></div>
+              </div>
+              <div class="field"><label class="lbl">附加约束</label>
+                <div class="tb" style="margin:0"><span class="chip">空闲超时 30m</span><span class="chip">时间段 不限</span><span class="chip">带宽 不限</span><span class="chip" style="border-style:dashed">+ 添加</span></div>
+              </div>
+            </div>
+            <div>
+              <div class="card" style="background:#fbfcfe">
+                <h4>保存前校验</h4>
+                <table class="tbl">
+                  <tr><td><span class="st ok">通过</span> 名称唯一 + 前缀匹配</td></tr>
+                  <tr><td><span class="st ok">通过</span> (b, 13308) 未被占用</td></tr>
+                  <tr><td><span class="st ok">通过</span> 目标在本云 VPC 内</td></tr>
+                  <tr><td><span class="st ok">通过</span> 组 dba / dev 存在</td></tr>
+                  <tr><td><span class="st ok">通过</span> 前缀 b- 与所属云 B 一致</td></tr>
+                  <tr><td><span class="st warn">待确认</span> 端口段符合 13xxx–16xxx</td></tr>
+                </table>
+                <div class="tb" style="margin:10px 0 0"><button class="btn pri" id="f-save">保存并下发</button><button class="btn">仅保存为草稿</button></div>
+              </div>
+              <div class="deploy" id="f-deploy" style="display:none">
+                <div style="font-size:11.5px;color:#6b7280;margin-bottom:4px">下发进度（只新增端口，不影响存量连接）</div>
+                <ul><li>写入通道表 v118</li><li>渲染 B 侧 iptables 规则</li><li>下发 47.100.24.31（SSH 通道）</li><li>服务端热加载，客户端 60s 内可见</li></ul>
+                <div style="font-size:11.5px;color:#6b7280;margin-top:6px">已确认生效 <b>22 / 24</b> 台 · <a>查看 2 台未确认</a> <button class="btn sm" style="margin-left:6px">立即推送刷新</button></div>
+                <div class="tb" style="margin:8px 0 0"><button class="btn sm" data-go="s-channels">返回列表</button><button class="btn sm" data-go="s-detail">查看详情</button></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>端口<b>默认由系统分配下一个空闲值</b>并置灰，想要手填需点"手动指定"——手填是漂移的主要来源。</li>
+        <li>目标是自由文本 + 一个"探测"按钮，探测失败<b>只警告不阻断</b>（新库可能还没起），但要在保存时二次确认。</li>
+        <li>保存后不跳页，原地展开四步下发进度；任一步失败则停在该步并给"重试 / 回滚"，不静默成功。</li>
+        <li>编辑态复用同屏：通道名与云<b>不可改</b>（等于换通道），只能改目标/授权/限制。<b>改目标会重建 DNAT，存量会话必断</b>，保存前必须提示“将影响 N 个在线会话”。</li>
+      </ol>
+      <h3>需要你拍板</h3>
+      <ul>
+        <li class="q">下发是否要走审批（两人复核）？目前设计是单人即生效，留痕但不阻断。</li>
+        <li class="q">"仅保存为草稿"是否需要？草稿态会让"唯一事实来源"多一个模糊状态。</li>
+      </ul>
+      <h3>已定</h3>
+      <ul><li>单人即生效 + 变更留痕，<b>不引入审批流</b>；不提供草稿态（避免“事实来源”多一个模糊状态）。</li></ul>
+    </div>
+  </article>
+
+  <!-- ================= S5 通道详情 ================= -->
+  <article class="screen" id="s-detail" data-f="server">
+    <div class="scr-head"><span class="scr-no">S5</span><h2>通道详情 · 会话 · 下发状态</h2><span class="scr-tag">a-prod-mysql-ro</span></div>
+    <div class="win">
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 通道管理 · a-prod-mysql-ro</b></div>
+      <div class="app">
+        <aside class="appnav"><span>总览</span><span class="cur">通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span>系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
+        <div class="appbody">
+          <div class="pagehead">
+            <div><h4>a-prod-mysql-ro <span class="chip a">A 云</span> <span class="st ok">正常</span></h4><p>47.100.12.8:13306 → rds1:3306 · tcp</p></div>
+            <div class="ph-r"><button class="btn sm">编辑</button><button class="btn sm">停用</button><button class="btn sm danger" data-go="s-del">删除通道</button></div>
+          </div>
+          <div class="kv2" style="margin-bottom:12px">
+            <div><dt>创建</dt><dd>ops-liu · 2026-09-03</dd></div>
+            <div><dt>最近变更</dt><dd>10:47 撤销 analyst</dd></div>
+            <div><dt>授权对象</dt><dd>组 dba、dev ｜ 个人 0</dd></div>
+          </div>
+          <div class="tabset" data-tabs="d1">
+            <div class="tabs"><button class="tab on" data-tab="sess">实时会话 6</button><button class="tab" data-tab="rule">下发状态</button><button class="tab" data-tab="log">连接日志</button><button class="tab" data-tab="hist">变更历史</button></div>
+            <div class="panel on" data-panel="sess">
+              <table class="tbl">
+                <tr><th>员工</th><th>来源内网 IP</th><th>开始</th><th>时长</th><th>上行 / 下行</th><th>操作</th></tr>
+                <tr><td>zhangchanghong</td><td>192.168.1.23</td><td>11:02</td><td>62m</td><td>3.1 MB / 41 MB</td><td><a>断开</a></td></tr>
+                <tr><td>wangwu</td><td>192.168.1.31</td><td>11:48</td><td>16m</td><td>0.4 MB / 2.2 MB</td><td><a>断开</a></td></tr>
+                <tr><td>lisi</td><td>192.168.1.19</td><td>11:55</td><td>9m</td><td>0.1 MB / 0.6 MB</td><td><a>断开</a></td></tr>
+                <tr><td colspan="6" style="color:#9aa1ab">… 另外 3 条</td></tr>
+              </table>
+            </div>
+            <div class="panel" data-panel="rule">
+              <table class="tbl">
+                <tr><th>项</th><th>期望（通道表）</th><th>实际（转发机）</th><th>结果</th></tr>
+                <tr><td>监听端口</td><td>13306</td><td>13306</td><td><span class="st ok">一致</span></td></tr>
+                <tr><td>DNAT 目标</td><td>rds1:3306</td><td>rds1:3306</td><td><span class="st ok">一致</span></td></tr>
+                <tr><td>源白名单</td><td>ZZ 出口 IP</td><td>ZZ 出口 IP</td><td><span class="st ok">一致</span></td></tr>
+                <tr><td>回程 SNAT</td><td>MASQUERADE</td><td>MASQUERADE</td><td><span class="st ok">一致</span></td></tr>
+              </table>
+              <div class="tb" style="margin-top:10px"><span style="font-size:11.5px;color:#9aa1ab">规则版本 v117 · 最后下发 12:04（8 分钟前）</span><span class="grow"></span><button class="btn sm">重新下发</button><button class="btn sm">查看原始规则</button></div>
+            </div>
+            <div class="panel" data-panel="log">
+              <table class="tbl">
+                <tr><th>时间</th><th>账号</th><th>来源</th><th>时长</th><th>上下行</th><th>结束原因</th></tr>
+                <tr><td>11:02</td><td>zhangchanghong</td><td>192.168.1.23</td><td>进行中</td><td>3.1 / 41 MB</td><td>—</td></tr>
+                <tr><td>10:31</td><td>lisi</td><td>192.168.1.19</td><td>24m</td><td>0.9 / 6.4 MB</td><td>正常关闭</td></tr>
+                <tr><td>09:58</td><td>wangwu</td><td>192.168.1.31</td><td>1m</td><td>2 KB / 3 KB</td><td>心跳超时</td></tr>
+              </table>
+            </div>
+            <div class="panel" data-panel="hist">
+              <table class="tbl">
+                <tr><th>时间</th><th>操作人</th><th>变更</th></tr>
+                <tr><td>10:47</td><td>ops-liu</td><td>授权组：dev, dba, analyst → dev, dba</td></tr>
+                <tr><td>09:20</td><td>ops-admin</td><td>最大并发：20 → 10</td></tr>
+                <tr><td>09-03</td><td>ops-liu</td><td>创建通道</td></tr>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>「下发状态」用<b>期望 vs 实际</b>两列 diff，这是判断"通道表是唯一事实来源"有没有被破坏的唯一手段。</li>
+        <li>断开单个会话是一级动作，不需要进删除向导；删除通道才走 S6。</li>
+        <li><b>停用</b>是三态里的中间态：保留配置、撤监听、拒新连接、断存量；恢复时重新下发即可，不必重建通道。</li>
+        <li>日志 tab 与全局 S8 是同一份数据，只是预置了通道过滤，避免两套实现。</li>
+      </ol>
+      <h3>需要你拍板</h3>
+      <ul>
+        <li class="q">会话里要不要显示"用了哪个本地端口/客户端版本"？对排查"是不是旧客户端"有用，但字段会变宽。</li>
+      </ul>
+    </div>
+  </article>
+
+  <!-- ================= S6 删除向导 ================= -->
+  <article class="screen" id="s-del" data-f="server">
+    <div class="scr-head"><span class="scr-no">S6</span><h2>删除通道</h2><span class="scr-tag">流程 · 四步反向收敛</span></div>
+    <div class="win">
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · a-prod-mysql-ro · 删除</b></div>
+      <div class="app">
+        <aside class="appnav"><span>总览</span><span class="cur">通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span>系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
+        <div class="appbody">
+          <div class="pagehead">
+            <div><h4>删除 a-prod-mysql-ro <span class="chip a">A 云</span></h4><p>不可撤销 · 按反向顺序逐层收敛暴露面</p></div>
+            <div class="ph-r"><button class="btn sm" data-go="s-detail">取消</button></div>
+          </div>
+          <div class="alert" style="margin-bottom:12px"><div><b>仍有 6 个活跃会话</b><br>第 3 步会强制中断，使用方（zhangchanghong 等）会立刻掉线。</div></div>
+          <div class="steps"><span class="step on">1 撤销授权</span><span class="step">2 客户端停监听</span><span class="step">3 断开存量会话</span><span class="step">4 撤销转发机规则</span></div>
+          <table class="tbl">
+            <tr><th>步骤</th><th>动作</th><th>影响面</th><th>结果</th></tr>
+            <tr><td><b>1</b></td><td>从通道表移除 dba、dev 授权</td><td>新连接全部拒绕（ZZ 已拒绝）</td><td><span class="st ok">已完成</span></td></tr>
+            <tr><td><b>2</b></td><td>推送失效通知，客户端停止监听 127.0.0.1:13306</td><td>即时推送 + 下一次拉取（≤60s），超时未确认不阻塞</td><td><span class="st ok">24/28 已确认</span></td></tr>
+            <tr><td><b>3</b></td><td>断开 6 个存量会话（zhangchanghong / wangwu / lisi …）</td><td>业务连接立即 RST，需应用重试或改连其他通道</td><td><span class="st warn">进行中</span></td></tr>
+            <tr><td><b>4</b></td><td>下发 A 侧删除 DNAT 13306，规则版本 v118</td><td>公网端口关闭，存量连接不会再被 NAT 到 rds1</td><td><span class="st idle">待执行</span></td></tr>
+          </table>
+          <div class="alert warn" style="margin-top:10px"><div><b>4 台未确认</b>（2 台离线 / 2 台旧版本）已列入待跟进，删除流程继续，不因个别客户端卡住。</div></div>
+          <div class="tb" style="margin-top:12px"><span style="font-size:11.5px;color:#6b7280;white-space:nowrap">输入通道名确认：</span><input class="inp" style="width:148px" placeholder="a-prod-mysql-ro"><span class="grow"></span><button class="btn danger">执行删除</button></div>
+          <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">顺序不能颠倒：先撤授权才能保证“撤规则期间”不再进新连接；先停监听才能避免业务方看到“端口在但连不上”而误判为业务故障。</p>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>四步都要<b>逐条显示结果</b>，尤其是第 2 步：到底有多少客户端确认停监听，必须给出 24/28 这种数字。</li>
+        <li>第 2 步未被确认的客户端，要么强制在下一次拉取时停监听，要么把该客户端标记为“待升级/异常”单独跟进——不能卡住整个删除流程。</li>
+        <li>删除完成后通道进人<b>已删除（软删）</b>状态，仍可查历史日志，不能从日志里凭空消失。</li>
+      </ol>
+      <h3>需要你拍板</h3>
+      <ul>
+        <li class="q">删除要不要强制“先断开所有会话”？我更倾向允许带着会话删，但逐条列出受影响的人。</li>
+        <li class="q">90 天内能否重建同名通道（与历史日志重名）？建议禁止重建，改用新名字。</li>
+      </ul>
+      <h3>已定</h3>
+      <ul><li>允许带会话删除（逐条列出受影响的人），<b>已删除的通道名永久禁止复用</b>，避免历史日志对不上。</li></ul>
+    </div>
+  </article>
+
+  <!-- ================= S7 用户与组 ================= -->
+  <article class="screen" id="s-users" data-f="server">
+    <div class="scr-head"><span class="scr-no">S7</span><h2>用户 / 组 / 权限矩阵</h2><span class="scr-tag">用户 → 组 → 通道</span></div>
+    <div class="win">
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 用户与组</b></div>
+      <div class="app">
+        <aside class="appnav"><span>总览</span><span>通道管理</span><span class="cur">用户与组</span><span>连接日志</span><span>变更留痕</span><span>系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
+        <div class="appbody">
+          <div class="pagehead">
+            <div><h4>用户与权限</h4><p>权限变更立即生效：每次开通道都鉴权，不等登录、不等重连</p></div>
+            <div class="ph-r"><button class="btn sm">+ 新建用户</button><button class="btn sm">+ 新建组</button></div>
+          </div>
+          <div class="tabset" data-tabs="u1">
+            <div class="tabs"><button class="tab on" data-tab="users">用户 28</button><button class="tab" data-tab="mat">组 × 通道矩阵</button><button class="tab" data-tab="det">权限推导</button></div>
+            <div class="panel on" data-panel="users">
+              <div class="tb"><input class="inp ph" style="width:180px" value="搜索姓名 / 账号"><span class="chip">组：全部 ▾</span><span class="chip">状态：全部 ▾</span></div>
+              <table class="tbl">
+                <tr><th>账号</th><th>姓名</th><th>组</th><th>在线</th><th>最近登录</th><th>状态</th><th>操作</th></tr>
+                <tr><td>zhangchanghong</td><td>张长宏</td><td>dba, dev</td><td><span class="st ok">在线</span></td><td>今天 09:12</td><td><span class="st ok">正常</span></td><td><a>改组</a> · <a>禁用</a></td></tr>
+                <tr><td>lisi</td><td>李四</td><td>analyst</td><td><span class="st ok">在线</span></td><td>今天 08:40</td><td><span class="st ok">正常</span></td><td><a>改组</a> · <a>禁用</a></td></tr>
+                <tr><td>wangwu</td><td>王五</td><td>dev</td><td><span class="st warn">重连中</span></td><td>今天 11:02</td><td><span class="st ok">正常</span></td><td><a>改组</a> · <a>禁用</a></td></tr>
+                <tr><td>zhaoliu</td><td>赵六</td><td>ops</td><td><span class="st idle">离线</span></td><td>昨天 17:31</td><td><span class="st warn">已锁定</span></td><td><a>解锁</a> · <a>禁用</a></td></tr>
+              </table>
+              <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">禁用等同于离职吊销：立即结束该账号的会话并撤销 Token，不等待 Token 过期。</p>
+            </div>
+            <div class="panel" data-panel="mat">
+              <table class="tbl mat">
+                <tr><th>组</th><th>a-prod-mysql-ro</th><th>a-report-mysql</th><th>a-redis-cache</th><th>a-ssh-jump</th><th>b-biz-mysql</th><th>b-report-mysql</th><th>b-redis-cache</th><th>b-ssh-jump</th></tr>
+                <tr><td><b>dba</b></td><td><i class="chk on"></i></td><td></td><td></td><td></td><td><i class="chk on"></i></td><td></td><td></td><td></td></tr>
+                <tr><td><b>dev</b></td><td><i class="chk on"></i></td><td></td><td><i class="chk on"></i></td><td></td><td><i class="chk on"></i></td><td></td><td><i class="chk on"></i></td><td></td></tr>
+                <tr><td><b>analyst</b></td><td></td><td><i class="chk on"></i></td><td></td><td></td><td></td><td><i class="chk on"></i></td><td></td><td></td></tr>
+                <tr><td><b>ops</b></td><td></td><td></td><td></td><td><i class="chk on"></i></td><td></td><td></td><td></td><td><i class="chk on"></i></td></tr>
+              </table>
+              <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">勾选即生效（写库 + 热加载），无保存按钮。每次改动跳二次确认并进变更留痕。</p>
+            </div>
+            <div class="panel" data-panel="det">
+              <div class="card" style="background:#fbfcfe">
+                <h4>zhangchanghong 的可见通道 <span>推导结果</span></h4>
+                <table class="tbl">
+                  <tr><th>来源</th><th>通道</th><th>附加限制</th><th>当前</th></tr>
+                  <tr><td>组 dba</td><td>a-prod-mysql-ro</td><td>10 并发 · 30m 空闲</td><td><span class="st ok">可用</span></td></tr>
+                  <tr><td>组 dba</td><td>b-biz-mysql</td><td>10 并发 · 30m 空闲</td><td><span class="st ok">可用</span></td></tr>
+                  <tr><td>组 dev</td><td>a-redis-cache</td><td>无</td><td><span class="st ok">可用</span></td></tr>
+                  <tr><td>组 dev</td><td>b-redis-cache</td><td>无</td><td><span class="st ok">可用</span></td></tr>
+                </table>
+                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">个人直授（未启用）优先级高于组；否定规则（黑名单）建议不做，避免“为什么我看不到”的排障成本。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>矩阵是权限维护的<b>主界面</b>（一屏看完谁能去哪个库），用户列表只做“人”的增删与组归属。</li>
+        <li>取消勾选时要弹“立即生效”确认，并列出正在使用该通道的在线会话——管理员才知道自己刚把谁断了。</li>
+        <li>“权限推导”页是排障工具：员工报“我看不到某通道”，在这里一步定位是组没给还是通道停用。</li>
+      </ol>
+      <h3>需要你拍板</h3>
+      <ul>
+        <li class="q">组是否允许嵌套（dba 继承 dev）？建议不嵌套，规模 30 人用扁平组最好排障。</li>
+        <li class="q">账号来源：自建还是接企业微信/钉钉/LDAP？接外部目录则离职同步自动，但需要额外开发。</li>
+      </ul>
+    </div>
+  </article>
+
+  <!-- ================= S8 日志与审计 ================= -->
+  <article class="screen" id="s-logs" data-f="server">
+    <div class="scr-head"><span class="scr-no">S8</span><h2>连接日志 · 变更留痕 · 告警</h2><span class="scr-tag">不做 SQL 审计，但必须可回溯</span></div>
+    <div class="win">
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 日志</b></div>
+      <div class="app">
+        <aside class="appnav"><span>总览</span><span>通道管理</span><span>用户与组</span><span class="cur">连接日志</span><span>变更留痕</span><span>系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
+        <div class="appbody">
+          <div class="pagehead"><div><h4>日志</h4><p>保留 90 天 · 每行必须含 cloud 与 from 两个字段</p></div><div class="ph-r"><button class="btn sm">导出 CSV</button></div></div>
+          <div class="tabset" data-tabs="l1">
+            <div class="tabs"><button class="tab on" data-tab="conn">连接日志</button><button class="tab" data-tab="chg">变更留痕</button><button class="tab" data-tab="al">告警 3</button></div>
+            <div class="panel on" data-panel="conn">
+              <div class="tb"><input class="inp ph" style="width:150px" value="账号 / IP"><span class="chip">通道：全部 ▾</span><span class="chip">云：全部 ▾</span><span class="chip">结束原因：全部 ▾</span><span class="chip">今天 ▾</span></div>
+              <table class="tbl">
+                <tr><th>时间</th><th>账号</th><th>通道</th><th>云</th><th>来源内网 IP</th><th>目标</th><th>时长</th><th>上行</th><th>下行</th><th>结束原因</th></tr>
+                <tr><td>11:02</td><td>zhangchanghong</td><td>a-prod-mysql-ro</td><td><span class="chip a">A</span></td><td>192.168.1.23</td><td>47.100.12.8:13306</td><td>进行中</td><td>3.1 MB</td><td>41 MB</td><td>—</td></tr>
+                <tr><td>10:31</td><td>lisi</td><td>a-prod-mysql-ro</td><td><span class="chip a">A</span></td><td>192.168.1.19</td><td>47.100.12.8:13306</td><td>24m</td><td>0.9 MB</td><td>6.4 MB</td><td>正常关闭</td></tr>
+                <tr><td>09:58</td><td>wangwu</td><td>a-prod-mysql-ro</td><td><span class="chip a">A</span></td><td>192.168.1.31</td><td>47.100.12.8:13306</td><td>1m</td><td>2 KB</td><td>3 KB</td><td><span class="st bad">心跳超时</span></td></tr>
+                <tr><td>09:41</td><td>zhaoliu</td><td>b-ssh-jump</td><td><span class="chip b">B</span></td><td>192.168.1.55</td><td>47.100.24.31:12222</td><td>12m</td><td>1.1 MB</td><td>8.7 MB</td><td>被管理员断开</td></tr>
+                <tr><td>09:12</td><td>zhangchanghong</td><td>b-redis-cache</td><td><span class="chip b">B</span></td><td>192.168.1.23</td><td>47.100.24.31:16379</td><td>3m</td><td>40 KB</td><td>120 KB</td><td>权限吊销</td></tr>
+              </table>
+            </div>
+            <div class="panel" data-panel="chg">
+              <table class="tbl">
+                <tr><th>时间</th><th>操作人</th><th>对象</th><th>变更前</th><th>变更后</th><th>下发</th></tr>
+                <tr><td>12:01</td><td>ops-admin</td><td>通道 b-biz-mysql</td><td>—</td><td>listen 13308, target 10.2.1.15:3306</td><td><span class="st ok">v117 已生效</span></td></tr>
+                <tr><td>10:47</td><td>ops-liu</td><td>a-prod-mysql-ro 授权</td><td>dba, dev, analyst</td><td>dba, dev</td><td><span class="st ok">已生效</span></td></tr>
+                <tr><td>09:20</td><td>ops-admin</td><td>a-prod-mysql-ro 限制</td><td>max_sessions 20</td><td>max_sessions 10</td><td><span class="st ok">已生效</span></td></tr>
+              </table>
+            </div>
+            <div class="panel" data-panel="al">
+              <div class="alert"><div><b>绕过尝试 · 未处理</b><br>192.168.1.77 → 47.100.12.8:13306，被路由到 ZZ 后丢弃（ip_forward=0）<div class="tm">今天 10:22</div></div></div>
+              <div class="alert"><div><b>绕过尝试 · 未处理</b><br>192.168.1.41 → 47.100.24.31:13306<div class="tm">今天 10:19</div></div></div>
+              <div class="alert warn"><div><b>心跳超时</b><br>wangwu 的客户端 3 次无响应，已重连成功<div class="tm">今天 09:55</div></div></div>
+              <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">告警需要“标记已处理 + 备注”，否则告警列表一周后就没人看了。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>“云”与“来源 IP”在表格里是独立列而不是拼在通道名里——双云出事时第一眼就要能分清哪边、哪台机器。</li>
+        <li>结束原因是枚举：正常关闭 / 心跳超时 / 被管理员断开 / 权限吊销 / 转发机异常 / 客户端登出。</li>
+        <li>变更留痕必须存<b>前后值</b>而不是一句“修改了通道”，否则回溯时看不出到底改了哪个端口。</li>
+      </ol>
+      <h3>需要你拍板</h3>
+      <ul><li class="q">连接日志存哪里？建议只存元数据（不存流量、不存 SQL），存 ZZ 本地 SQLite/MySQL 即可，90 天量级很小。</li></ul>
+    </div>
+  </article>
+
+  <!-- ================= S9 系统状态 ================= -->
+  <article class="screen" id="s-sys" data-f="server">
+    <div class="scr-head"><span class="scr-no">S9</span><h2>转发机与准入闭环</h2><span class="scr-tag">运维视角</span></div>
+    <div class="win">
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 系统状态</b></div>
+      <div class="app">
+        <aside class="appnav"><span>总览</span><span>通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span class="cur">系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
+        <div class="appbody">
+          <div class="pagehead"><div><h4>系统状态</h4><p>只看两件事：转发机是否与通道表一致、绕过通道的路是否已堵死</p></div><div class="ph-r"><button class="btn sm">全部重新下发</button></div></div>
+          <div class="grid2">
+            <div>
+              <div class="card">
+                <h4>转发机 A <span>47.100.12.8 · 阿里云①</span></h4>
+                <div class="kv2"><div><dt>状态</dt><dd><span class="st ok">正常</span></dd></div><div><dt>规则版本</dt><dd>v117 · 一致</dd></div><div><dt>DNAT 条目</dt><dd>4</dd></div><div><dt>conntrack</dt><dd>21% (53k/256k)</dd></div><div><dt>最后下发</dt><dd>8 分钟前</dd></div><div><dt>白名单</dt><dd>ZZ 出口 IP ✓</dd></div></div>
+                <div class="tb" style="margin:10px 0 0"><button class="btn sm">重新下发</button><button class="btn sm">查看规则</button><button class="btn sm">连通性自检</button></div>
+              </div>
+              <div class="card">
+                <h4>转发机 B <span>47.100.24.31 · 阿里云②</span></h4>
+                <div class="kv2"><div><dt>状态</dt><dd><span class="st ok">正常</span></dd></div><div><dt>规则版本</dt><dd>v117 · 一致</dd></div><div><dt>DNAT 条目</dt><dd>4</dd></div><div><dt>conntrack</dt><dd>17% (43k/256k)</dd></div><div><dt>最后下发</dt><dd>8 分钟前</dd></div><div><dt>白名单</dt><dd>ZZ 出口 IP ✓</dd></div></div>
+              </div>
+              <div class="card">
+                <h4>ZZ 本体 <span>上海办公室 KVM</span></h4>
+                <div class="kv2"><div><dt>版本</dt><dd>v1.4.2</dd></div><div><dt>活跃流</dt><dd>37</dd></div><div><dt>CPU / 内存</dt><dd>14% / 1.2G</dd></div><div><dt>ip_forward</dt><dd><span class="st ok">0（已关）</span></dd></div><div><dt>服务端证书</dt><dd>2027-03-11 到期</dd></div><div><dt>双实例</dt><dd>主 在线 · 备 热备</dd></div></div>
+              </div>
+            </div>
+            <div>
+              <div class="card">
+                <h4>准入闭环 <span>缺一环等于没有</span></h4>
+                <table class="tbl">
+                  <tr><td>路由器静态路由 A/B → ZZ</td><td><span class="st ok">已配置</span></td></tr>
+                  <tr><td>路由器 PBR：源为 ZZ 走 WAN</td><td><span class="st warn">待实测</span></td></tr>
+                  <tr><td>ACL 兑底（PBR 不可用时）</td><td><span class="st idle">未启用</span></td></tr>
+                  <tr><td>ZZ <code>ip_forward=0</code> + FORWARD DROP</td><td><span class="st ok">已生效</span></td></tr>
+                  <tr><td>A/B 安全组只放行 ZZ 出口 IP</td><td><span class="st ok">已生效</span></td></tr>
+                </table>
+                <div class="alert warn" style="margin:10px 0 0"><div>PBR 未验证前，不要宣告“绕过已堵死”。当前只能挡住办公室内网的直连，手机热点靠安全组白名单。</div></div>
+              </div>
+              <div class="card">
+                <h4>绕过尝试 <span>今天 2 次</span></h4>
+                <table class="tbl">
+                  <tr><td>10:22</td><td>192.168.1.77</td><td>→ A:13306</td><td><span class="st bad">已丢弃</span></td></tr>
+                  <tr><td>10:19</td><td>192.168.1.41</td><td>→ B:13306</td><td><span class="st bad">已丢弃</span></td></tr>
+                </table>
+                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">这类包能到 ZZ，说明路由引导生效；能记录，才比 ACL 静默丢弃有价值。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>准入闭环做成<b>清单式绿灯图</b>，任何一项不是绿灯就在总览横幅提示；运维不需要记五条规则分别在哪配。</li>
+        <li>“规则版本一致”靠定时 diff，不一致行直接给“重新下发”，不做“手工改设备再对账”。</li>
+        <li>EIP / ZZ 地址变更时，这页应该能一键生成“需同步修改的清单”（路由 + 白名单）。</li>
+      </ol>
+      <h3>需要你拍板</h3>
+      <ul><li class="q">是否需要从控制台直接 SSH 到转发机执行命令？建议不提供，只提供“下发”，否则控制台就成了万能跳板。</li></ul>
+    </div>
+  </article>
+
+  <!-- ================= C1 登录 ================= -->
+  <article class="screen" id="c-login" data-f="client">
+    <div class="scr-head"><span class="scr-no">C1</span><h2>客户端登录</h2><span class="scr-tag">员工电脑 · Windows / macOS</span></div>
+    <div style="display:flex;justify-content:center">
+      <div class="client">
+        <div class="cbar"><i class="dots"></i><b>ZZ 通道</b><span style="margin-left:auto">— □ ×</span></div>
+        <div class="cbody" style="padding:22px 22px 16px">
+          <div class="brand">ZZ</div>
+          <h4 style="margin:0;font-size:14.5px">登录内网通道</h4>
+          <p style="margin:2px 0 16px;font-size:11.5px;color:#9aa1ab">用公司账号登录，自动拉取你有权限的通道</p>
+          <label class="lbl">服务器地址</label>
+          <input class="inp" value="10.0.0.10:7000" style="margin-bottom:10px">
+          <label class="lbl">账号</label>
+          <input class="inp" value="zhangchanghong" style="margin-bottom:10px">
+          <label class="lbl">密码</label>
+          <input class="inp" value="••••••••••" style="margin-bottom:8px">
+          <div class="rowline"><span class="chip">记住账号</span><a data-go="c-settings">换服务器</a></div>
+          <button class="btn pri wide">登 录</button>
+          <div class="alert warn" style="margin:12px 0 0"><div>首次在此设备登录：登录后自动签发设备证书（mTLS），换电脑需重新签发。</div></div>
+          <p class="tiny">v1.4.2 · 心跳 10s · 重连退避 1→30s</p>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>服务器地址默认已填内网 IP，员工<b>不应改</b>；需要主备切换时才展开（放 C6 高级里）。</li>
+        <li>登录失败分三种文案：密码错（限速倒计时）/ 账号禁用（直接找管理员）/ 网络不可达（提示是不是没连公司 Wi-Fi）。</li>
+        <li>记住账号而不记住密码；密码泄露 + 任意机器的问题由设备证书（mTLS）兑底。</li>
+      </ol>
+      <h3>需要你拍板</h3>
+      <ul>
+        <li class="q">设备证书是“首次自动签发”还是“管理员审批后签发”？自动最省事，但换机成本低等于没防护。</li>
+        <li class="q">是否需要支持开机自动登录（凭证放系统钥匙链）？否则每天第一次都要输密码。</li>
+      </ul>
+    </div>
+  </article>
+
+  <!-- ================= C2 主窗口 ================= -->
+  <article class="screen" id="c-main" data-f="client">
+    <div class="scr-head"><span class="scr-no">C2</span><h2>主窗口 · 通道列表</h2><span class="scr-tag">在线态 · 23 个可点控件</span></div>
+    <div style="display:flex;justify-content:center">
+      <div class="client">
+        <div class="cbar"><i class="dots"></i><b>ZZ 通道</b><span style="margin-left:auto">— □ ×</span></div>
+        <div class="statusbar"><span class="dot"></span>在线 · 8 条可用 <span style="color:#9aa1ab">（7 条监听中）</span><span class="lat">延迟 23ms · 12s 前刷新</span></div>
+        <div class="csearch"><input class="inp ph" value="搜索通道名 / 端口"><button class="btn sm">刷新</button></div>
+        <div class="chgroup">A 云 · 阿里云①　4 条</div>
+        <div class="ch"><div class="ch-h"><b data-go="c-detail" style="cursor:pointer">a-prod-mysql-ro</b><span class="chip a">A</span><span class="chip">tcp</span><span class="sw"></span></div><div class="ch-b"><code>127.0.0.1:13306</code><button class="mini" data-copy="13306">复制</button><span class="chst">监听中 · 3 会话</span></div></div>
+        <div class="ch"><div class="ch-h"><b data-go="c-detail" style="cursor:pointer">a-report-mysql</b><span class="chip a">A</span><span class="chip">tcp</span><span class="sw"></span></div><div class="ch-b"><code>127.0.0.1:13307</code><button class="mini" data-copy="13307">复制</button><span class="chst">监听中 · 1 会话</span></div></div>
+        <div class="ch"><div class="ch-h"><b data-go="c-detail" style="cursor:pointer">a-redis-cache</b><span class="chip a">A</span><span class="chip">tcp</span><span class="sw"></span></div><div class="ch-b"><code>127.0.0.1:16379</code><button class="mini" data-copy="16379">复制</button><span class="chst">监听中 · 0 会话</span></div></div>
+        <div class="ch off"><div class="ch-h"><b data-go="c-detail" style="cursor:pointer">a-ssh-jump</b><span class="chip a">A</span><span class="chip warn">高危 · 默认关</span><span class="sw off"></span></div><div class="ch-b"><code>127.0.0.1:12222</code><button class="mini" data-copy="12222">复制</button><span class="chst">已停用 · 未监听</span></div></div>
+        <div class="chgroup">B 云 · 阿里云②　4 条</div>
+        <div class="ch"><div class="ch-h"><b data-go="c-detail" style="cursor:pointer">b-biz-mysql</b><span class="chip b">B</span><span class="chip">tcp</span><span class="sw"></span></div><div class="ch-b"><code>127.0.0.1:13310</code><button class="mini" data-copy="13310">复制</button><span class="chst">监听中 · 2 会话</span></div></div>
+        <div class="ch"><div class="ch-h"><b>b-report-mysql</b><span class="chip b">B</span><span class="chip">tcp</span><span class="sw"></span></div><div class="ch-b"><code>127.0.0.1:13311</code><button class="mini" data-copy="13311">复制</button><span class="chst">监听中 · 0 会话</span></div></div>
+        <div class="ch"><div class="ch-h"><b>b-redis-cache</b><span class="chip b">B</span><span class="chip">tcp</span><span class="sw"></span></div><div class="ch-b"><code>127.0.0.1:16380</code><button class="mini" data-copy="16380">复制</button><span class="chst">监听中 · 1 会话</span></div></div>
+        <div class="ch"><div class="ch-h"><b>b-ssh-jump</b><span class="chip b">B</span><span class="chip">tcp</span><span class="sw"></span></div><div class="ch-b"><code>127.0.0.1:12223</code><button class="mini" data-copy="12223">复制</button><span class="chst">监听中 · 0 会话</span></div></div>
+        <div class="cfoot"><button class="btn sm" data-toast="已启用全部常用通道（高危通道需逐条开启）">启用全部常用通道</button><button class="btn sm" data-toast="已停止全部本地监听">全部停止</button><button class="btn sm" data-go="c-log">诊断</button></div>
+        <p style="font-size:10.5px;color:#9aa1ab;margin:8px 13px 0;line-height:1.5">本地端口由客户端分配，同一台机器不变；与服务器端转发机端口不需要一致。</p>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>每张卡片必须同时给出<b>通道名 + 云标识 + 本地端口</b>：三个信息共同回答“我到底在连哪个库”。</li>
+        <li>开关默认全开；关闭仅停止本机监听，不登出、不断其他通道。</li>
+        <li>“复制”只复制连接参数（不带密码），避免把密码贴进聊天窗口。</li>
+        <li>通道列表刷新：登录时 + 每 60s；服务端推“授权变更”时即时刷新，不等 60s。</li>
+      </ol>
+      <h3>已定</h3>
+      <ul>
+        <li>状态条以<b>「可用通道数」</b>为主语，不以「在线」为主语：长连接在但通道全关时，员工看到的是“在线 · 0 条可用”。</li>
+        <li>默认全部启用，但高危通道（ssh-jump 类）标记「默认关」，开启时弹二次确认；底部按钮不叫“全部启用”，改为“启用全部常用通道”。</li>
+      </ul>
+    </div>
+  </article>
+
+  <!-- ================= C3 连接串弹层 ================= -->
+  <article class="screen" id="c-detail" data-f="client">
+    <div class="scr-head"><span class="scr-no">C3</span><h2>通道详情 · 连接串</h2><span class="scr-tag">点通道名打开</span></div>
+    <div class="win" style="max-width:820px;margin:0 auto">
+      <div class="ovl">
+        <div class="bg">
+          <div class="ch"><div class="ch-h"><b>a-prod-mysql-ro</b><span class="chip a">A</span><span class="sw"></span></div><div class="ch-b"><code>127.0.0.1:13306</code><span class="chst">监听中</span></div></div>
+          <div class="ch"><div class="ch-h"><b>b-biz-mysql</b><span class="chip b">B</span><span class="sw"></span></div><div class="ch-b"><code>127.0.0.1:13310</code><span class="chst">监听中</span></div></div>
+        </div>
+        <div class="modal">
+          <div class="mh">a-prod-mysql-ro <span class="chip a">A 云</span> <span class="st ok">监听中</span><span class="x">✕</span></div>
+          <div class="mb">
+            <div style="font-size:11.5px;color:#6b7280;margin-bottom:6px">本地映射（只在本机有效）</div>
+            <div class="cmd">127.0.0.1:13306　→　a-prod-mysql-ro（A 云）<div style="font-size:10.5px;color:#9aa1ab;margin-top:3px">入口地址与 DNAT 目标不对客户端展示：员工只需要“本地端口 + 通道名”</div></div>
+            <div style="font-size:11.5px;color:#6b7280;margin:10px 0 6px">连接命令</div>
+            <div class="cmd">mysql -h 127.0.0.1 -P 13306 -u zhangchanghong -p</div>
+            <div class="cmd" style="margin-top:5px">jdbc:mysql://127.0.0.1:13306/db?sslMode=REQUIRED</div>
+            <div class="tb" style="margin:8px 0 0"><button class="btn sm pri">复制命令</button><button class="btn sm">测试连接</button><span class="st ok" style="align-self:center">握手成功 · 12ms</span></div>
+            <div class="alert warn" style="margin:12px 0 0"><div><b>本地端口 13306 已被占用</b><br>（另一个实例/本地 MySQL 占着）<br><a style="display:inline-block;margin-top:4px">改用 13310 并重开监听</a> · 只影响本机，不影响服务端</div></div>
+            <div style="font-size:11.5px;color:#6b7280;margin:12px 0 6px">当前业务连接 3</div>
+            <table class="tbl">
+              <tr><td>mysql.exe 会话</td><td>11:02 开始</td><td>62m</td><td><a>断开</a></td></tr>
+              <tr><td>DBeaver 会话</td><td>11:48 开始</td><td>16m</td><td><a>断开</a></td></tr>
+            </table>
+          </div>
+          <div class="mf"><button class="btn sm danger">停用此通道</button><button class="btn sm">关闭</button></div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>连接串<b>默认只展示 127.0.0.1 形态</b>，不要把 A_IP 当成推荐值——一旦员工开始直连公网 IP，整个准入设计就白做了。</li>
+        <li>端口冲突用“一键换端口重开监听”，不要退回设置页手动改。</li>
+        <li>“测试连接”是客户端自己做 TCP 握手 + 协议探测，失败提示区分：本地未监听 / 隧道断 / 后端拒绝 / 鉴权失败。</li>
+      </ol>
+      <h3>需要你拍板</h3>
+      <ul><li class="q">是否允许在客户端直接看到 DNAT 后端地址（如 rds1:3306）？我倾向于隐藏（员工不需要知道），只给管理员看。</li></ul>
+    </div>
+  </article>
+
+  <!-- ================= C4 重连中 ================= -->
+  <article class="screen" id="c-retry" data-f="client">
+    <div class="scr-head"><span class="scr-no">C4</span><h2>断链 / 重连中</h2><span class="scr-tag">必须说清“正在发生什么”</span></div>
+    <div style="display:flex;justify-content:center">
+      <div class="client">
+        <div class="cbar"><i class="dots"></i><b>ZZ 通道</b><span style="margin-left:auto">— □ ×</span></div>
+        <div class="statusbar warn"><span class="dot"></span>重连中 · 第 3 次（8s 后重试）<span class="lat">已断开 14s</span></div>
+        <div class="cbody" style="padding:10px 0 0">
+          <div class="alert warn" style="margin:0 10px 10px"><div><b>链路已断开，所有通道暂不可用</b><br>本地端口仍在监听，但连接会立即被重置（RST）。业务侧请重试。</div></div>
+          <div class="ch off" style="opacity:.72"><div class="ch-h"><b>a-prod-mysql-ro</b><span class="chip a">A</span><span class="chip warn">暂不可用</span></div><div class="ch-b"><code>127.0.0.1:13306</code><span class="chst">RST · 0 会话</span></div></div>
+          <div class="ch off" style="opacity:.72"><div class="ch-h"><b>b-biz-mysql</b><span class="chip b">B</span><span class="chip warn">暂不可用</span></div><div class="ch-b"><code>127.0.0.1:13310</code><span class="chst">RST · 0 会话</span></div></div>
+          <div class="ch off" style="opacity:.72"><div class="ch-h"><b>a-redis-cache</b><span class="chip a">A</span><span class="chip warn">暂不可用</span></div><div class="ch-b"><code>127.0.0.1:16379</code><span class="chst">RST · 0 会话</span></div></div>
+          <div style="padding:6px 13px 0;font-size:11px;color:#9aa1ab;line-height:1.6">退避序列：1s → 2s → 4s → 8s → 16s → 30s（封顶，带抖动）<br>重试耗尽（约 2 分钟）后转为“未登录”，需重新输入密码。</div>
+          <div class="cfoot"><button class="btn sm pri">立即重试</button><button class="btn sm" data-go="c-log">查看诊断</button></div>
+          <p style="font-size:10.5px;color:#9aa1ab;margin:8px 13px 0">上次断链原因：心跳超时（连续 3 次无响应，10s 间隔）</p>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>三件事必顶置：<b>现在什么状态、什么时候重试、业务该怎么办</b>。员工不需要知道 yamux 是什么。</li>
+        <li>本地端口保持监听但立即 RST：业务端报“reset by peer”而不是“connection refused”，能区分“ZZ 挂了”与“本机没启动”。</li>
+        <li>退避次数与倒计时实时倒计，重试成功则整个横幅变绿并在 5s 内淡出。</li>
+        <li>重试耗尽不静默停在“重连中”，必须明确退回登录态，否则员工以为一直在恢复。</li>
+      </ol>
+      <h3>需要你拍板</h3>
+      <ul>
+        <li class="q">重连期间是否允许新建本地连接（只是排队等恢复）？建议一律 RST，排队会让业务看起来“卡死”。</li>
+        <li class="q">是否弹出系统通知（“已自动恢复”）？建议只在恢复失败时弹。</li>
+      </ul>
+    </div>
+  </article>
+
+  <!-- ================= C5 托盘 ================= -->
+  <article class="screen" id="c-tray" data-f="client">
+    <div class="scr-head"><span class="scr-no">C5</span><h2>托盘菜单</h2><span class="scr-tag">最高频入口</span></div>
+    <div class="win" style="max-width:760px;margin:0 auto">
+      <div class="ovl" style="display:flex;gap:28px;align-items:flex-start;justify-content:space-between;min-height:420px;padding:26px 38px">
+        <div style="width:300px;padding-top:6px">
+          <p style="font-size:12px;color:#6b7280;line-height:1.7;margin:0">托盘是日常真正在用的界面。设计原则：<br>
+            1) 只列<b>最常用的 3 条通道</b>，其余进主窗口；<br>
+            2) 复制直接在菜单里完成，不弹窗；<br>
+            3) “退出 ZZ”与“退出登录”分开，前者停监听并退出进程。</p>
+        </div>
+        <div class="tray">
+          <div class="row sect">ZZ 通道 · 在线 · 6 个监听中</div>
+          <div class="row"><b>a-prod-mysql-ro</b><span class="k">复制 ↖</span></div>
+          <div class="row"><b>a-redis-cache</b><span class="k">复制 ↖</span></div>
+          <div class="row"><b>b-biz-mysql</b><span class="k">复制 ↖</span></div>
+          <div class="row sect">其他</div>
+          <div class="row">打开主窗口</div>
+          <div class="row">重新连接</div>
+          <div class="row">诊断日志</div>
+          <div class="row">开机自启 <span class="k"><i class="chk on"></i></span></div>
+          <div class="row">退出登录</div>
+          <div class="row" style="border-bottom:0;color:#dc2626">退出 ZZ</div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>托盘图标需区分三态：绿（在线）/ 黄（重连中）/ 灰（未登录），鼠标悬停给 tooltip。</li>
+        <li>“退出 ZZ”应二次确认（“将停止 6 个本地端口监听”），避免误点导致业务断。批量。</li>
+        <li>菜单里的通道按使用频率排序而非字母序（本地统计，不上报）。</li>
+      </ol>
+      <h3>需要你拍板</h3>
+      <ul><li class="q">托盘菜单是否允许直接勾选开关通道？我建议不给（误点击概率高），开关只在主窗口做。</li></ul>
+    </div>
+  </article>
+
+  <!-- ================= C6 设置 ================= -->
+  <article class="screen" id="c-settings" data-f="client">
+    <div class="scr-head"><span class="scr-no">C6</span><h2>设置 · 设备与安全</h2><span class="scr-tag">低频但出事时必到</span></div>
+    <div style="display:flex;justify-content:center">
+      <div class="client">
+        <div class="cbar"><i class="dots"></i><b>ZZ 通道 · 设置</b><span style="margin-left:auto">— □ ×</span></div>
+        <div class="cbody" style="padding:12px 14px">
+          <div class="chgroup" style="padding:0 0 4px">常规</div>
+          <table class="tbl">
+            <tr><td><b>开机自启</b><div style="font-size:11px;color:#9aa1ab">登录系统后自动运行，并在后台建立长连接</div></td><td style="text-align:right"><i class="chk on"></i></td></tr>
+            <tr><td><b>登录后自动启用全部通道</b><div style="font-size:11px;color:#9aa1ab">关闭后需在主窗口逐条开启</div></td><td style="text-align:right"><i class="chk on"></i></td></tr>
+            <tr><td><b>通道列表刷新间隔</b><div style="font-size:11px;color:#9aa1ab">默认 60s，服务端有变更会即时推送</div></td><td style="text-align:right"><span class="chip">60s ▾</span></td></tr>
+            <tr><td><b>本地端口范围</b><div style="font-size:11px;color:#9aa1ab">避开本机已占端口，冲突时自动顺延</div></td><td style="text-align:right"><span class="chip">13000–13999</span></td></tr>
+          </table>
+          <div class="chgroup" style="padding:8px 0 4px">设备与证书</div>
+          <table class="tbl">
+            <tr><td><b>设备指纹</b><div style="font-size:11px;color:#9aa1ab">d3:4a:…:9f:21</div></td><td style="text-align:right"><a>复制</a></td></tr>
+            <tr><td><b>客户端证书</b><div style="font-size:11px;color:#9aa1ab">签发于 2026-11-02 · 到期 2027-11-02 · 本账号第 1/2 张有效证书</div></td><td style="text-align:right"><span class="st ok">有效</span></td></tr>
+            <tr><td><b>换机 / 重装</b><div style="font-size:11px;color:#9aa1ab">旧证书需管理员吊销；每账号最多 2 张有效证书，超额拒绝签发</div></td><td style="text-align:right"><span class="chip">需管理员操作</span></td></tr>
+            <tr><td><b>重新签发证书</b><div style="font-size:11px;color:#9aa1ab">换机或怀疑私钥泄露时使用，需重新输密码</div></td><td style="text-align:right"><button class="btn sm">重新签发</button></td></tr>
+            <tr><td><b>服务器地址</b><div style="font-size:11px;color:#9aa1ab">主 10.0.0.10:7000 · 备 10.0.0.11:7000</div></td><td style="text-align:right"><span class="chip">高级</span></td></tr>
+          </table>
+          <div class="chgroup" style="padding:8px 0 4px">关于</div>
+          <table class="tbl"><tr><td><b>版本 v1.4.2</b><div style="font-size:11px;color:#9aa1ab">日志目录 ~/.zz/logs · 保留 7 天</div></td><td style="text-align:right"><button class="btn sm">检查更新</button></td></tr></table>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>设置页的重点不是“选项多”，而是<b>证书与指纹可查、可换</b>；其余开关保持最少。</li>
+        <li>“重新签发”必须重新输密码（防止电脑被临时占用时冒签）。</li>
+        <li>心跳间隔、退避序列不给改：这是稳定性红线，开放等于给售后埋坑。</li>
+      </ol>
+      <h3>需要你拍板</h3>
+      <ul><li class="q">证书到期前多久提醒？建议提前 30 天在状态条常驻黄条，否则到期当天全员登录失败。</li></ul>
+      <h3>已定</h3>
+      <ul><li>设备证书首次登录自动签发（不等审批，避免新人卡住），但每账号最多 2 张有效证书，换机需管理员吊销旧证书——把“换机成本”记在管理员侧。</li></ul>
+    </div>
+  </article>
+
+  <!-- ================= C7 诊断 ================= -->
+  <article class="screen" id="c-log" data-f="client">
+    <div class="scr-head"><span class="scr-no">C7</span><h2>本地诊断</h2><span class="scr-tag">排障时给员工的唯一窗口</span></div>
+    <div style="display:flex;justify-content:center">
+      <div class="client">
+        <div class="cbar"><i class="dots"></i><b>ZZ 通道 · 诊断</b><span style="margin-left:auto">— □ ×</span></div>
+        <div class="cbody" style="padding:12px 14px">
+          <div class="tb" style="margin:0 0 10px"><span class="chip">今天 09:00–12:00 ▾</span><span class="grow"></span><button class="btn sm">导出诊断包</button></div>
+          <ul class="tl">
+            <li class="ok">TLS 连接建立 10.0.0.10:7000<span class="t">12:04:31</span></li>
+            <li class="ok">认证成功 · 拉取 8 条通道<span class="t">12:04:31</span></li>
+            <li class="ok">监听 127.0.0.1:13306 / 13307 / 16379 …<span class="t">12:04:32</span></li>
+            <li class="ok">业务连接 a-prod-mysql-ro (mysql.exe)<span class="t">12:05:02</span></li>
+            <li class="bad">心跳连续 3 次无响应，判定断链<span class="t">12:31:10</span></li>
+            <li>重连第 1 次失败（网络不可达）<span class="t">12:31:11</span></li>
+            <li class="ok">重连成功 · 重建 6 个本地监听<span class="t">12:31:26</span></li>
+          </ul>
+          <div class="chgroup" style="padding:10px 0 4px">错误码</div>
+          <table class="tbl">
+            <tr><td><code>E1001</code></td><td>服务器不可达</td><td>检查是否在公司网</td></tr>
+            <tr><td><code>E1003</code></td><td>认证失败 / 限速</td><td>稍后重试或找管理员</td></tr>
+            <tr><td><code>E2002</code></td><td>本地端口被占用</td><td>自动顺延或手动换端口</td></tr>
+          </table>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>员工不需要看 debug 日志，“导出诊断包”一键打包后发给管理员，包内包含上述时间线 + 客户端版本 + 通道配置（不含密码）。</li>
+        <li>错误码与文案成对出现，文案是给员工看、错误码是给管理员 grep 的。</li>
+        <li>时间线与服务端 S5 连接日志能对齐（同一个会话开始/结束时间），否则两边扯皮。</li>
+      </ol>
+      <h3>需要你拍板</h3>
+      <ul><li class="q">诊断包上传到 ZZ 还是本地保存由员工发送？本地更简单，上传可自动关联工单。</li></ul>
+    </div>
+  </article>
+
+  <!-- ================= C8 权限变更 ================= -->
+  <article class="screen" id="c-revoke" data-f="client">
+    <div class="scr-head"><span class="scr-no">C8</span><h2>权限变更 / 被踢</h2><span class="scr-tag">服务端推送 · 立即生效</span></div>
+    <div style="display:flex;justify-content:center">
+      <div class="client">
+        <div class="cbar"><i class="dots"></i><b>ZZ 通道</b><span style="margin-left:auto">— □ ×</span></div>
+        <div class="statusbar"><span class="dot"></span>在线 · 7 条可用<span class="lat">12:04:52 收到推送</span></div>
+        <div class="cbody" style="padding:10px 0 0">
+          <div class="alert warn" style="margin:0 10px 10px"><div><b>管理员撤销了你对 b-redis-cache 的访问权限</b><br>10:47 生效 · 本机已停止监听 127.0.0.1:16380 · 1 个业务连接已断开</div></div>
+          <div class="ch off" style="border-color:#f3c9c9;background:#fffafa">
+            <div class="ch-h"><b>b-redis-cache</b><span class="chip b">B</span><span class="chip warn">权限已撤销</span></div>
+            <div class="ch-b"><code>127.0.0.1:16380</code><span class="chst">未监听 · 0 会话</span></div>
+          </div>
+          <div style="display:flex;gap:6px;padding:2px 13px 4px"><button class="btn sm">知道了，从列表移除</button><button class="btn sm">导出诊断</button></div>
+          <div class="chgroup" style="padding:12px 14px 2px">另两种“被踢”形态</div>
+          <table class="tbl" style="margin:0 13px">
+            <tr><td><b>账号被禁用（离职/锁定）</b></td><td>立即停全部监听 + 回登录页，不保留会话</td></tr>
+            <tr><td><b>设备证书被吊销</b></td><td>当前连接不断，下次重连必失败，提示重新签发</td></tr>
+          </table>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>权限变更必须<b>服务端推送</b>，不能等 60s 轮询：员工还在用的时候，多 60s 就是多 60s 的越权窗口。</li>
+        <li>断开的业务连接要明确写“是权限变了”，否则员工会当网络故障报障、反复重试。</li>
+        <li>被撤通道不直接消失，先转成灰条 + “从列表移除”，否则用户会以为客户端坏了、甚至重装。</li>
+        <li>账号被禁用则无挽留余地：直接回登录页，不显示任何通道名称（避免泄露权限目录）。</li>
+      </ol>
+      <h3>需要你拍板</h3>
+      <ul>
+        <li class="q">撤销权限是否需要通知员工本人（邮件/企微）？否则只能靠他自己发现连不上了。</li>
+        <li class="q">“有 1 个业务连接被中断”中的业务连接细节，要不要告诉员工（进程名/本地端口）？我倾向给，便于他定位是哪个客户端断开。</li>
+      </ul>
+    </div>
+  </article>
+
+  <!-- ================= F1 通道生命周期 ================= -->
+  <article class="screen" id="f-life" data-f="all">
+    <div class="scr-head"><span class="scr-no">F1</span><h2>通道生命周期</h2><span class="scr-tag">新增 / 编辑 / 删除</span></div>
+    <div class="flowbox">
+      <div class="lane"><h4>新增</h4><div class="nodes"><span class="node">填表</span><span class="arw">→</span><span class="node">校验<i>名称/端口/目标/组</i></span><span class="arw">→</span><span class="node">写通道表</span><span class="arw">→</span><span class="node">渲染规则</span><span class="arw">→</span><span class="node">下发 A/B<i>只增端口</i></span><span class="arw">→</span><span class="node">服务端热加载</span><span class="arw">→</span><span class="node on">客户端可见<i>≤60s</i></span></div></div>
+      <div class="lane"><h4>编辑</h4><div class="nodes"><span class="node">改目标/授权/限制</span><span class="arw">→</span><span class="node">diff 预览</span><span class="arw">→</span><span class="node">写表 + 留痕</span><span class="arw">→</span><span class="node">下发</span><span class="arw">→</span><span class="node on">新连接按新规则<i>存量不变</i></span></div></div>
+      <div class="lane"><h4>删除</h4><div class="nodes"><span class="node">撤授权</span><span class="arw">→</span><span class="node">客户端停监听</span><span class="arw">→</span><span class="node">断存量会话</span><span class="arw">→</span><span class="node">撤销 DNAT</span><span class="arw">→</span><span class="node on">软删 · 日志可查</span></div></div>
+      <div class="lane"><h4>异常</h4><div class="nodes"><span class="node">下发失败</span><span class="arw">→</span><span class="node" style="border-color:#f3c9c9;color:#9b2c2c">停在下发步 + 重试/回滚</span><span class="arw">｜</span><span class="node">规则漂移</span><span class="arw">→</span><span class="node" style="border-color:#f3c9c9;color:#9b2c2c">标红 + 重新下发</span></div></div>
+      <p class="legend">原则：任何一步失败都不能“看起来成功了”。下发是外部动作，必须回读设备实际规则做 diff，而不是相信执行返回值。</p>
+    </div>
+  </article>
+
+  <!-- ================= F2 客户端状态机 ================= -->
+  <article class="screen" id="f-client" data-f="all">
+    <div class="scr-head"><span class="scr-no">F2</span><h2>客户端连接状态机</h2><span class="scr-tag">与 PROJECT.md 一致</span></div>
+    <div class="flowbox">
+      <div class="lane"><h4>主路径</h4><div class="nodes"><span class="node">未登录<i>C1</i></span><span class="arw">→</span><span class="node">认证中<i>限速/锁定</i></span><span class="arw">→</span><span class="node on">在线<i>C2 · 建监听</i></span><span class="arw">⇄</span><span class="node">重连中<i>C4 · 退避 1→30s</i></span></div></div>
+      <div class="lane"><h4>回流</h4><div class="nodes"><span class="node">重连成功</span><span class="arw">→</span><span class="node">重新认证 → 重拉通道 → 重建监听</span><span class="arw">→</span><span class="node on">在线</span></div></div>
+      <div class="lane"><h4>退出</h4><div class="nodes"><span class="node">重试耗尽 / Token 过期</span><span class="arw">→</span><span class="node">未登录</span><span class="arw">｜</span><span class="node">主动登出 / 被吊销</span><span class="arw">→</span><span class="node">停止监听 + 未登录</span></div></div>
+      <div class="lane"><h4>不自洽点</h4><div class="nodes"><span class="node" style="border-color:#c6e9d4;color:#0f9d58">断链时本地端口保持监听 + 立即 RST<i>已定：不排队</i></span><span class="arw">｜</span><span class="node" style="border-color:#c6e9d4;color:#0f9d58">状态条以“可用通道数”为主语<i>已定</i></span><span class="arw">｜</span><span class="node" style="border-color:#c6e9d4;color:#0f9d58">权限被吊销不等断链<i>推送即停监听</i></span></div></div>
+      <p class="legend">断链后下层业务连接必然断开，设计目标是秒级恢复 + 自动重连，不是绝对不断。</p>
+    </div>
+  </article>
+
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+  const screens = Array.from(document.querySelectorAll('.screen'));
+  const navBtns = Array.from(document.querySelectorAll('#nav button'));
+  function go(id){
+    screens.forEach(s => s.classList.toggle('on', s.id === id));
+    navBtns.forEach(b => b.classList.toggle('on', b.dataset.go === id));
+    document.getElementById('main').scrollTop = 0;
+    location.hash = id;
+  }
+  document.addEventListener('click', e => {
+    const g = e.target.closest('[data-go]');
+    if (g) { e.preventDefault(); go(g.dataset.go); return; }
+    const t = e.target.closest('.tab');
+    if (t) {
+      const set = t.closest('.tabset');
+      set.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
+      set.querySelectorAll('.panel').forEach(p => p.classList.toggle('on', p.dataset.panel === t.dataset.tab));
+      return;
+    }
+    const sw = e.target.closest('.sw');
+    if (sw) {
+      const ch = sw.closest('.ch');
+      sw.classList.toggle('off');
+      const off = sw.classList.contains('off');
+      ch.classList.toggle('off', off);
+      const st = ch.querySelector('.chst');
+      if (st) st.textContent = off ? '已停用 · 未监听' : '监听中 · 0 会话';
+      return;
+    }
+    const cp = e.target.closest('[data-copy]');
+    if (cp) { toast('已复制：mysql -h 127.0.0.1 -P ' + cp.dataset.copy + ' -u <你的账号> -p'); return; }
+    const ts = e.target.closest('[data-toast]');
+    if (ts) { toast(ts.dataset.toast); return; }
+  });
+  // 过滤
+  document.querySelectorAll('#filter .tbtn').forEach(b => b.onclick = () => {
+    document.querySelectorAll('#filter .tbtn').forEach(x => x.classList.toggle('on', x === b));
+    const f = b.dataset.f;
+    navBtns.forEach(n => n.style.display = (f === 'all' || n.dataset.f === f || n.dataset.f === 'all') ? '' : 'none');
+    document.querySelectorAll('#nav h5').forEach(h => {
+      const next = h.nextElementSibling;
+      h.style.display = (f === 'all' || (next && (next.dataset.f === f || next.dataset.f === 'all'))) ? '' : 'none';
+    });
+    const cur = document.querySelector('.screen.on');
+    if (cur && f !== 'all' && cur.dataset.f !== f && cur.dataset.f !== 'all') go(f === 'server' ? 's-login' : 'c-login');
+  });
+  let tt;
+  function toast(msg){ const el = document.getElementById('toast'); el.textContent = msg; el.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => el.classList.remove('on'), 2200); }
+  // 新增通道：名称前缀校验
+  const nameInp = document.getElementById('f-name');
+  if (nameInp) nameInp.addEventListener('input', () => {
+    const ok = /^[ab]-[a-z0-9-]+$/.test(nameInp.value);
+    nameInp.style.borderColor = ok ? '#c6e9d4' : '#f0b4b4';
+  });
+  // 新增通道：下发进度
+  const save = document.getElementById('f-save');
+  if (save) save.onclick = () => {
+    const box = document.getElementById('f-deploy');
+    box.style.display = 'block';
+    const steps = document.getElementById('f-steps').children;
+    steps[0].className = 'step done'; steps[1].className = 'step done'; steps[2].className = 'step on';
+    const lis = box.querySelectorAll('li');
+    lis.forEach(l => l.classList.remove('done'));
+    let i = 0;
+    (function tick(){
+      if (i >= lis.length) {
+        steps[2].className = 'step done'; steps[3].className = 'step on';
+        toast('通道 b-biz-mysql 已生效，客户端 60s 内可见');
+        return;
+      }
+      lis[i].classList.add('done'); i++; setTimeout(tick, 550);
+    })();
+  };
+  go(location.hash.slice(1) || 's-login');
+</script>
+</body>
+</html>
