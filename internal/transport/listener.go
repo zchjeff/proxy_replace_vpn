@@ -68,7 +68,7 @@ func (l *DualListener) acceptQUIC() {
 			return
 		}
 		pin := pinFromTLSState(c.ConnectionState().TLS)
-		if pin == "" {
+		if pin == "" && !l.sc.AllowNoClientCert {
 			c.CloseWithError(0, "no client cert")
 			continue
 		}
@@ -108,7 +108,7 @@ func (l *DualListener) handleTCPConn(raw net.Conn) {
 		return
 	}
 	pin := pinFromTLSState(tc.ConnectionState())
-	if pin == "" {
+	if pin == "" && !l.sc.AllowNoClientCert {
 		raw.Close()
 		return
 	}
@@ -118,6 +118,20 @@ func (l *DualListener) handleTCPConn(raw net.Conn) {
 		return
 	}
 	ts := &tcpSession{raw: tc, sess: sess, pin: pin, seq: nextSessionSeq()}
+
+	if pin == "" {
+		// 匿名客户端(密码认证):每条 TCP 会话独立成隧道,不聚合、
+		// 不做单活 —— 不同客户端不能互并。
+		tun := newTCPTunnel("", raw.RemoteAddr(), nil)
+		select {
+		case l.ch <- tun:
+		case <-l.ctx.Done():
+			ts.close()
+			return
+		}
+		tun.addSession(ts)
+		return
+	}
 
 	l.mu.Lock()
 	if l.closed {

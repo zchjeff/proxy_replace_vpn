@@ -4,6 +4,7 @@ package proto
 const (
 	// 客户端 ↔ ZZ
 	TypeAuthPassword    = "auth_password"
+	TypeAuthToken       = "auth_token"
 	TypeAuthResp        = "auth_resp"
 	TypeCertEnroll      = "cert_enroll"
 	TypeCertResp        = "cert_resp"

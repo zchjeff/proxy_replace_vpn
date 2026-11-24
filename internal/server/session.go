@@ -1,0 +1,434 @@
+//go:build !agent && !client
+
+package server
+
+import (
+	"context"
+	"encoding/pem"
+	"errors"
+	"io"
+	"sync"
+	"time"
+
+	"zz/internal/authn"
+	"zz/internal/proto"
+	"zz/internal/store"
+	"zz/internal/transport"
+)
+
+func timeNow() time.Time { return time.Now() }
+
+const (
+	tokenAccessTTL  = 12 * time.Hour
+	tokenRefreshTTL = 7 * 24 * time.Hour
+)
+
+// udpRoute 是客户端会话里的一条 UDP 会话映射(clientSid → agent 侧)。
+type udpRoute struct {
+	tunnel   *agentTunnel
+	agentSid uint32
+}
+
+// clientSession 是一条客户端连接的会话状态。
+type clientSession struct {
+	srv  *Server
+	id   uint64
+	conn transport.Conn
+
+	mu   sync.Mutex
+	user *store.User
+	udp  map[uint32]*udpRoute
+}
+
+func (sess *clientSession) dropUDP() {
+	sess.mu.Lock()
+	routes := make([]*udpRoute, 0, len(sess.udp))
+	for _, r := range sess.udp {
+		routes = append(routes, r)
+	}
+	sess.udp = make(map[uint32]*udpRoute)
+	sess.mu.Unlock()
+	for _, r := range routes {
+		r.tunnel.sendUDPClose(r.agentSid)
+		r.tunnel.unregisterRoute(r.agentSid)
+	}
+}
+
+func (sess *clientSession) currentUser() *store.User {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.user
+}
+
+// reply 写控制帧(带超时保护)。
+func (sess *clientSession) reply(s transport.Stream, env *proto.Envelope, typ string, payload any) {
+	_ = s.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if err := proto.WriteControlFrame(s, env.Reply(typ, payload)); err != nil {
+		sess.srv.log.Warn("gateway reply", "type", typ, "err", err)
+	}
+	_ = s.SetWriteDeadline(time.Time{})
+}
+
+// channelViews 组装该用户的通道卡视图(只暴露本地端口语义需要的信息)。
+func (sess *clientSession) channelViews(ctx context.Context) []proto.ChannelView {
+	chs, err := sess.srv.st.ListChannelsForUser(ctx, sess.currentUser().ID)
+	if err != nil {
+		return nil
+	}
+	clouds, _ := sess.srv.st.ListClouds(ctx)
+	disp := map[string]string{}
+	for _, c := range clouds {
+		disp[c.ID] = c.Display
+	}
+	var out []proto.ChannelView
+	for _, ch := range chs {
+		out = append(out, proto.ChannelView{
+			Name:         ch.Name,
+			ChannelID:    ch.ChannelID,
+			Cloud:        ch.CloudID,
+			CloudDisplay: disp[ch.CloudID],
+			Proto:        ch.Proto,
+			MaxSessions:  ch.MaxSessions,
+		})
+	}
+	return out
+}
+
+// serveControl 处理控制流。
+func (sess *clientSession) serveControl(ctx context.Context, s transport.Stream) {
+	defer s.Close()
+	for {
+		env, err := proto.ReadControlFrame(s)
+		if err != nil {
+			if ctx.Err() == nil {
+				sess.srv.log.Info("client control closed", "session", sess.id, "err", err)
+			}
+			return
+		}
+		sess.handleControl(ctx, s, env)
+	}
+}
+
+func (sess *clientSession) handleControl(ctx context.Context, s transport.Stream, env *proto.Envelope) {
+	switch env.Type {
+	case proto.TypeAuthPassword:
+		sess.handleAuthPassword(ctx, s, env)
+	case proto.TypeAuthToken:
+		sess.handleAuthToken(ctx, s, env)
+	case proto.TypeCertEnroll:
+		sess.handleCertEnroll(ctx, s, env)
+	case proto.TypePing:
+		var ping proto.Ping
+		_ = env.Decode(&ping)
+		sess.reply(s, env, proto.TypePong, proto.Pong{SentAt: ping.SentAt})
+	case proto.TypeListChannels:
+		if u := sess.currentUser(); u == nil {
+			sess.reply(s, env, proto.TypeChannelsResp, proto.Error{Code: proto.E1003})
+			return
+		}
+		sess.reply(s, env, proto.TypeChannelsResp, sess.channelViews(ctx))
+	case proto.TypeUDPOpen:
+		sess.handleUDPOpen(ctx, s, env)
+	case proto.TypeUDPClose:
+		var req proto.UDPClose
+		_ = env.Decode(&req)
+		sess.mu.Lock()
+		r := sess.udp[req.SID]
+		if r != nil {
+			delete(sess.udp, req.SID)
+		}
+		sess.mu.Unlock()
+		if r != nil {
+			r.tunnel.sendUDPClose(r.agentSid)
+			r.tunnel.unregisterRoute(r.agentSid)
+		}
+	default:
+		sess.srv.log.Warn("unknown client control", "type", env.Type, "session", sess.id)
+	}
+}
+
+func (sess *clientSession) handleAuthPassword(ctx context.Context, s transport.Stream, env *proto.Envelope) {
+	var req proto.AuthPasswordReq
+	if err := env.Decode(&req); err != nil {
+		sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{OK: false, Msg: err.Error()})
+		return
+	}
+	u, err := authn.PasswordLogin(ctx, sess.srv.st, sess.srv.lim, req.User, req.Password)
+	if errors.Is(err, authn.ErrLocked) {
+		sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{OK: false, Code: proto.E1002})
+		return
+	}
+	if err != nil || u == nil {
+		sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{OK: false, Code: proto.E1001})
+		return
+	}
+	access, accessHash, err := authn.NewToken()
+	if err != nil {
+		sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{OK: false, Msg: err.Error()})
+		return
+	}
+	refresh, refreshHash, err := authn.NewToken()
+	if err != nil {
+		sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{OK: false, Msg: err.Error()})
+		return
+	}
+	now := timeNow()
+	_ = sess.srv.st.SaveToken(ctx, u.ID, "access", accessHash, now.Add(tokenAccessTTL).Unix())
+	_ = sess.srv.st.SaveToken(ctx, u.ID, "refresh", refreshHash, now.Add(tokenRefreshTTL).Unix())
+	_ = sess.srv.st.Log(ctx, u.Name, "login", "password", sess.conn.RemoteAddr().String())
+
+	sess.mu.Lock()
+	sess.user = u
+	sess.mu.Unlock()
+
+	sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{
+		OK:           true,
+		AccessToken:  access,
+		RefreshToken: refresh,
+		ExpiresInS:   int(tokenAccessTTL.Seconds()),
+		Channels:     sess.channelViews(ctx),
+	})
+}
+
+func (sess *clientSession) handleAuthToken(ctx context.Context, s transport.Stream, env *proto.Envelope) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := env.Decode(&req); err != nil {
+		sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{OK: false, Msg: err.Error()})
+		return
+	}
+	userID, _, err := sess.srv.st.TokenByHash(ctx, authn.HashToken(req.Token))
+	if err != nil || userID == 0 {
+		sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{OK: false, Code: proto.E1003})
+		return
+	}
+	u, err := sess.srv.st.UserByID(ctx, userID)
+	if err != nil || u == nil || u.Status != "active" {
+		sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{OK: false, Code: proto.E1003})
+		return
+	}
+	sess.mu.Lock()
+	sess.user = u
+	sess.mu.Unlock()
+	sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{
+		OK:       true,
+		ExpiresInS: int(tokenAccessTTL.Seconds()),
+		Channels: sess.channelViews(ctx),
+	})
+}
+
+func (sess *clientSession) handleCertEnroll(ctx context.Context, s transport.Stream, env *proto.Envelope) {
+	u := sess.currentUser()
+	if u == nil {
+		sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Code: proto.E1003})
+		return
+	}
+	var req proto.CertEnrollReq
+	if err := env.Decode(&req); err != nil {
+		sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Msg: err.Error()})
+		return
+	}
+	// 每账号最多 2 张(覆盖 win+mac)
+	n, err := sess.srv.st.CountClientCerts(ctx, u.ID)
+	if err != nil {
+		sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Msg: err.Error()})
+		return
+	}
+	if n >= 2 {
+		sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Code: proto.E1004, Msg: "每账号最多 2 张设备证书"})
+		return
+	}
+	der, serial, err := authn.IssueDeviceCert(sess.srv.cfg.DeviceCA, sess.srv.cfg.Signer.CAPriv, u.ID, req.PublicKeyPEM)
+	if err != nil {
+		sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Msg: err.Error()})
+		return
+	}
+	if err := sess.srv.st.SaveClientCert(ctx, u.ID, serial, req.PublicKeyPEM, timeNow().AddDate(10, 0, 0).Unix()); err != nil {
+		sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Msg: err.Error()})
+		return
+	}
+	_ = sess.srv.st.Log(ctx, u.Name, "cert.enroll", serial, "")
+	sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: true,
+		CertPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))})
+}
+
+func (sess *clientSession) handleUDPOpen(ctx context.Context, s transport.Stream, env *proto.Envelope) {
+	u := sess.currentUser()
+	if u == nil {
+		sess.reply(s, env, proto.TypeUDPOpenResp, proto.UDPOpenResp{OK: false, Code: proto.E1003})
+		return
+	}
+	var req proto.UDPOpen
+	if err := env.Decode(&req); err != nil {
+		sess.reply(s, env, proto.TypeUDPOpenResp, proto.UDPOpenResp{OK: false, Msg: err.Error()})
+		return
+	}
+	// 通道校验:先存在性/停用(E2002),再授权(E2001)
+	ch, err := sess.srv.st.GetChannel(ctx, req.ChannelID)
+	if err != nil {
+		sess.reply(s, env, proto.TypeUDPOpenResp, proto.UDPOpenResp{SID: req.SID, OK: false, Msg: err.Error()})
+		return
+	}
+	if ch == nil || !ch.Enabled || ch.Proto != "udp" {
+		sess.reply(s, env, proto.TypeUDPOpenResp, proto.UDPOpenResp{SID: req.SID, OK: false, Code: proto.E2002})
+		return
+	}
+	granted, err := sess.srv.st.UserHasGrant(ctx, u.ID, req.ChannelID)
+	if err != nil {
+		sess.reply(s, env, proto.TypeUDPOpenResp, proto.UDPOpenResp{SID: req.SID, OK: false, Msg: err.Error()})
+		return
+	}
+	if !granted {
+		sess.reply(s, env, proto.TypeUDPOpenResp, proto.UDPOpenResp{SID: req.SID, OK: false, Code: proto.E2001})
+		return
+	}
+	tun := sess.srv.tunnels.Get(ch.CloudID)
+	if tun == nil {
+		sess.reply(s, env, proto.TypeUDPOpenResp, proto.UDPOpenResp{SID: req.SID, OK: false, Code: proto.E3001})
+		return
+	}
+	agentSid := sess.srv.tunnels.allocRoute(sess, req.SID, tun)
+	if err := tun.sendUDPOpen(req.ChannelID, agentSid); err != nil {
+		sess.srv.tunnels.unregisterRoute(agentSid)
+		sess.mu.Lock()
+		delete(sess.udp, req.SID)
+		sess.mu.Unlock()
+		code := uint16(proto.E3001)
+		if pe, ok := err.(*proto.Error); ok {
+			code = pe.Code
+		}
+		sess.reply(s, env, proto.TypeUDPOpenResp, proto.UDPOpenResp{SID: req.SID, OK: false, Code: code, Msg: err.Error()})
+		return
+	}
+	sess.reply(s, env, proto.TypeUDPOpenResp, proto.UDPOpenResp{SID: req.SID, OK: true})
+}
+
+// serveData 处理数据流:授权校验 → 中继到 agent 隧道 → 双向搬运。
+func (sess *clientSession) serveData(ctx context.Context, s transport.Stream) {
+	defer s.Close()
+	u := sess.currentUser()
+	if u == nil {
+		proto.WriteDataErr(s, proto.E1003, "")
+		return
+	}
+	cid, err := proto.ReadDataOpen(s)
+	if err != nil {
+		return
+	}
+	ch, err := sess.srv.st.GetChannel(ctx, cid)
+	if err != nil {
+		proto.WriteDataErr(s, proto.E3001, "内部错误")
+		return
+	}
+	if ch == nil || !ch.Enabled {
+		proto.WriteDataErr(s, proto.E2002, "")
+		return
+	}
+	granted, err := sess.srv.st.UserHasGrant(ctx, u.ID, cid)
+	if err != nil {
+		proto.WriteDataErr(s, proto.E3001, "内部错误")
+		return
+	}
+	if !granted {
+		proto.WriteDataErr(s, proto.E2001, "")
+		return
+	}
+	tun := sess.srv.tunnels.Get(ch.CloudID)
+	if tun == nil {
+		proto.WriteDataErr(s, proto.E3001, "")
+		return
+	}
+	agentStream, err := tun.conn.OpenStream(ctx, proto.RoleData)
+	if err != nil {
+		proto.WriteDataErr(s, proto.E3001, "")
+		return
+	}
+	defer agentStream.Close()
+	if err := proto.WriteDataOpen(agentStream, cid); err != nil {
+		proto.WriteDataErr(s, proto.E3001, "")
+		return
+	}
+	if res := proto.ReadDataResult(agentStream); res != nil {
+		if pe, ok := res.(*proto.Error); ok {
+			proto.WriteDataErr(s, pe.Code, pe.Msg)
+		} else {
+			proto.WriteDataErr(s, proto.E3001, res.Error())
+		}
+		return
+	}
+	if err := proto.WriteDataOK(s); err != nil {
+		return
+	}
+
+	logID, _ := sess.srv.st.ConnStart(ctx, u.ID, cid, ch.CloudID)
+	rx, tx := relaySplice(s, agentStream)
+	if logID != 0 {
+		_ = sess.srv.st.ConnEnd(ctx, logID, rx, tx, "")
+	}
+	sess.srv.log.Info("relay done", "user", u.Name, "channel", cid, "rx", rx, "tx", tx)
+}
+
+// relaySplice 双向搬运,返回 (client→agent 字节, agent→client 字节)。
+func relaySplice(client, agent transport.Stream) (int64, int64) {
+	var rx, tx int64
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		rx = copyStream(client, agent)
+		client.Close()
+		agent.Close()
+	}()
+	go func() {
+		defer wg.Done()
+		tx = copyStream(agent, client)
+		client.Close()
+		agent.Close()
+	}()
+	wg.Wait()
+	return rx, tx
+}
+
+func copyStream(r, w io.Writer) int64 {
+	buf := make([]byte, 32*1024)
+	rr := r.(io.Reader)
+	var total int64
+	for {
+		n, err := rr.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return total + int64(n)
+			}
+			total += int64(n)
+		}
+		if err != nil {
+			return total
+		}
+	}
+}
+
+// pumpDatagrams 客户端入向数据报:clientSid → agentSid。
+func (sess *clientSession) pumpDatagrams(ctx context.Context) {
+	for {
+		b, err := sess.conn.ReceiveDatagram(ctx)
+		if err != nil {
+			return
+		}
+		sid, payload, err := proto.DecodeDatagram(b)
+		if err != nil {
+			continue
+		}
+		sess.mu.Lock()
+		r := sess.udp[sid]
+		sess.mu.Unlock()
+		if r == nil {
+			continue
+		}
+		if frame := proto.EncodeDatagram(nil, r.agentSid, payload); frame != nil {
+			if err := r.tunnel.conn.SendDatagram(frame); err != nil {
+				return
+			}
+		}
+	}
+}

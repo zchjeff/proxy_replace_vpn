@@ -1,0 +1,41 @@
+#!/bin/sh
+# zz-agent 安装脚本(由 `zz server admin package` 生成的安装包内)
+# 前置:目标机为 Linux x86_64,已装 systemd。
+set -eu
+
+INSTALL_DIR=/usr/local/bin
+CONF_DIR=/etc/zz
+STATE_DIR=/var/lib/zz-agent
+LOG_DIR=/var/log/zz-agent
+
+echo "==> 安装 zz-agent"
+
+if [ "$(id -u)" != "0" ]; then
+  echo "请以 root 运行" >&2
+  exit 1
+fi
+
+install -m 0755 zz-agent "${INSTALL_DIR}/zz-agent"
+mkdir -p "${CONF_DIR}/certs" "${STATE_DIR}" "${LOG_DIR}"
+install -m 0600 agent.crt "${CONF_DIR}/certs/agent.crt"
+install -m 0600 agent.key "${CONF_DIR}/certs/agent.key"
+install -m 0600 policy.yaml "${CONF_DIR}/policy.yaml"
+install -m 0644 cap.yaml.example "${CONF_DIR}/cap.yaml.example"
+install -m 0644 manifest.json "${CONF_DIR}/manifest.json"
+install -m 0644 zz-agent.service /etc/systemd/system/zz-agent.service
+
+echo "==> 关键一步:设置本地 cap(该云实际内网段)"
+echo "    编辑 ${CONF_DIR}/cap.yaml 后执行:"
+echo "      zz agent cap set 10.0.0.0/8,172.16.0.0/12"
+echo "    或:"
+echo "      cp ${CONF_DIR}/cap.yaml.example ${CONF_DIR}/cap.yaml  # 修改后 0600"
+
+echo "==> 停机体检(在启动前运行)"
+"${INSTALL_DIR}/zz" agent selfcheck || {
+  echo "selfcheck 未全部通过,请按上面输出处理后重试" >&2
+  exit 1
+}
+
+systemctl daemon-reload
+systemctl enable --now zz-agent
+echo "==> 完成。状态: systemctl status zz-agent"

@@ -116,10 +116,12 @@ func VerifyPeerPin(pin Pin) func([][]byte, [][]*x509.Certificate) error {
 // ServerConfig 是监听侧配置。ClientPin 非空(agent 隧道腿)时要求拨入方
 // 证书指纹固定;否则可传 ClientVerify 做自定义设备证书校验(客户端腿)。
 type ServerConfig struct {
-	ALPN        string
-	Cert        tls.Certificate
-	ClientPin   Pin
+	ALPN         string
+	Cert         tls.Certificate
+	ClientPin    Pin
 	ClientVerify func(rawCerts [][]byte, chains [][]*x509.Certificate) error
+	// AllowNoClientCert 允许无客户端证书接入(客户端腿:先密码后证书)。
+	AllowNoClientCert bool
 }
 
 // serverTLS 构造监听侧 TLS 配置。MinVersion 1.3,不用 0-RTT。

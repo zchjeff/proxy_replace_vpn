@@ -2,7 +2,473 @@
 
 package main
 
-// cmdServer:M2 里程碑实现(接入网关/隧道管理器/中继/配置签发)。
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"zz/internal/authn"
+	"zz/internal/server"
+	"zz/internal/signer"
+	"zz/internal/store"
+	"zz/internal/transport"
+)
+
+// ServerConfig 是 /etc/zz/server.yaml。
+type ServerConfig struct {
+	Listen  string `yaml:"listen"`
+	KeysDir string `yaml:"keys_dir"`
+	DataDir string `yaml:"data_dir"`
+	Log     struct {
+		Level string `yaml:"level"`
+		File  string `yaml:"file"`
+	} `yaml:"log"`
+}
+
+const serverUsage = `用法: zz server <子命令> [参数]
+
+子命令:
+  init                 初始化密钥与配置(--config 默认 /etc/zz/server.yaml)
+  run                  前台运行服务端
+  admin <子命令>       数据面引导(控制台上线前的最小运维面):
+    add-user <name> [--password pw]          建用户(不传密码则生成并打印)
+    passwd <name> [--password pw]            改密
+    add-cloud <id> <display>                 登记云
+    add-agent <cloud> <name> <endpoint> <cert_fp>
+    add-channel <cloud> <channel_id> <name> <tcp|udp> <target> [--max n] [--idle s]
+    del-channel <channel_id>                 软删(通道名永久禁复用)
+    enable-channel / disable-channel <channel_id>
+    add-group <name>                         建组
+    user-group <user> <group>                用户入组
+    grant <group> <channel_id>               组授权
+    set-policy <cloud> --cidrs a,b --ports 1,2   云级 allowed 白名单
+    rebuild <cloud>                          构建+保存签名配置(running server 会推)
+    package <cloud> [--name ag] [--listen 0.0.0.0:443] [--out DIR]
+                                             生成 agent 安装包(一次性 token 只显示一次)
+`
+
 func cmdServer(args []string) error {
-	return notBuilt("server")
+	if len(args) == 0 {
+		fmt.Fprint(os.Stderr, serverUsage)
+		os.Exit(2)
+	}
+	var err error
+	switch args[0] {
+	case "init":
+		err = serverInit(args[1:])
+	case "run":
+		err = serverRun(args[1:])
+	case "admin":
+		err = serverAdmin(args[1:])
+	default:
+		fmt.Fprintf(os.Stderr, "zz server: 未知子命令 %q\n\n", args[0])
+		fmt.Fprint(os.Stderr, serverUsage)
+		os.Exit(2)
+	}
+	return err
+}
+
+func serverConfigPath(fs *flag.FlagSet) *string {
+	return fs.String("config", "/etc/zz/server.yaml", "server.yaml 路径")
+}
+
+func loadServerConfig(path string) (*ServerConfig, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var c ServerConfig
+	if err := yaml.Unmarshal(b, &c); err != nil {
+		return nil, err
+	}
+	if c.Listen == "" {
+		c.Listen = "0.0.0.0:7000"
+	}
+	if c.KeysDir == "" {
+		c.KeysDir = "/etc/zz/keys"
+	}
+	if c.DataDir == "" {
+		c.DataDir = "/var/lib/zz"
+	}
+	return &c, nil
+}
+
+func serverInit(args []string) error {
+	fs := flag.NewFlagSet("server init", flag.ContinueOnError)
+	cfgPath := serverConfigPath(fs)
+	adminUser := fs.String("admin-user", "admin", "初始管理员用户名")
+	adminPass := fs.String("admin-password", "", "初始密码(不传则生成并打印一次)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if _, err := os.Stat(*cfgPath); err == nil {
+		return fmt.Errorf("server 配置已存在: %s", *cfgPath)
+	}
+	cfg := &ServerConfig{Listen: "0.0.0.0:7000", KeysDir: "/etc/zz/keys", DataDir: "/var/lib/zz"}
+	cfg.Log.Level = "info"
+	b, _ := yaml.Marshal(cfg)
+	if err := os.WriteFile(*cfgPath, b, 0o600); err != nil {
+		return err
+	}
+	sg, err := signer.Init(cfg.KeysDir)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	pw := *adminPass
+	if pw == "" {
+		tok, _, err := authn.NewToken()
+		if err != nil {
+			return err
+		}
+		pw = tok
+	}
+	hash, err := authn.HashPassword(pw)
+	if err != nil {
+		return err
+	}
+	if _, err := st.UpsertUser(ctx, *adminUser, hash); err != nil {
+		return err
+	}
+	fmt.Printf("已初始化: 配置 %s\n           密钥 %s\n           数据 %s\n", *cfgPath, cfg.KeysDir, cfg.DataDir)
+	fmt.Printf("ZZ 隧道证书指纹(装到各 agent 的 zz.sha256):\n  %s\n", sg.TunnelPin().Colons())
+	fmt.Printf("配置签名公钥(agent policy.yaml 的 zz.sign_pubkey):\n  %s\n", sg.ConfigPubHex())
+	fmt.Printf("初始管理员: %s / %s(只显示这一次,请立即保存)\n", *adminUser, pw)
+	return nil
+}
+
+func serverRun(args []string) error {
+	fs := flag.NewFlagSet("server run", flag.ContinueOnError)
+	cfgPath := serverConfigPath(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := loadServerConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	logger, err := serverLogger(cfg)
+	if err != nil {
+		return err
+	}
+	sg, err := signer.Init(cfg.KeysDir)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	// 每日备份
+	go func() {
+		for {
+			_ = st.Backup()
+			time.Sleep(12 * time.Hour)
+		}
+	}()
+	srv, err := server.New(server.Config{
+		Listen:     cfg.Listen,
+		TunnelCert: sg.TunnelCert,
+		DeviceCA:   sg.CACert,
+		Store:      st,
+		Signer:     sg,
+		Logger:     logger,
+		StateDir:   cfg.DataDir,
+	})
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	logger.Info("zz-server starting", "listen", cfg.Listen)
+	return srv.Run(ctx)
+}
+
+func serverLogger(cfg *ServerConfig) (*slog.Logger, error) {
+	var level slog.Level
+	switch strings.ToLower(cfg.Log.Level) {
+	case "debug":
+		level = slog.LevelDebug
+	case "warn", "warning":
+		level = slog.LevelWarn
+	case "error":
+		level = slog.LevelError
+	default:
+		level = slog.LevelInfo
+	}
+	opts := &slog.HandlerOptions{Level: level}
+	if cfg.Log.File == "" {
+		return slog.New(slog.NewTextHandler(os.Stderr, opts)), nil
+	}
+	f, err := os.OpenFile(cfg.Log.File, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	return slog.New(slog.NewTextHandler(f, opts)), nil
+}
+
+func serverAdmin(args []string) error {
+	if len(args) == 0 {
+		fmt.Fprint(os.Stderr, serverUsage)
+		os.Exit(2)
+	}
+	fs := flag.NewFlagSet("server admin", flag.ContinueOnError)
+	cfgPath := serverConfigPath(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := loadServerConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	sg, err := signer.Init(cfg.KeysDir)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	cmd, rest := args[0], args[1:]
+
+	switch cmd {
+	case "add-user", "passwd":
+		name := argAt(rest, 0)
+		if name == "" {
+			return fmt.Errorf("用法: zz server admin %s <name> [--password pw]", cmd)
+		}
+		pw := flagString(rest, "--password", "")
+		if pw == "" {
+			tok, _, err := authn.NewToken()
+			if err != nil {
+				return err
+			}
+			pw = tok
+		}
+		hash, err := authn.HashPassword(pw)
+		if err != nil {
+			return err
+		}
+		if _, err := st.UpsertUser(ctx, name, hash); err != nil {
+			return err
+		}
+		fmt.Printf("用户 %s 已写入,密码(只显示一次): %s\n", name, pw)
+	case "add-cloud":
+		id, display := argAt(rest, 0), argAt(rest, 1)
+		if id == "" || display == "" {
+			return fmt.Errorf("用法: add-cloud <id> <display>")
+		}
+		if err := st.UpsertCloud(ctx, id, display); err != nil {
+			return err
+		}
+		fmt.Printf("云 %s(%s) 已登记\n", id, display)
+	case "add-agent":
+		cloud, name, endpoint, fp := argAt(rest, 0), argAt(rest, 1), argAt(rest, 2), argAt(rest, 3)
+		if cloud == "" || name == "" || endpoint == "" || fp == "" {
+			return fmt.Errorf("用法: add-agent <cloud> <name> <endpoint> <cert_fp>")
+		}
+		if _, _, err := net.SplitHostPort(endpoint); err != nil {
+			return fmt.Errorf("endpoint 应为 host:port: %w", err)
+		}
+		pin, err := transport.ParsePin(fp)
+		if err != nil {
+			return err
+		}
+		if _, err := st.UpsertAgent(ctx, cloud, name, endpoint, string(pin)); err != nil {
+			return err
+		}
+		fmt.Printf("agent %s(%s) 已登记,endpoint=%s\n", name, cloud, endpoint)
+	case "add-channel":
+		cloud, cid, name, proto, target := argAt(rest, 0), argAt(rest, 1), argAt(rest, 2), argAt(rest, 3), argAt(rest, 4)
+		if cloud == "" || cid == "" || name == "" || proto == "" || target == "" {
+			return fmt.Errorf("用法: add-channel <cloud> <channel_id> <name> <tcp|udp> <target>")
+		}
+		if proto != "tcp" && proto != "udp" {
+			return fmt.Errorf("proto 必须是 tcp 或 udp")
+		}
+		maxS := flagInt(rest, "--max", 4)
+		idle := flagInt(rest, "--idle", 1800)
+		ch := &store.Channel{ChannelID: cid, CloudID: cloud, Name: name, Proto: proto,
+			Target: target, MaxSessions: maxS, IdleTimeoutS: idle, Enabled: true}
+		if err := st.UpsertChannel(ctx, ch); err != nil {
+			return err
+		}
+		fmt.Printf("通道 %s(%s %s) 已登记\n", cid, proto, target)
+	case "del-channel":
+		cid := argAt(rest, 0)
+		if err := st.SoftDeleteChannel(ctx, cid); err != nil {
+			return err
+		}
+		fmt.Printf("通道 %s 已软删(名称永久占用)\n", cid)
+	case "disable-channel", "enable-channel":
+		cid := argAt(rest, 0)
+		ch, err := st.GetChannel(ctx, cid)
+		if err != nil {
+			return err
+		}
+		if ch == nil {
+			return fmt.Errorf("通道不存在: %s", cid)
+		}
+		ch.Enabled = cmd == "enable-channel"
+		if err := st.UpsertChannel(ctx, ch); err != nil {
+			return err
+		}
+		fmt.Printf("通道 %s enabled=%v\n", cid, ch.Enabled)
+	case "add-group":
+		name := argAt(rest, 0)
+		if _, err := st.UpsertGroup(ctx, name); err != nil {
+			return err
+		}
+		fmt.Printf("组 %s 已建\n", name)
+	case "user-group":
+		user, group := argAt(rest, 0), argAt(rest, 1)
+		u, err := st.UserByName(ctx, user)
+		if err != nil || u == nil {
+			return fmt.Errorf("用户不存在: %s", user)
+		}
+		gid, err := st.UpsertGroup(ctx, group)
+		if err != nil {
+			return err
+		}
+		if err := st.AddUserToGroup(ctx, u.ID, gid); err != nil {
+			return err
+		}
+		fmt.Printf("用户 %s 已入组 %s\n", user, group)
+	case "grant":
+		group, cid := argAt(rest, 0), argAt(rest, 1)
+		gid, err := st.UpsertGroup(ctx, group)
+		if err != nil {
+			return err
+		}
+		ch, err := st.GetChannel(ctx, cid)
+		if err != nil {
+			return err
+		}
+		if ch == nil {
+			return fmt.Errorf("通道不存在: %s", cid)
+		}
+		if err := st.Grant(ctx, gid, ch.ID); err != nil {
+			return err
+		}
+		fmt.Printf("组 %s 已授权通道 %s\n", group, cid)
+	case "set-policy":
+		cloud := argAt(rest, 0)
+		cidrs := strings.Split(flagString(rest, "--cidrs", ""), ",")
+		var cidrList []string
+		for _, c := range cidrs {
+			c = strings.TrimSpace(c)
+			if c != "" {
+				cidrList = append(cidrList, c)
+			}
+		}
+		var ports []uint16
+		for _, p := range strings.Split(flagString(rest, "--ports", ""), ",") {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			n, err := strconv.ParseUint(p, 10, 16)
+			if err != nil {
+				return fmt.Errorf("端口 %q: %w", p, err)
+			}
+			ports = append(ports, uint16(n))
+		}
+		if err := st.SetCloudPolicy(ctx, cloud, store.CloudPolicy{AllowedCIDRs: cidrList, AllowedPorts: ports}); err != nil {
+			return err
+		}
+		fmt.Printf("云 %s allowed 白名单已写(cidrs=%d ports=%d)\n", cloud, len(cidrList), len(ports))
+	case "rebuild":
+		cloud := argAt(rest, 0)
+		version, err := server.BuildConfig(ctx, st, sg, cloud)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("云 %s 配置版本 %d 已构建(running server 将在下次推送/重连时下发)\n", cloud, version)
+	case "package":
+		cloud := argAt(rest, 0)
+		name := flagString(rest, "--name", "agent-"+cloud)
+		listen := flagString(rest, "--listen", "0.0.0.0:443")
+		out := flagString(rest, "--out", "")
+		if out == "" {
+			out = cfg.DataDir + "/packages/" + time.Now().Format("20060102-150405") + "-" + cloud
+		}
+		pkg, err := sg.BuildAgentPackage(out, cloud, name, listen)
+		if err != nil {
+			return err
+		}
+		token, tokenHash, err := authn.NewToken()
+		if err != nil {
+			return err
+		}
+		if err := st.SavePackage(ctx, 1, tokenHash, pkg.ArchivePath, pkg.ManifestSHA, time.Now().Add(24*time.Hour).Unix()); err != nil {
+			return err
+		}
+		agentID, _ := st.UpsertAgent(ctx, cloud, name, "0.0.0.0:0", string(pkg.AgentCertFP))
+		_ = agentID
+		_ = json.Marshal // 保留 json import 便于扩展
+		fmt.Printf("安装包目录: %s\nagent 证书指纹(add-agent 时用):\n  %s\n一次性下载 token(只显示一次,24h 内有效):\n  %s\n",
+			pkg.Dir, pkg.AgentCertFP.Colons(), token)
+	default:
+		fmt.Fprintf(os.Stderr, "zz server admin: 未知子命令 %q\n\n", cmd)
+		fmt.Fprint(os.Stderr, serverUsage)
+		os.Exit(2)
+	}
+	return nil
+}
+
+func argAt(args []string, i int) string {
+	var positional []string
+	for _, a := range args {
+		if strings.HasPrefix(a, "--") {
+			continue
+		}
+		positional = append(positional, a)
+	}
+	if i < len(positional) {
+		return positional[i]
+	}
+	return ""
+}
+
+func flagString(args []string, name, def string) string {
+	for i, a := range args {
+		if a == name && i+1 < len(args) {
+			return args[i+1]
+		}
+		if strings.HasPrefix(a, name+"=") {
+			return strings.TrimPrefix(a, name+"=")
+		}
+	}
+	return def
+}
+
+func flagInt(args []string, name string, def int) int {
+	s := flagString(args, name, "")
+	if s == "" {
+		return def
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return def
+	}
+	return n
 }
