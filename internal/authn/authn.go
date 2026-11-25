@@ -78,14 +78,15 @@ func VerifyPassword(encoded, password string) bool {
 
 // ---- opaque token ----
 
-// NewToken 返回 (token, sha256-hex)。token 只在签发时可见。
+// NewToken 返回 (token, sha256-hex)。token 只在签发时可见;哈希与
+// HashToken 完全一致(对 token 字符串取 SHA-256)。
 func NewToken() (string, string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return "", "", err
 	}
-	sum := sha256.Sum256(b)
-	return base64.RawURLEncoding.EncodeToString(b), hex.EncodeToString(sum[:]), nil
+	token := base64.RawURLEncoding.EncodeToString(b)
+	return token, HashToken(token), nil
 }
 
 // HashToken 计算存储哈希。

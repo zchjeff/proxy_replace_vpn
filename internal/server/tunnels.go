@@ -195,6 +195,9 @@ func (m *TunnelMgr) Get(cloudID string) *agentTunnel {
 	return m.tunnels[cloudID]
 }
 
+// KillAllTunnels 强制断开全部服务端↔agent 隧道(测试/运维用)。
+func (m *TunnelMgr) KillAllTunnels() { m.killAll() }
+
 func (m *TunnelMgr) killAll() {
 	m.mu.Lock()
 	ts := make([]*agentTunnel, 0, len(m.tunnels))
