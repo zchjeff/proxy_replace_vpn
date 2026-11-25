@@ -1,0 +1,52 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache: true
+      - run: go test ./... -count=1
+      - run: go vet ./...
+      - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
+      - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags agent ./...
+      - run: CGO_ENABLED=0 go build -tags client ./...
+
+  # GUI 双平台原生构建(Fyne 依赖 OpenGL,不做交叉编译)
+  gui-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache: true
+      - run: go run fyne.io/fyne/v2/cmd/fyne package -src ./cmd/zz-gui -name ZZ -appVersion 0.1.0 -os darwin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zz-gui-macos
+          path: ZZ.app
+          if-no-files-found: error
+
+  gui-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache: true
+      - run: go run fyne.io/fyne/v2/cmd/fyne package -src ./cmd/zz-gui -name ZZ -appVersion 0.1.0 -os windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zz-gui-windows
+          path: ZZ.zip
+          if-no-files-found: error
