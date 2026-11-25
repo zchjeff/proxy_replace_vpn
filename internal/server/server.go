@@ -15,8 +15,11 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +27,7 @@ import (
 	"zz/internal/config"
 	"zz/internal/console"
 	"zz/internal/notify"
+	"zz/internal/policy"
 	"zz/internal/proto"
 	"zz/internal/signer"
 	"zz/internal/store"
@@ -46,6 +50,9 @@ type Config struct {
 
 	// Console 是控制台配置;Listen 为空则不启控制台。
 	Console ConsoleConfig
+
+	// AgentBinary 是打进安装包的 zz-agent 路径;空 = 自动在 zz 同目录/PATH 查找。
+	AgentBinary string
 }
 
 // ConsoleConfig 是控制台 SSR 配置。
@@ -65,6 +72,10 @@ type Server struct {
 	sessMu   sync.Mutex
 	sessions map[uint64]*clientSession
 	nextSess uint64
+
+	liveMu   sync.Mutex
+	live     map[uint64]*liveSession
+	nextLive uint64
 }
 
 // New 构造服务端(不启动)。
@@ -81,6 +92,7 @@ func New(cfg Config) (*Server, error) {
 		log:      cfg.Logger,
 		lim:      authn.NewLimiter(),
 		sessions: make(map[uint64]*clientSession),
+		live:     make(map[uint64]*liveSession),
 		tunnels:  NewTunnelMgr(cfg.Store, cfg.Signer, cfg.TunnelCert, cfg.StateDir, cfg.Notify, cfg.Logger),
 	}
 	return srv, nil
@@ -92,8 +104,16 @@ func (srv *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// 清理过期/已下载的安装包归档(归档内含一次性 agent 私钥)。
+	if paths, perr := srv.st.PurgeExpiredPackages(ctx, time.Now().Unix()); perr == nil {
+		for _, p := range paths {
+			_ = os.Remove(p)
+		}
+	}
+	// 连接日志/操作留痕保留 90 天(S8)。
+	_ = srv.st.PurgeLogsBefore(ctx, time.Now().Add(-90*24*time.Hour).Unix())
 	for _, ag := range agents {
-		go srv.tunnels.Manage(ctx, ag)
+		srv.tunnels.Ensure(ctx, ag)
 	}
 
 	caPool := x509.NewCertPool()
@@ -126,6 +146,13 @@ func (srv *Server) Run(ctx context.Context) error {
 				srv.tunnels.mu.Unlock()
 				return m
 			},
+			AgentStop:       srv.tunnels.Stop, // S11 清理云时停该云隧道与探测循环
+			LiveSessions:    srv.LiveSessions,
+			KickSession:     srv.KickSession,
+			KickChannel:     srv.KickChannel,
+			KickUserChannel: srv.KickUserChannel,
+			KickUser:        srv.KickUser,
+			SSHInstall:      srv.SSHInstall,
 		}, srv.cfg.Notify, srv.cfg.Console.PackageDir, srv.log)
 		if err != nil {
 			return err
@@ -154,18 +181,75 @@ func (srv *Server) Run(ctx context.Context) error {
 }
 
 // BuildAgentPackage 生成某云 agent 安装包(控制台/CLI 共用)。
-// cap 网段取自云登记表(ListClouds),预填进包内 cap.yaml。
-func (srv *Server) BuildAgentPackage(cloudID, name, listen string) (token, archivePath, manifestSHA string, err error) {
-	outDir := filepath.Join(srv.cfg.Console.PackageDir, time.Now().Format("20060102-150405")+"-"+cloudID)
-	var capCIDRs []string
-	clouds, _ := srv.st.ListClouds(context.Background())
+// cap 网段取自云登记表;endpoint 是 ZZ 拨号用的公网 IP:port(留空则沿用
+// 已登记值);cidrs/ports 为初始白名单(必须 ⊆ cap)。每次出包都会换新
+// agent 证书,因此必须同步更新 agents.cert_fp 并重开隧道,否则新包一装
+// 就因指纹不匹配被拒绝。
+func (srv *Server) BuildAgentPackage(cloudID, name, listen, endpoint string, cidrs []string, ports []uint16) (token, archivePath, manifestSHA string, err error) {
+	ctx := context.Background()
+	clouds, err := srv.st.ListClouds(ctx)
+	if err != nil {
+		return "", "", "", err
+	}
+	var cloud *store.Cloud
 	for i := range clouds {
 		if clouds[i].ID == cloudID {
-			capCIDRs = clouds[i].CapCIDRs
+			cloud = &clouds[i]
 			break
 		}
 	}
-	pkg, err := srv.cfg.Signer.BuildAgentPackage(outDir, cloudID, name, listen, capCIDRs)
+	if cloud == nil {
+		return "", "", "", fmt.Errorf("云 %s 未登记", cloudID)
+	}
+	if endpoint == "" {
+		agents, _ := srv.st.ListAgents(ctx)
+		for _, a := range agents {
+			if a.CloudID == cloudID && a.Endpoint != "" && a.Endpoint != "0.0.0.0:0" {
+				endpoint = a.Endpoint
+				break
+			}
+		}
+	}
+	if endpoint == "" {
+		return "", "", "", fmt.Errorf("缺少 endpoint:请填写该云 agent 的公网 IP:端口(如 1.2.3.4:443)")
+	}
+	if host, port, e := net.SplitHostPort(endpoint); e != nil || host == "" || port == "0" {
+		return "", "", "", fmt.Errorf("endpoint 格式应为 公网IP:端口: %q", endpoint)
+	}
+
+	// 初始白名单:与现有 policy 合并;必须是 cap 的子集。
+	if len(cidrs) > 0 || len(ports) > 0 {
+		capSet, _ := policy.New(cloud.CapCIDRs, nil)
+		cur, _ := srv.st.GetCloudPolicy(ctx, cloudID)
+		nextCIDRs := append([]string{}, cur.AllowedCIDRs...)
+		for _, c := range cidrs {
+			if c = strings.TrimSpace(c); c != "" {
+				nextCIDRs = append(nextCIDRs, c)
+			}
+		}
+		nextPorts := append([]uint16{}, cur.AllowedPorts...)
+		nextPorts = append(nextPorts, ports...)
+		allowed, perr := policy.New(nextCIDRs, nextPorts)
+		if perr != nil {
+			return "", "", "", perr
+		}
+		if !capSet.Empty() && !policy.CIDRSubset(allowed, capSet) {
+			return "", "", "", fmt.Errorf("初始 allowed_cidrs 超出云 %s 的 cap %v", cloudID, cloud.CapCIDRs)
+		}
+		if err := srv.st.SetCloudPolicy(ctx, cloudID, store.CloudPolicy{AllowedCIDRs: nextCIDRs, AllowedPorts: nextPorts}); err != nil {
+			return "", "", "", err
+		}
+	}
+
+	// 重新出包前作废旧链接:一次性归档里的私钥不应长期留在磁盘。
+	if old, derr := srv.st.DeletePackagesForCloud(ctx, cloudID); derr == nil {
+		for _, p := range old {
+			_ = os.Remove(p)
+		}
+	}
+
+	outDir := filepath.Join(srv.cfg.Console.PackageDir, time.Now().Format("20060102-150405")+"-"+cloudID)
+	pkg, err := srv.cfg.Signer.BuildAgentPackage(outDir, cloudID, name, listen, cloud.CapCIDRs, srv.cfg.AgentBinary)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -173,25 +257,18 @@ func (srv *Server) BuildAgentPackage(cloudID, name, listen string) (token, archi
 	if err != nil {
 		return "", "", "", err
 	}
-	// 登记 agent(已存在则保持 endpoint 不动)
-	agents, _ := srv.st.ListAgents(context.Background())
-	agentID := int64(0)
-	for _, a := range agents {
-		if a.CloudID == cloudID {
-			agentID = a.ID
-		}
-	}
-	if agentID == 0 {
-		agentID, err = srv.st.UpsertAgent(context.Background(), cloudID, name, "0.0.0.0:0", string(pkg.AgentCertFP))
-		if err != nil {
-			return "", "", "", err
-		}
-	}
-	if err := srv.st.SavePackage(context.Background(), agentID, tokenHash, pkg.ArchivePath, pkg.ManifestSHA, time.Now().Add(24*time.Hour).Unix()); err != nil {
+	agentID, err := srv.st.UpsertAgent(ctx, cloudID, name, endpoint, string(pkg.AgentCertFP))
+	if err != nil {
 		return "", "", "", err
 	}
-	// 审计只由调用方记(控制台记 actor=管理员,CLI 记自己的),这里不重复写,
-	// 否则一次生成安装包会出现两条审计行。
+	_ = srv.st.SetCloudMeta(ctx, cloudID, cloud.Account, endpoint)
+	if err := srv.st.SavePackage(ctx, agentID, tokenHash, pkg.ArchivePath, pkg.ManifestSHA, time.Now().Add(24*time.Hour).Unix()); err != nil {
+		return "", "", "", err
+	}
+	// 运行期新增/重装的 agent:立即用新 endpoint/指纹拨号(不必重启进程)。
+	// 已有健康隧道时不打断,旧进程被替换后循环会自动用新指纹重连。
+	srv.tunnels.Apply(ctx, store.Agent{ID: agentID, CloudID: cloudID, Name: name, Endpoint: endpoint, CertFP: string(pkg.AgentCertFP)})
+	// 审计只由调用方记,这里不重复写。
 	srv.cfg.Notify.Info("package", "为云 "+cloudID+" 生成了 agent 安装包")
 	return token, pkg.ArchivePath, pkg.ManifestSHA, nil
 }
@@ -261,11 +338,14 @@ func BuildConfig(ctx context.Context, st *store.Store, sg *signer.Signer, cloudI
 	}
 	for _, ch := range channels {
 		pkg.Channels = append(pkg.Channels, config.Channel{
-			ChannelID:    ch.ChannelID,
-			Proto:        ch.Proto,
-			Target:       ch.Target,
-			MaxSessions:  ch.MaxSessions,
-			IdleTimeoutS: ch.IdleTimeoutS,
+			ChannelID:     ch.ChannelID,
+			Proto:         ch.Proto,
+			Target:        ch.Target,
+			MaxSessions:   ch.MaxSessions,
+			IdleTimeoutS:  ch.IdleTimeoutS,
+			TimeFrom:      ch.TimeFrom,
+			TimeTo:        ch.TimeTo,
+			BandwidthKBps: ch.BandwidthKBps,
 		})
 	}
 	blob, sig, _, err := sg.SignConfig(pkg)
@@ -293,3 +373,62 @@ func (srv *Server) RebuildConfig(ctx context.Context, cloudID, actor string) (ui
 
 // Tunnels 暴露隧道管理器(测试/控制台用)。
 func (srv *Server) Tunnels() *TunnelMgr { return srv.tunnels }
+
+// LiveSessions 返回当前正在中继的会话快照(控制台 S5/S8 实时会话)。
+func (srv *Server) LiveSessions() []console.LiveSession {
+	srv.liveMu.Lock()
+	defer srv.liveMu.Unlock()
+	out := make([]console.LiveSession, 0, len(srv.live))
+	for _, ls := range srv.live {
+		rx, tx := ls.snapshot()
+		out = append(out, console.LiveSession{
+			ID: ls.id, User: ls.userName, ChannelID: ls.channelID,
+			CloudID: ls.cloudID, StartedAt: ls.startedAt, Rx: rx, Tx: tx,
+		})
+	}
+	return out
+}
+
+// KickSession 断开一条实时会话。
+func (srv *Server) KickSession(id uint64) bool {
+	srv.liveMu.Lock()
+	ls := srv.live[id]
+	srv.liveMu.Unlock()
+	if ls == nil {
+		return false
+	}
+	ls.kick("被管理员断开")
+	return true
+}
+
+// KickChannel 断开某通道的全部会话(停用/删除通道)。
+func (srv *Server) KickChannel(channelID, reason string) int {
+	return srv.kickWhere(reason, func(ls *liveSession) bool { return ls.channelID == channelID })
+}
+
+// KickUserChannel 断开某用户在指定通道上的会话(撤授权)。
+func (srv *Server) KickUserChannel(userID int64, channelID, reason string) int {
+	return srv.kickWhere(reason, func(ls *liveSession) bool {
+		return ls.userID == userID && ls.channelID == channelID
+	})
+}
+
+// KickUser 断开某用户的全部会话(禁用账号/吊销设备)。
+func (srv *Server) KickUser(userID int64, reason string) int {
+	return srv.kickWhere(reason, func(ls *liveSession) bool { return ls.userID == userID })
+}
+
+func (srv *Server) kickWhere(reason string, match func(*liveSession) bool) int {
+	srv.liveMu.Lock()
+	var targets []*liveSession
+	for _, ls := range srv.live {
+		if match(ls) {
+			targets = append(targets, ls)
+		}
+	}
+	srv.liveMu.Unlock()
+	for _, ls := range targets {
+		ls.kick(reason)
+	}
+	return len(targets)
+}

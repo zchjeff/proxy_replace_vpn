@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -66,7 +67,18 @@ func probeQUIC(ctx context.Context, addr, alpn string, timeout time.Duration) Le
 	rtt := time.Since(start)
 	if err == nil {
 		pin := pinFromTLSState(c.ConnectionState().TLS)
+		// TLS 1.3 下服务端校验客户端证书在握手收尾,拒绝只在首次
+		// 使用时可见:开一条流探一次,死于证书告警即判被拒。
+		rejected := false
+		if s, serr := c.OpenStreamSync(cctx); serr != nil {
+			rejected = certAlert(serr)
+		} else {
+			rejected = firstUseRejected(s, timeout)
+		}
 		c.CloseWithError(0, "probe done")
+		if rejected {
+			return LegResult{Reachable: true, Rejected: true, RTT: rtt, RemotePin: pin}
+		}
 		return LegResult{Reachable: true, RTT: rtt, RemotePin: pin}
 	}
 	if *captured != "" {
@@ -96,6 +108,9 @@ func probeTCP(ctx context.Context, addr, alpn string, timeout time.Duration) Leg
 	rtt := time.Since(start)
 	if err == nil {
 		pin := pinFromTLSState(tc.ConnectionState())
+		if firstUseRejected(tc, timeout) {
+			return LegResult{Reachable: true, Rejected: true, RTT: rtt, RemotePin: pin}
+		}
 		return LegResult{Reachable: true, RTT: rtt, RemotePin: pin}
 	}
 	if *captured != "" {
@@ -117,4 +132,27 @@ func (l LegResult) String() string {
 
 func (p *ProbeResult) String() string {
 	return fmt.Sprintf("UDP/QUIC: %s\nTCP/TLS:  %s", p.UDP, p.TCP)
+}
+
+// firstUseRejected 在握手成功后做一次最小业务流读写,判定对端是否在
+// 认证层拒绝了我们。TLS 1.3 下服务端的客户端证书校验发生在握手收尾,
+// 证书告警只会随首次使用暴露:写一个非法角色字节再读 ——
+//   - 死于证书告警   → 被拒(四层防护②在位,预期)
+//   - 对端按非法角色正常关流 → 未在认证层拦截,握手即通过
+func firstUseRejected(s Stream, timeout time.Duration) bool {
+	_ = s.SetWriteDeadline(time.Now().Add(timeout))
+	if _, err := s.Write([]byte{0xFF}); err != nil {
+		return certAlert(err)
+	}
+	_ = s.SetReadDeadline(time.Now().Add(timeout))
+	if _, err := s.Read(make([]byte, 1)); err != nil {
+		return certAlert(err)
+	}
+	return false
+}
+
+// certAlert 判定错误是否 TLS 证书告警(认证层拒绝的形态)。
+// 正常关流是 EOF/reset,超时是 deadline,都不含 certificate。
+func certAlert(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "certificate")
 }

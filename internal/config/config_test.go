@@ -130,6 +130,31 @@ func TestVerifyHostnameTarget(t *testing.T) {
 	}
 }
 
+func TestParseWindow(t *testing.T) {
+	if _, _, err := ParseWindow("", ""); err != nil {
+		t.Fatalf("empty window should be valid: %v", err)
+	}
+	if _, _, err := ParseWindow("08:00", ""); err == nil {
+		t.Fatal("half window should fail")
+	}
+	if _, _, err := ParseWindow("8:00", "20:00"); err == nil {
+		t.Fatal("non-HH:MM should fail")
+	}
+	if _, _, err := ParseWindow("09:00", "09:00"); err == nil {
+		t.Fatal("equal window should fail")
+	}
+	at := func(h, m int) time.Time { return time.Date(2026, 1, 1, h, m, 0, 0, time.Local) }
+	if !WithinWindow("08:00", "20:00", at(9, 0)) || WithinWindow("08:00", "20:00", at(21, 0)) {
+		t.Fatal("day window boundary wrong")
+	}
+	// 跨零点:22:00–06:00
+	if !WithinWindow("22:00", "06:00", at(23, 0)) || !WithinWindow("22:00", "06:00", at(5, 0)) {
+		t.Fatal("overnight window should include 23:00 and 05:00")
+	}
+	if WithinWindow("22:00", "06:00", at(12, 0)) {
+		t.Fatal("overnight window should exclude noon")
+	}
+}
 func TestStoreRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	st := NewStore(dir)

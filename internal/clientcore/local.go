@@ -4,6 +4,7 @@ package clientcore
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -13,8 +14,37 @@ import (
 	"zz/internal/transport"
 )
 
-func jsonMarshal(v any) ([]byte, error)    { return json.Marshal(v) }
-func jsonUnmarshal(b []byte, v any) error  { return json.Unmarshal(b, v) }
+// listenLocalTCP 在客户端配置的本地端口范围内选一个空闲端口;
+// 未配置范围(或范围已满)时退回系统随机端口。
+func (c *Client) listenLocalTCP() (net.Listener, error) {
+	if c.opts.PortMin <= 0 || c.opts.PortMax < c.opts.PortMin {
+		return net.Listen("tcp", "127.0.0.1:0")
+	}
+	for port := c.opts.PortMin; port <= c.opts.PortMax; port++ {
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err == nil {
+			return ln, nil
+		}
+	}
+	return net.Listen("tcp", "127.0.0.1:0")
+}
+
+// listenLocalUDP 同上,UDP 版本。
+func (c *Client) listenLocalUDP() (net.PacketConn, error) {
+	if c.opts.PortMin <= 0 || c.opts.PortMax < c.opts.PortMin {
+		return net.ListenPacket("udp", "127.0.0.1:0")
+	}
+	for port := c.opts.PortMin; port <= c.opts.PortMax; port++ {
+		pc, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err == nil {
+			return pc, nil
+		}
+	}
+	return net.ListenPacket("udp", "127.0.0.1:0")
+}
+
+func jsonMarshal(v any) ([]byte, error)   { return json.Marshal(v) }
+func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
 func minI(a, b int) int {
 	if a < b {
 		return a
@@ -71,7 +101,7 @@ func (c *Client) connectTCPChannel(channelID string, ch *ChannelStatus) (int, er
 		c.listenersMu.Unlock()
 		return port, nil
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := c.listenLocalTCP()
 	if err != nil {
 		c.listenersMu.Unlock()
 		return 0, &proto.Error{Code: proto.E4001, Msg: err.Error()}
@@ -190,10 +220,10 @@ func (c *Client) sendListenAck(channelID string, ok bool, port int) {
 // agent 会话(DNS 场景:多个客户端 socket 复用一个本地端口)。
 type localUDP struct {
 	channelID string
-	pc       *net.UDPConn
-	port     int
-	status   *ChannelStatus
-	client   *Client
+	pc        *net.UDPConn
+	port      int
+	status    *ChannelStatus
+	client    *Client
 
 	mu     sync.Mutex
 	flows  map[string]*udpFlow // 远端地址 → 会话
@@ -212,7 +242,7 @@ func (c *Client) connectUDPChannel(channelID string, ch *ChannelStatus) (int, er
 		c.listenersMu.Unlock()
 		return port, nil
 	}
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	pc, err := c.listenLocalUDP()
 	if err != nil {
 		c.listenersMu.Unlock()
 		return 0, &proto.Error{Code: proto.E4001, Msg: err.Error()}

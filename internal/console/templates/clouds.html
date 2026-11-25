@@ -1,34 +1,58 @@
-{{define "page"}}
-<h1>云登记表(S11)</h1>
-<div class="card">
-  <h2>已登记的云</h2>
-  <table>
-    <tr><th>标识</th><th>显示名</th><th>cap 网段</th><th>agent</th><th>启用通道</th><th></th></tr>
-    {{range .Clouds}}
-    <tr>
-      <td><code>{{.ID}}</code></td><td><b>{{.Display}}</b></td>
-      <td><code>{{range .CapCIDRs}}{{.}} {{end}}</code></td>
-      <td>{{with $a := index $.AgentByCloud .ID}}<span class="badge {{$s := $a.Status}}{{if eq $s "online"}}on{{else if eq $s "degraded"}}degraded{{else if eq $s "pending"}}pending{{else}}off{{end}}">{{$a.Status}}</span>{{else}}<span class="muted">未生成</span>{{end}}</td>
-      <td>{{index $.ChCount .ID}}</td>
-      <td><a href="/agent/{{.ID}}">安装包 / 详情</a></td>
-    </tr>
-    {{else}}
-    <tr><td colspan="6" class="muted">还没有云。用下面表单登记第一朵 → 生成安装包 → 装机自动上线。</td></tr>
-    {{end}}
-  </table>
-  <p class="muted">云是数据不是枚举:新增一行就是加一朵云,不改代码、不发客户端版本。
-  通道名前缀与 channel_id(ch-&lt;云&gt;-NN)都由标识派生。
-  删除一朵云前必须先停用该云全部通道(登记行不提供删除,防止历史日志的 cloud 变孤儿)。</p>
-</div>
-<div class="card">
-  <h2>新增云</h2>
-  <form method="post" action="/clouds/new" class="row">
-    <input name="id" placeholder="标识,如 c(小写字母开头,2-8 位)" required style="width:220px">
-    <input name="display" placeholder="显示名,如 阿里云③" style="width:180px">
-    <input name="cap" placeholder="本云 VPC 网段 cap,如 192.168.0.0/16(可逗号分隔)" required style="flex:1">
-    <button>登记</button>
-  </form>
-  <p class="muted">cap 是 agent 本地白名单的上限:出包时写进包内 cap.yaml(装机后只能上机改);
-  allowed_cidrs 必须是 cap 的子集,target 又必须落在 allowed 内。</p>
+{{define "content"}}
+<h1>云登记表</h1>
+<p class="sub">登记行只是数据:云标识永久占用,是通道名前缀与 channel_id 的约束来源。证书与密钥在「生成安装包」时才产生。</p>
+
+<div class="grid side">
+  <div class="card">
+    <table>
+      <thead><tr><th>标识 / 显示名</th><th>阿里云账号</th><th>endpoint</th><th>cap / allowed</th><th>agent</th><th>通道</th><th>操作</th></tr></thead>
+      <tbody>
+      {{range .Rows}}
+        <tr>
+          <td><b class="mono">{{.Cloud.ID}}</b><div class="hint">{{.Cloud.Display}}</div></td>
+          <td>{{if .Cloud.Account}}{{.Cloud.Account}}{{else}}<span class="hint">未填</span>{{end}}</td>
+          <td class="mono">{{if .Cloud.Endpoint}}{{.Cloud.Endpoint}}{{else}}<span class="hint">未填(出包时)</span>{{end}}</td>
+          <td class="mono">{{join .Cloud.CapCIDRs ", "}}<div class="hint">allowed: {{.Allowed}} / ports: {{.Ports}}</div></td>
+          <td>{{if .Agent}}<span class="chip {{if eq .Agent.Status "online"}}ok{{else}}warn{{end}}">{{.Agent.Status}}</span><div class="hint mono">{{.AgentID}}</div>{{else}}<span class="chip warn">等待上线</span><div class="hint mono">{{.AgentID}}</div>{{end}}</td>
+          <td>{{.Enabled}} 启用 / {{.Total}} 总数</td>
+          <td class="nowrap">
+            <a class="btn sm" href="/agent/{{.Cloud.ID}}">安装 / 详情</a>
+            <a class="btn sm" href="/channels?cloud={{.Cloud.ID}}">通道</a>
+            <form class="inline" method="post" action="/clouds/del" onsubmit="return confirm('清理云 {{.Cloud.ID}}?标识将永久占用,且要求该云已无未删除通道。')"><input type="hidden" name="id" value="{{.Cloud.ID}}"><button class="btn sm danger" type="submit">清理</button></form>
+          </td>
+        </tr>
+        <tr><td colspan="7" style="background:#fafbfc">
+          <form class="row" method="post" action="/clouds/meta">
+            <input type="hidden" name="id" value="{{.Cloud.ID}}">
+            <div class="field" style="flex:1;min-width:180px;margin:0"><label>阿里云账号</label><input type="text" name="account" value="{{.Cloud.Account}}" placeholder="账号 / 别名"></div>
+            <div class="field" style="flex:1;min-width:200px;margin:0"><label>agent endpoint(公网 IP:port)</label><input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443"></div>
+            <button class="btn sm" type="submit">保存元数据</button>
+          </form>
+        </td></tr>
+      {{else}}<tr><td colspan="7" class="empty">还没有云。用右侧表单登记第一朵。</td></tr>{{end}}
+      </tbody>
+    </table>
+  </div>
+
+  <div>
+    <div class="card">
+      <h2>登记新云</h2>
+      <form method="post" action="/clouds/new">
+        <div class="field"><label>云标识(小写 1-8 位)</label><input type="text" name="id" placeholder="c" required></div>
+        <div class="field"><label>显示名</label><input type="text" name="display" placeholder="广州-C"></div>
+        <div class="field"><label>阿里云账号</label><input type="text" name="account" placeholder="可选,用于对账"></div>
+        <div class="field"><label>VPC 网段 cap(逗号分隔)</label><input type="text" name="cap" placeholder="192.168.0.0/16" required></div>
+        <div class="field"><label>默认 endpoint</label><input type="text" name="endpoint" placeholder="1.2.3.4:443(可留空,出包时填)"></div>
+        <button class="btn primary" type="submit">登记</button>
+      </form>
+      <p class="footer">登记后跳到该云页面生成安装包;安装完成由 ZZ 探测/隧道自动上线。</p>
+    </div>
+    <div class="card tight">
+      <h3>命名规则</h3>
+      <div class="hint">通道名前缀 = 云标识(<span class="mono">a-</span>);channel_id = <span class="mono">ch-&lt;cloud&gt;-NN</span>;agent_id = <span class="mono">zz-&lt;cloud&gt;-01</span>(每云一台,无 HA)。</div>
+      <div class="hint" style="margin-top:6px">allowed 只能是 cap 的子集;cap 只能在 agent 机器上改。</div>
+      <div class="hint" style="margin-top:6px">清理云:要求该云通道全部删除;软删后标识永久占用,agent 登记移除,历史日志保留。</div>
+    </div>
+  </div>
 </div>
 {{end}}

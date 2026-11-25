@@ -37,19 +37,23 @@ type AuthPasswordReq struct {
 
 // AuthResp 登录结果;成功时带 token 与通道/云视图。
 type AuthResp struct {
-	OK           bool         `json:"ok"`
-	Code         uint16       `json:"code,omitempty"`
-	Msg          string       `json:"msg,omitempty"`
-	AccessToken  string       `json:"access_token,omitempty"`
-	RefreshToken string       `json:"refresh_token,omitempty"`
-	ExpiresInS   int          `json:"expires_in_s,omitempty"`
+	OK           bool          `json:"ok"`
+	Code         uint16        `json:"code,omitempty"`
+	Msg          string        `json:"msg,omitempty"`
+	AccessToken  string        `json:"access_token,omitempty"`
+	RefreshToken string        `json:"refresh_token,omitempty"`
+	ExpiresInS   int           `json:"expires_in_s,omitempty"`
 	Channels     []ChannelView `json:"channels,omitempty"`
-	Clouds       []CloudView  `json:"clouds,omitempty"`
+	Clouds       []CloudView   `json:"clouds,omitempty"`
+	CertCount    int           `json:"cert_count,omitempty"`
+	CertQuota    int           `json:"cert_quota,omitempty"`
 }
 
-// CertEnrollReq 设备证书注册(密码认证通过后)。
+// CertEnrollReq 设备证书注册(密码认证通过后)。Password 非空表示重签:
+// 验密后吊销该账号全部旧证书再签发新证书。
 type CertEnrollReq struct {
 	PublicKeyPEM string `json:"public_key_pem"`
+	Password     string `json:"password,omitempty"`
 }
 
 // CertResp 证书签发结果。
@@ -58,18 +62,20 @@ type CertResp struct {
 	Code    uint16 `json:"code,omitempty"`
 	Msg     string `json:"msg,omitempty"`
 	CertPEM string `json:"cert_pem,omitempty"`
+	Count   int    `json:"count,omitempty"`
+	Quota   int    `json:"quota,omitempty"`
 }
 
 // ChannelView 客户端通道卡视图:只暴露本地端口 + 通道名 + 所属云,
 // 不含 agent IP 与后端 target。
 type ChannelView struct {
-	Name        string `json:"name"`
-	ChannelID   string `json:"channel_id"`
-	Cloud       string `json:"cloud"`
+	Name         string `json:"name"`
+	ChannelID    string `json:"channel_id"`
+	Cloud        string `json:"cloud"`
 	CloudDisplay string `json:"cloud_display"`
-	Proto       string `json:"proto"`
-	LocalPort   int    `json:"local_port,omitempty"`
-	MaxSessions int    `json:"max_sessions,omitempty"`
+	Proto        string `json:"proto"`
+	LocalPort    int    `json:"local_port,omitempty"`
+	MaxSessions  int    `json:"max_sessions,omitempty"`
 }
 
 // CloudView 云标签(登记表驱动,客户端不得硬编码)。

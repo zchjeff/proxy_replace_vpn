@@ -32,6 +32,10 @@ type Channel struct {
 	Target       string `json:"target"`
 	MaxSessions  int    `json:"max_sessions"`
 	IdleTimeoutS int    `json:"idle_timeout_s"`
+	// 附加约束:S4 的时间段与单会话限速(0/空 = 不限)。
+	TimeFrom      string `json:"time_from,omitempty"`
+	TimeTo        string `json:"time_to,omitempty"`
+	BandwidthKBps int    `json:"bandwidth_kbps,omitempty"`
 }
 
 // Package 是下发给一个云 agent 的配置包。
@@ -133,6 +137,60 @@ func VerifyBlob(blob, sig []byte, pub ed25519.PublicKey, prevVersion uint64, cap
 		if ch.MaxSessions < 0 {
 			return nil, &VerifyError{Step: "channel", Detail: fmt.Sprintf("channel %s: negative max_sessions", ch.ChannelID)}
 		}
+		if ch.BandwidthKBps < 0 {
+			return nil, &VerifyError{Step: "channel", Detail: fmt.Sprintf("channel %s: negative bandwidth_kbps", ch.ChannelID)}
+		}
+		if _, _, err := ParseWindow(ch.TimeFrom, ch.TimeTo); err != nil {
+			return nil, &VerifyError{Step: "channel", Detail: fmt.Sprintf("channel %s: %v", ch.ChannelID, err)}
+		}
 	}
 	return &p, nil
+}
+
+// ParseWindow 校验并返回时间段的起止分钟(0-1439)。两端都空表示不限制。
+// 支持跨零点(如 22:00–06:00);from==to 视为非法。
+func ParseWindow(from, to string) (start, end int, err error) {
+	if from == "" && to == "" {
+		return 0, 0, nil
+	}
+	if from == "" || to == "" {
+		return 0, 0, fmt.Errorf("time_from/time_to 必须同时填写或同时留空")
+	}
+	parse := func(s string) (int, error) {
+		if len(s) != 5 || s[2] != ':' || s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9' ||
+			s[3] < '0' || s[3] > '9' || s[4] < '0' || s[4] > '9' {
+			return 0, fmt.Errorf("时间格式应为 HH:MM: %q", s)
+		}
+		t, e := time.Parse("15:04", s)
+		if e != nil {
+			return 0, fmt.Errorf("时间格式应为 HH:MM: %q", s)
+		}
+		return t.Hour()*60 + t.Minute(), nil
+	}
+	if start, err = parse(from); err != nil {
+		return 0, 0, err
+	}
+	if end, err = parse(to); err != nil {
+		return 0, 0, err
+	}
+	if start == end {
+		return 0, 0, fmt.Errorf("time_from 与 time_to 不能相同")
+	}
+	return start, end, nil
+}
+
+// WithinWindow 判断 t 是否落在 [from,to) 内。from>to 表示跨零点。
+func WithinWindow(from, to string, t time.Time) bool {
+	start, end, err := ParseWindow(from, to)
+	if err != nil {
+		return false
+	}
+	if from == "" && to == "" {
+		return true
+	}
+	m := t.Hour()*60 + t.Minute()
+	if start < end {
+		return m >= start && m < end
+	}
+	return m >= start || m < end
 }

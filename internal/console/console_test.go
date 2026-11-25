@@ -4,20 +4,37 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pquerna/otp/totp"
 
 	"zz/internal/authn"
 	"zz/internal/notify"
 	"zz/internal/signer"
 	"zz/internal/store"
 )
+
+// testTOTPSecret 是每个测试控制台管理员的固定 TOTP 密钥(测试串行执行)。
+var testTOTPSecret string
+
+func currentTOTP(t *testing.T) string {
+	t.Helper()
+	code, err := totp.GenerateCode(testTOTPSecret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code
+}
 
 func newTestConsole(t *testing.T) (*Console, *store.Store, string, string) {
 	t.Helper()
@@ -43,6 +60,15 @@ func newTestConsole(t *testing.T) (*Console, *store.Store, string, string) {
 	if err := st.SetAdmin(context.Background(), uid, true); err != nil {
 		t.Fatal(err)
 	}
+	// 控制台强制 TOTP:测试管理员预置密钥,登录时带动态码。
+	secret, err := authn.GenerateTOTP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testTOTPSecret = secret
+	if err := st.SetTOTP(context.Background(), uid, secret); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.UpsertCloud(context.Background(), "a", "上海-A"); err != nil {
 		t.Fatal(err)
 	}
@@ -61,9 +87,14 @@ func newTestConsole(t *testing.T) (*Console, *store.Store, string, string) {
 
 func login(t *testing.T, ts *httptest.Server, user, pass string) *http.Cookie {
 	t.Helper()
+	return loginWithCode(t, ts, user, pass, currentTOTP(t))
+}
+
+func loginWithCode(t *testing.T, ts *httptest.Server, user, pass, code string) *http.Cookie {
+	t.Helper()
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.PostForm(ts.URL+"/login", map[string][]string{
-		"user": {user}, "password": {pass},
+		"user": {user}, "password": {pass}, "totp": {code},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -75,6 +106,32 @@ func login(t *testing.T, ts *httptest.Server, user, pass string) *http.Cookie {
 		}
 	}
 	return nil
+}
+
+func TestConsoleAllPagesRender(t *testing.T) {
+	c, _, user, pass := newTestConsole(t)
+	ts := httptest.NewServer(c.Handler())
+	defer ts.Close()
+	sess := login(t, ts, user, pass)
+	for _, path := range []string{
+		"/", "/channels", "/channels?q=rds&cloud=a&status=正常",
+		"/channels/new", "/channels/edit?cid=ch-a-01",
+		"/channel/ch-a-01", "/channel/ch-a-01?tab=config",
+		"/channel/ch-a-01?tab=logs", "/channel/ch-a-01?tab=history",
+		"/channels/delete/ch-a-01",
+		"/clouds", "/grants", "/users", "/users?tab=matrix",
+		"/users?tab=derive&target=boss", "/users/edit?name=boss",
+		"/conns", "/conns?tab=audit", "/conns?tab=alerts",
+		"/agent/a", "/agent/a/install", "/download",
+	} {
+		status, body := getWith(t, ts, sess, path)
+		if status != http.StatusOK {
+			t.Errorf("%s: status %d", path, status)
+		}
+		if body == "" || strings.Contains(body, "console: render") {
+			t.Errorf("%s: bad render: %s", path, body)
+		}
+	}
 }
 
 func TestConsoleLoginAndPages(t *testing.T) {
@@ -110,41 +167,57 @@ func TestConsoleLoginAndPages(t *testing.T) {
 	}
 
 	// 各页 200
-	for _, path := range []string{"/", "/channels", "/grants", "/users", "/conns", "/audit"} {
+	for _, path := range []string{"/", "/channels", "/grants", "/users", "/conns", "/conns?tab=audit"} {
 		req, _ := http.NewRequest("GET", ts.URL+path, nil)
 		req.AddCookie(sess)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
-		body := make([]byte, 4096)
-		n, _ := resp.Body.Read(body)
+		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != 200 {
 			t.Fatalf("%s: want 200, got %d", path, resp.StatusCode)
 		}
-		if path == "/channels" && !strings.Contains(string(body[:n]), "ch-a-01") {
-			t.Fatalf("/channels page missing channel: %s", body[:n])
+		if path == "/channels" && !strings.Contains(string(body), "ch-a-01") {
+			t.Fatalf("/channels page missing channel: %s", body)
 		}
 	}
 }
 
 func TestConsoleTOTPRequired(t *testing.T) {
 	c, st, user, pass := newTestConsole(t)
-	// 给管理员开 TOTP
-	secret, err := authn.GenerateTOTP()
-	if err != nil {
-		t.Fatal(err)
-	}
-	u, _ := st.UserByName(context.Background(), user)
-	_ = st.SetTOTP(context.Background(), u.ID, secret)
-
 	ts := httptest.NewServer(c.Handler())
 	defer ts.Close()
 
-	// 不带 code → 不发会话
-	if sess := login(t, ts, user, pass); sess != nil {
-		t.Fatal("login without TOTP code must fail when secret is set")
+	// 已开启 TOTP:只交密码 → 会发会话,但页面被挡到 /totp/verify。
+	sess := loginWithCode(t, ts, user, pass, "")
+	if sess == nil {
+		t.Fatal("密码正确时应先发一个未完成二次验证的会话")
+	}
+	code, loc := getStatusLoc(t, ts, sess, "/")
+	if code != http.StatusSeeOther || !strings.Contains(loc, "/totp/verify") {
+		t.Fatalf("未带动态码应跳 /totp/verify, got %d %s", code, loc)
+	}
+
+	// 带正确动态码 → 正常进入。
+	sess = login(t, ts, user, pass)
+	if code, _ := getWith(t, ts, sess, "/"); code != 200 {
+		t.Fatalf("带动态码应可进入控制台, got %d", code)
+	}
+
+	// 从未设置 TOTP 的管理员:密码登录后强制去 /totp/setup,不能直接进页面。
+	u, _ := st.UserByName(context.Background(), user)
+	if err := st.SetTOTP(context.Background(), u.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	sess = loginWithCode(t, ts, user, pass, "")
+	if sess == nil {
+		t.Fatal("未设置 TOTP 时应发待绑定会话")
+	}
+	code, loc = getStatusLoc(t, ts, sess, "/")
+	if code != http.StatusSeeOther || !strings.Contains(loc, "/totp/setup") {
+		t.Fatalf("未设置 TOTP 应强制去 /totp/setup, got %d %s", code, loc)
 	}
 }
 
@@ -164,8 +237,26 @@ func getWith(t *testing.T, ts *httptest.Server, sess *http.Cookie, path string) 
 	return resp.StatusCode, string(b)
 }
 
+func getStatusLoc(t *testing.T, ts *httptest.Server, sess *http.Cookie, path string) (int, string) {
+	t.Helper()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, _ := http.NewRequest("GET", ts.URL+path, nil)
+	if sess != nil {
+		req.AddCookie(sess)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode, resp.Header.Get("Location")
+}
+
 func postWith(t *testing.T, ts *httptest.Server, sess *http.Cookie, path string, form map[string][]string) *http.Response {
 	t.Helper()
+	if _, ok := form["totp"]; !ok && testTOTPSecret != "" {
+		form["totp"] = []string{currentTOTP(t)}
+	}
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, _ := http.NewRequest("POST", ts.URL+path, strings.NewReader(url.Values(form).Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -174,7 +265,9 @@ func postWith(t *testing.T, ts *httptest.Server, sess *http.Cookie, path string,
 	if err != nil {
 		t.Fatal(err)
 	}
+	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(b))
 	return resp
 }
 
@@ -187,7 +280,7 @@ func TestConsoleCloudsPage(t *testing.T) {
 	// S11 页面渲染:列表 + 新增表单
 	code, body := getWith(t, ts, sess, "/clouds")
 	if code != 200 || !strings.Contains(body, "云登记") {
-		t.Fatalf("/clouds: want 200 云登记, got %d", code)
+		t.Fatalf("/clouds: want 200 云登记, got %d: %s", code, body)
 	}
 
 	// 页面新增一朵云(数据不是枚举)
@@ -252,13 +345,24 @@ func TestConsoleChannelPrefixAndPrecheck(t *testing.T) {
 	}
 
 	// 分支①:IP+端口都在 allowed → 直接创建,cid 自动分配
+	gid, _ := st.UpsertGroup(context.Background(), "dev")
 	postWith(t, ts, sess, "/channels/new", map[string][]string{
 		"cloud": {"a"}, "channel_id": {}, "name": {"a-rds2"}, "proto": {"tcp"},
 		"target": {"10.0.0.5:3306"}, "max_sessions": {"4"}, "idle_timeout_s": {"1800"},
+		"time_from": {"08:00"}, "time_to": {"20:00"}, "bandwidth_kbps": {"256"},
+		"group": {"dev"},
 	})
 	ch, _ := st.GetChannel(context.Background(), "ch-a-02")
 	if ch == nil {
 		t.Fatal("合法通道未自动分配 ch-a-02")
+	}
+	if ch.TimeFrom != "08:00" || ch.TimeTo != "20:00" || ch.BandwidthKBps != 256 {
+		t.Fatalf("附加约束未保存: %+v", ch)
+	}
+	// 表单里的授权组必须真的落到 grants(否则通道建了但没人能用)。
+	grants, _ := st.GroupGrants(context.Background(), gid)
+	if len(grants) != 1 || grants[0] != "ch-a-02" {
+		t.Fatalf("通道授权组未保存: %v", grants)
 	}
 
 	// 分支②:端口不在 allowed(6379)→ 不勾 elevate 拒;勾了 → 创建且端口入 allowed
@@ -300,7 +404,7 @@ func TestConsoleChannelDetailAndEdit(t *testing.T) {
 	if code != 200 || !strings.Contains(body, "ch-a-01") || !strings.Contains(body, "RDS") {
 		t.Fatalf("/channel/ch-a-01: got %d", code)
 	}
-	if !strings.Contains(body, "尚无已签名配置") && !strings.Contains(body, "已同步") && !strings.Contains(body, "未同步") {
+	if !strings.Contains(body, "尚无已签名配置") && !strings.Contains(body, "已同步") && !strings.Contains(body, "未同步") && !strings.Contains(body, "等待 agent 上线") && !strings.Contains(body, "下发中") && !strings.Contains(body, "配置漂移") {
 		t.Fatal("详情页缺同步判定")
 	}
 	// 不存在的通道 → 303
@@ -362,18 +466,19 @@ func TestFlashKeepsChinese(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	var flashVal string
-	for _, ck := range resp.Cookies() {
-		if ck.Name == "zzflash" {
-			flashVal = ck.Value
+	var flashHeader string
+	for _, h := range resp.Header.Values("Set-Cookie") {
+		if strings.HasPrefix(h, "zzflash=") {
+			flashHeader = strings.SplitN(h, ";", 2)[0]
 		}
 	}
-	if flashVal == "" {
+	if flashHeader == "" {
 		t.Fatal("错误登录未写 flash cookie")
 	}
-	// 带 flash cookie 回登录页,提示必须完整(中文不被剥)
+	// 用原始 Set-Cookie 值回放:resp.Cookies() 会先解码中文,再写回会被
+	// net/http 的 cookie 清洗剥掉非 ASCII,这是测试自身的回放问题。
 	req, _ := http.NewRequest("GET", ts.URL+"/login", nil)
-	req.AddCookie(&http.Cookie{Name: "zzflash", Value: flashVal})
+	req.Header.Set("Cookie", flashHeader)
 	resp2, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -381,7 +486,7 @@ func TestFlashKeepsChinese(t *testing.T) {
 	defer resp2.Body.Close()
 	body, _ := io.ReadAll(resp2.Body)
 	if !strings.Contains(string(body), "账号或密码错误") {
-		t.Fatalf("flash 丢中文: raw=%q", flashVal)
+		t.Fatalf("flash 丢中文: raw=%q", flashHeader)
 	}
 }
 
@@ -538,6 +643,75 @@ func TestCloudReRegisterRejected(t *testing.T) {
 	}
 }
 
+// S11 清理入口:守卫(带通道的云拒删)+ 软删 + 标识永久占用 + agent 随云清理。
+func TestConsoleCloudDelete(t *testing.T) {
+	c, st, user, pass := newTestConsole(t)
+	ctx := context.Background()
+	ts := httptest.NewServer(c.Handler())
+	defer ts.Close()
+	sess := login(t, ts, user, pass)
+
+	// 带通道的云必须被守卫拦下(初始云 a 有 1 条通道)
+	resp := postWith(t, ts, sess, "/clouds/del", map[string][]string{"id": {"a"}})
+	flash := ""
+	for _, ck := range resp.Cookies() {
+		if ck.Name == "zzflash" {
+			if v, err := url.QueryUnescape(ck.Value); err == nil {
+				flash = v
+			}
+		}
+	}
+	if !strings.Contains(flash, "1 条未删除通道") {
+		t.Fatalf("带通道的云未被守卫拦下,flash=%q", flash)
+	}
+	found := false
+	for _, cl := range mustListClouds(t, st, ctx) {
+		if cl.ID == "a" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("守卫失效:带通道的云 a 被删了")
+	}
+
+	// 无通道云:登记 → 登记 agent → 清理 → 云与 agent 都从列表消失
+	postWith(t, ts, sess, "/clouds/new", map[string][]string{
+		"id": {"t"}, "display": {"测试清理云"}, "cap": {"10.9.0.0/16"},
+	})
+	if _, err := st.UpsertAgent(ctx, "t", "agent-t", "127.0.0.1:1", "fp"); err != nil {
+		t.Fatal(err)
+	}
+	postWith(t, ts, sess, "/clouds/del", map[string][]string{"id": {"t"}})
+	_, body := getWith(t, ts, sess, "/clouds")
+	if strings.Contains(body, "测试清理云") {
+		t.Fatalf("清理后云仍在登记表: %s", body)
+	}
+	for _, cl := range mustListClouds(t, st, ctx) {
+		if cl.ID == "t" {
+			t.Fatal("清理后 ListClouds 仍含 t")
+		}
+	}
+	agents, err := st.ListAgents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range agents {
+		if a.CloudID == "t" {
+			t.Fatalf("agent 未随云清理: %+v", a)
+		}
+	}
+
+	// 清理后的标识永久占用:同 id 重登记被拒
+	postWith(t, ts, sess, "/clouds/new", map[string][]string{
+		"id": {"t"}, "display": {"冒充新云"}, "cap": {"10.9.0.0/16"},
+	})
+	for _, cl := range mustListClouds(t, st, ctx) {
+		if cl.ID == "t" {
+			t.Fatalf("已清理标识被重新登记: %+v", cl)
+		}
+	}
+}
+
 func mustListClouds(t *testing.T, st *store.Store, ctx context.Context) []store.Cloud {
 	t.Helper()
 	clouds, err := st.ListClouds(ctx)
@@ -547,7 +721,64 @@ func mustListClouds(t *testing.T, st *store.Store, ctx context.Context) []store.
 	return clouds
 }
 
-// P9:会话 15 分钟无操作必须失效(锁屏重新登录)。
+// SSH 装机入口:GET 渲染表单;未接服务端时 POST 必须明确报错而不是 500。
+func TestAgentInstallPageAndValidation(t *testing.T) {
+	c, _, user, pass := newTestConsole(t)
+	ts := httptest.NewServer(c.Handler())
+	defer ts.Close()
+	sess := login(t, ts, user, pass)
+
+	code, body := getWith(t, ts, sess, "/agent/a/install")
+	if code != 200 || !strings.Contains(body, "SSH 远程安装") {
+		t.Fatalf("SSH 安装页: %d %s", code, body)
+	}
+	resp := postWith(t, ts, sess, "/agent/a/install", map[string][]string{
+		"host": {"127.0.0.1"}, "port": {"22"}, "user": {"root"},
+		"endpoint": {"127.0.0.1:443"}, "name": {"zz-a-01"},
+	})
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(bodyBytes), "未接入 SSH 装机") {
+		t.Fatalf("未接服务端应明确报错: %d %s", resp.StatusCode, bodyBytes)
+	}
+}
+
+// 一次性下载链接必须用 token 的哈希查库(曾用原文查询导致链接永久 410)。
+func TestPackageDownloadUsesTokenHash(t *testing.T) {
+	c, st, _, _ := newTestConsole(t)
+	ctx := context.Background()
+	agentID, err := st.UpsertAgent(ctx, "a", "agent-a", "127.0.0.1:443", strings.Repeat("0", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "pkg.tgz")
+	if err := os.WriteFile(archive, []byte("archive-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePackage(ctx, agentID, authn.HashToken("tok-download"), archive, "sha", time.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(c.Handler())
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/package/tok-download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(b) != "archive-bytes" {
+		t.Fatalf("下载失败: %d %q", resp.StatusCode, b)
+	}
+	resp2, err := http.Get(ts.URL + "/package/tok-download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusGone {
+		t.Fatalf("一次性链接应 410, got %d", resp2.StatusCode)
+	}
+}
 func TestSessionIdleLock(t *testing.T) {
 	c, _, user, pass := newTestConsole(t)
 	ts := httptest.NewServer(c.Handler())

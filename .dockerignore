@@ -1,0 +1,15 @@
+.git
+.codegraph
+.github
+dist/*
+!dist/docker
+!dist/docker/**
+docs
+ui
+zz-gui
+*.db
+*.db-wal
+*.db-shm
+*.key
+*.tgz
+*.age

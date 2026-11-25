@@ -411,4 +411,38 @@ func TestProbeAgainstListener(t *testing.T) {
 	if !res.TCP.Reachable || res.TCP.RemotePin != want {
 		t.Errorf("tcp leg: %+v", res.TCP)
 	}
+	// 丢弃型证书必须被指纹校验拒绝(TLS 1.3 下拒绝只在首次使用时可见)
+	if !res.UDP.Rejected {
+		t.Errorf("udp leg: 丢弃型证书应被拒(四层防护②)")
+	}
+	if !res.TCP.Rejected {
+		t.Errorf("tcp leg: 丢弃型证书应被拒(四层防护②)")
+	}
+}
+
+// 无 pin 监听:匿名连接在握手后被正常关闭,探测不能误报「被拒」。
+func TestProbeNoPinNotRejected(t *testing.T) {
+	server, _ := testCerts(t)
+	for i := 0; i < 5; i++ {
+		addr := net.JoinHostPort("127.0.0.1", itoa(freePort(t)))
+		ln, err := Listen(addr, ServerConfig{ALPN: "zz-agent/1", Cert: server})
+		if err != nil {
+			continue
+		}
+		defer ln.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		res := Probe(ctx, addr, "zz-agent/1", 3*time.Second)
+		want := Fingerprint(server.Certificate[0])
+		for name, leg := range map[string]LegResult{"udp": res.UDP, "tcp": res.TCP} {
+			if !leg.Reachable || leg.RemotePin != want {
+				t.Errorf("%s leg: %+v", name, leg)
+			}
+			if leg.Rejected {
+				t.Errorf("%s leg: 匿名连接不应误报被拒", name)
+			}
+		}
+		return
+	}
+	t.Fatal("cannot bind ephemeral port")
 }

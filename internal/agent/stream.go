@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"zz/internal/config"
 	"zz/internal/policy"
 	"zz/internal/proto"
 	"zz/internal/transport"
@@ -27,6 +28,7 @@ type streamSess struct {
 	stream    transport.Stream
 	backend   net.Conn
 	idle      time.Duration
+	bwKBps    int
 	closed    chan struct{}
 	closeOnce sync.Once
 	rx, tx    atomic.Int64
@@ -40,11 +42,13 @@ func (ss *streamSess) close(reason string) {
 
 // channelView 是从配置包取出的通道快照。
 type channelView struct {
-	id      string
-	proto   string
-	target  string
-	maxSess int
-	idleS   int
+	id               string
+	proto            string
+	target           string
+	maxSess          int
+	idleS            int
+	timeFrom, timeTo string
+	bwKBps           int
 }
 
 // serveData 处理一条数据流:OPEN → 校验 → 拨后端 → OK → 双向转发。
@@ -66,7 +70,8 @@ func (a *Agent) serveData(ctx context.Context, tun *tunnel, s transport.Stream) 
 		c := &pkg.Channels[i]
 		if c.ChannelID == id {
 			ch = &channelView{id: c.ChannelID, proto: c.Proto, target: c.Target,
-				maxSess: c.MaxSessions, idleS: c.IdleTimeoutS}
+				maxSess: c.MaxSessions, idleS: c.IdleTimeoutS,
+				timeFrom: c.TimeFrom, timeTo: c.TimeTo, bwKBps: c.BandwidthKBps}
 			break
 		}
 	}
@@ -79,6 +84,10 @@ func (a *Agent) serveData(ctx context.Context, tun *tunnel, s transport.Stream) 
 	}
 	if ch.idleS <= 0 {
 		ch.idleS = defaultIdleS
+	}
+	if !config.WithinWindow(ch.timeFrom, ch.timeTo, time.Now()) {
+		proto.WriteDataErr(s, proto.E2004, "")
+		return
 	}
 	// 并发上限(该通道的 TCP 流 + UDP 会话)
 	if n := a.channelSessionCount(ch.id); n >= ch.maxSess {
@@ -110,7 +119,7 @@ func (a *Agent) serveData(ctx context.Context, tun *tunnel, s transport.Stream) 
 	}
 
 	ss := &streamSess{channelID: ch.id, stream: s, backend: backend,
-		idle: time.Duration(ch.idleS) * time.Second, closed: make(chan struct{})}
+		idle: time.Duration(ch.idleS) * time.Second, bwKBps: ch.bwKBps, closed: make(chan struct{})}
 	a.sessMu.Lock()
 	a.streams[ss] = struct{}{}
 	a.sessMu.Unlock()
@@ -132,27 +141,36 @@ func splice(ss *streamSess) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		copyLoop(ss.backend, ss.stream, ss.idle, &ss.rx)
+		copyLoop(ss.backend, ss.stream, ss.idle, ss.bwKBps, &ss.rx)
 		ss.close("upstream done")
 	}()
 	go func() {
 		defer wg.Done()
-		copyLoop(ss.stream, ss.backend, ss.idle, &ss.tx)
+		copyLoop(ss.stream, ss.backend, ss.idle, ss.bwKBps, &ss.tx)
 		ss.close("downstream done")
 	}()
 	wg.Wait()
 }
 
-func copyLoop(r io.Reader, w io.Writer, idle time.Duration, counter *atomic.Int64) {
+// copyLoop 双向搬运并可选限速:bwKBps>0 时按每会话 KB/s 节流。
+func copyLoop(r io.Reader, w io.Writer, idle time.Duration, bwKBps int, counter *atomic.Int64) {
 	buf := make([]byte, 32*1024)
 	for {
 		_ = setReadDeadline(r, time.Now().Add(idle))
 		n, err := r.Read(buf)
 		if n > 0 {
+			start := time.Now()
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				return
 			}
 			counter.Add(int64(n))
+			if bwKBps > 0 {
+				// 本块允许耗时 = n / (KB/s * 1024);写入过快则补睡差额。
+				want := time.Duration(float64(n) / float64(bwKBps*1024) * float64(time.Second))
+				if d := want - time.Since(start); d > 0 {
+					time.Sleep(d)
+				}
+			}
 		}
 		if err != nil {
 			return

@@ -1,0 +1,72 @@
+{{define "content"}}
+<h1>{{if .IsNew}}新增通道{{else}}编辑通道{{end}}</h1>
+<p class="sub">{{if .IsNew}}通道名与 channel_id 是永久身份;保存后立即签发配置并下发。{{else}}{{.Ch.ChannelID}} · 只允许改 target / 授权 / 限制;名称、云、协议、channel_id 不可变。{{end}}</p>
+
+<div class="stepper">
+  <div class="step on"><b>1 填写</b>名称 / 目标 / 授权 / 限制</div>
+  <div class="step"><b>2 校验</b>前缀 / 白名单 / 授权组</div>
+  <div class="step"><b>3 下发</b>签名配置 → agent ACK</div>
+  <div class="step"><b>4 生效</b>客户端刷新后出现</div>
+</div>
+
+<form method="post" action="{{if .IsNew}}/channels/new{{else}}/channels/edit{{end}}">
+<div class="grid side">
+  <div class="card">
+    <h2>通道</h2>
+    {{if not .IsNew}}<input type="hidden" name="channel_id" value="{{.Ch.ChannelID}}">{{end}}
+    <div class="row">
+      {{if .IsNew}}
+      <div class="field" style="flex:1;min-width:180px"><label>云</label>
+        <select name="cloud">{{range .Clouds}}<option value="{{.ID}}" {{if eq $.Ch.CloudID .ID}}selected{{end}}>{{.Display}} ({{.ID}})</option>{{end}}</select>
+      </div>
+      <div class="field" style="flex:1;min-width:160px"><label>channel_id(留空自动分配)</label><input type="text" name="channel_id" value="{{.Ch.ChannelID}}" placeholder="{{.AutoCID}}"></div>
+      {{else}}
+      <div class="field" style="flex:1;min-width:180px"><label>云 / channel_id</label><input type="text" value="{{.Ch.CloudID}} / {{.Ch.ChannelID}}" disabled></div>
+      {{end}}
+      <div class="field" style="flex:1;min-width:180px"><label>通道名</label><input type="text" name="name" value="{{.Ch.Name}}" placeholder="{{.Ch.CloudID}}-业务名" required></div>
+    </div>
+    <div class="row">
+      <div class="field" style="flex:1;min-width:150px"><label>协议</label>
+        {{if .IsNew}}<select name="proto"><option value="tcp" {{if eq .Ch.Proto "tcp"}}selected{{end}}>tcp</option><option value="udp" {{if eq .Ch.Proto "udp"}}selected{{end}}>udp</option></select>{{else}}<input type="text" value="{{.Ch.Proto}}" disabled>{{end}}
+      </div>
+      <div class="field" style="flex:2;min-width:220px"><label>target(host:port)</label><input type="text" name="target" value="{{.Ch.Target}}" placeholder="rds1:3306" required></div>
+    </div>
+    <div class="notice">预检由保存时的服务端校验完成:已放行 → 直接保存;端口/IP 未放行 → 勾选「一键提升」并填 TOTP;IP 超出云 cap → 只能上机改 cap。</div>
+    <div class="row">
+      <div class="field" style="min-width:140px"><label>最大并发</label><input type="number" name="max_sessions" min="1" value="{{.Ch.MaxSessions}}"></div>
+      <div class="field" style="min-width:160px"><label>空闲超时(秒)</label><input type="number" name="idle_timeout_s" min="1" value="{{.Ch.IdleTimeoutS}}"></div>
+    </div>
+    <div class="row">
+      <div class="field" style="min-width:130px"><label>允许开始(HH:MM)</label><input type="text" name="time_from" value="{{.Ch.TimeFrom}}" placeholder="如 08:00"></div>
+      <div class="field" style="min-width:130px"><label>允许结束(HH:MM)</label><input type="text" name="time_to" value="{{.Ch.TimeTo}}" placeholder="如 20:00"></div>
+      <div class="field" style="min-width:170px"><label>单会话限速(KB/s,0=不限)</label><input type="number" name="bandwidth_kbps" min="0" value="{{.Ch.BandwidthKBps}}"></div>
+    </div>
+    <div class="hint" style="margin-bottom:6px">时间段可跨零点(如 22:00–06:00);两端留空表示全天可用。限速只作用于本通道每个 TCP 会话。</div>
+    <label class="check"><input type="checkbox" name="elevate" value="1"> <span><b>一键提升白名单</b><div class="detail">把 target 的 IP/端口并入该云 allowed(仍需安全组放行后端出方向)</div></span></label>
+    <div class="field" style="max-width:200px;margin-top:10px"><label>提升用 TOTP</label><input type="text" name="totp" inputmode="numeric" placeholder="仅提升时必填"></div>
+  </div>
+
+  <div>
+    <div class="card">
+      <div class="card-h"><h2>授权组</h2><a class="hint" href="/grants">组管理</a></div>
+      {{range .Groups}}
+      <label class="check"><input type="checkbox" name="group" value="{{.Name}}" {{if .Checked}}checked{{end}}> <span>{{.Name}}</span></label>
+      {{else}}
+      <div class="empty">还没有组。先到 <a href="/grants">授权</a> 建组。</div>
+      {{end}}
+      <div class="hint" style="margin-top:8px">个人授权在「用户 → 编辑」里追加,优先于组。</div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h2>保存前校验</h2></div>
+      {{range .Checks}}
+      <div class="check {{if .OK}}ok{{else}}no{{end}}"><span class="dot"></span><div><b>{{.Label}}</b><div class="detail">{{.Detail}}</div></div></div>
+      {{else}}<div class="empty">填写后显示</div>{{end}}
+    </div>
+    <div class="card tight">
+      <button class="btn primary" type="submit" style="width:100%">保存并下发</button>
+      <p class="footer">保存会立即重建签名配置并推送;agent 离线时等上线自动拉取。</p>
+    </div>
+  </div>
+</div>
+</form>
+{{end}}

@@ -1,31 +1,89 @@
-{{define "page"}}
-<h1>用户管理</h1>
-<div class="card">
-  <h2>用户列表</h2>
-  <table>
-    <tr><th>用户</th><th>状态</th><th>管理员</th><th>TOTP</th><th>操作</th></tr>
-    {{range .Users}}
-    <tr>
-      <td><b>{{.Name}}</b></td>
-      <td>{{if eq .Status "active"}}<span class="badge on">active</span>{{else}}<span class="badge off">{{.Status}}</span>{{end}}</td>
-      <td>{{if .IsAdmin}}<span class="badge on">是</span>{{else}}<span class="muted">否</span>{{end}}</td>
-      <td>{{if .TOTPSecret}}<span class="badge on">已启用</span>{{else}}<span class="muted">未启用</span>{{end}}</td>
-      <td class="row">
-        <form class="inline" method="post" action="/users/toggle"><input type="hidden" name="name" value="{{.Name}}"><button class="ghost">{{if eq .Status "active"}}禁用{{else}}启用{{end}}</button></form>
-        <form class="inline" method="post" action="/users/totp"><input type="hidden" name="name" value="{{.Name}}"><button class="ghost">{{if .TOTPSecret}}关闭 TOTP{{else}}生成 TOTP{{end}}</button></form>
-      </td>
-    </tr>
-    {{end}}
-  </table>
-  <p class="muted">禁用用户立即断开其在线会话(下次登录被拒);设备证书每账号最多 2 张。</p>
+{{define "content"}}
+<h1>用户与权限</h1>
+<p class="sub">扁平组 + 个人授权;个人授权优先,无 deny 规则。账号来源目前是自建,WeCom/LDAP 同步未接入。</p>
+
+<div class="tabs">
+  <a class="{{if eq .Tab "users"}}on{{end}}" href="/users?tab=users">用户</a>
+  <a class="{{if eq .Tab "matrix"}}on{{end}}" href="/users?tab=matrix">组 × 通道矩阵</a>
+  <a class="{{if eq .Tab "derive"}}on{{end}}" href="/users?tab=derive">权限推导</a>
 </div>
-<div class="card">
-  <h2>新建用户</h2>
-  <form method="post" action="/users/new" class="row">
-    <input name="name" placeholder="用户名" required>
-    <input name="password" placeholder="初始密码(留空自动生成)">
-    <label class="row" style="gap:4px"><input type="checkbox" name="is_admin" value="1">管理员(可登录控制台)</label>
-    <button>创建</button>
+
+{{if eq .Tab "users"}}
+<div class="grid side">
+  <div class="card">
+    <table>
+      <thead><tr><th>账号</th><th>组</th><th>在线</th><th>最近登录</th><th>设备证书</th><th>TOTP</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>
+      {{range .Rows}}
+        <tr>
+          <td><b>{{.U.Name}}</b>{{if .U.IsAdmin}} <span class="chip info">管理员</span>{{end}}</td>
+          <td>{{range .Groups}}<span class="chip neutral">{{.}}</span> {{else}}<span class="hint">-</span>{{end}}</td>
+          <td>{{if .Online}}<span class="chip ok">在线</span>{{else}}<span class="chip">离线</span>{{end}}</td>
+          <td class="mono">{{if .U.LastLogin}}{{fmtTime .U.LastLogin}}{{else}}-{{end}}</td>
+          <td>{{.Certs}}</td>
+          <td>{{if .TOTPOn}}<span class="chip ok">已绑定</span>{{else}}<span class="chip warn">未绑定</span>{{end}}</td>
+          <td>{{if eq .U.Status "active"}}<span class="chip ok">正常</span>{{else}}<span class="chip error">禁用</span>{{end}}</td>
+          <td class="nowrap">
+            <a class="btn sm" href="/users/edit?name={{.U.Name}}">编辑</a>
+            <form class="inline" method="post" action="/users/toggle"><input type="hidden" name="name" value="{{.U.Name}}"><button class="btn sm" type="submit">{{if eq .U.Status "active"}}禁用{{else}}启用{{end}}</button></form>
+            <form class="inline" method="post" action="/users/unlock"><input type="hidden" name="name" value="{{.U.Name}}"><button class="btn sm" type="submit">解锁</button></form>
+            <form class="inline" method="post" action="/users/totp"><input type="hidden" name="name" value="{{.U.Name}}"><button class="btn sm" type="submit">{{if .TOTPOn}}重置 TOTP{{else}}生成 TOTP{{end}}</button></form>
+          </td>
+        </tr>
+      {{else}}<tr><td colspan="8" class="empty">还没有用户。</td></tr>{{end}}
+      </tbody>
+    </table>
+  </div>
+  <div class="card">
+    <h2>新增用户</h2>
+    <form method="post" action="/users/new">
+      <div class="field"><label>账号</label><input type="text" name="name" required></div>
+      <div class="field"><label>初始密码(留空自动生成)</label><input type="text" name="password"></div>
+      <label class="check"><input type="checkbox" name="is_admin" value="1"> <span>管理员(可登录控制台)</span></label>
+      <button class="btn primary" type="submit">创建</button>
+    </form>
+    <p class="footer">初始密码/TOTP 密钥只显示一次。禁用账号会立即断开其全部会话。</p>
+  </div>
+</div>
+{{end}}
+
+{{if eq .Tab "matrix"}}
+<div class="card" style="overflow-x:auto">
+  <form method="post" action="/grants/matrix">
+    <table class="matrix">
+      <thead><tr><th>组 / 通道</th>{{range .Channels}}<th><a href="/channel/{{.ChannelID}}">{{.Name}}</a><div class="hint mono">{{.ChannelID}}</div></th>{{end}}</tr></thead>
+      <tbody>
+      {{range .Matrix}}
+        <tr><td><b>{{.Name}}</b><div class="hint">{{join .Members ", "}}</div></td>
+        {{range $i,$cell := .Cells}}<td><input type="checkbox" name="cell" value="{{$.ID}}|{{$cell.ChannelRowID}}" {{if $cell.Checked}}checked{{end}}></td>{{end}}</tr>
+      {{else}}<tr><td colspan="{{add (len .Channels) 1}}" class="empty">还没有组。</td></tr>{{end}}
+      </tbody>
+    </table>
+    <div class="row" style="margin-top:14px"><button class="btn primary" type="submit">应用矩阵变更</button></div>
   </form>
 </div>
+{{end}}
+
+{{if eq .Tab "derive"}}
+<div class="card">
+  <form class="row" method="get" action="/users" style="margin-bottom:14px">
+    <input type="hidden" name="tab" value="derive">
+    <div class="field" style="min-width:220px;margin:0"><label>用户</label>
+      <select name="target">
+        {{range .Rows}}<option value="{{.U.Name}}" {{if eq $.Target .U.Name}}selected{{end}}>{{.U.Name}}</option>{{end}}
+      </select>
+    </div>
+    <button class="btn" type="submit">推导</button>
+  </form>
+  {{if .Derive}}
+  <div class="kv">
+    <div class="k">用户</div><div><b>{{.Derive.User}}</b></div>
+    <div class="k">所在组</div><div>{{range .Derive.Groups}}<span class="chip neutral">{{.}}</span> {{else}}-{{end}}</div>
+    <div class="k">组 → 通道</div><div>{{range .Derive.ViaGroup}}<div class="hint">组 {{.Group}} → {{.Channel}}</div>{{else}}-{{end}}</div>
+    <div class="k">个人授权</div><div>{{range .Derive.Personal}}<span class="chip info">{{.}}</span> {{else}}-{{end}}</div>
+    <div class="k">最终可用</div><div>{{range .Derive.Available}}<span class="chip ok">{{.}}</span> {{else}}<span class="chip warn">无</span>{{end}}</div>
+  </div>
+  {{else}}<div class="empty">选择用户查看推导。</div>{{end}}
+</div>
+{{end}}
 {{end}}

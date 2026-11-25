@@ -1,12 +1,12 @@
-{{define "page"}}
-<div class="login-box card">
-  <h1>登录 ZZ 控制台</h1>
+{{define "content"}}
+<div class="login">
+  <h1>ZZ 控制台</h1>
+  <p class="sub">仅管理员账号;登录后强制完成 TOTP。控制台仅办公室内网可达。</p>
   <form method="post" action="/login">
-    <input name="user" placeholder="管理员账号" autocomplete="username" required>
-    <input name="password" type="password" placeholder="密码" autocomplete="current-password" required>
-    <input name="totp" placeholder="动态口令(未启用可留空)" autocomplete="one-time-code">
-    <button type="submit">登录</button>
+    <div class="field"><label>账号</label><input type="text" name="user" autocomplete="username" autofocus></div>
+    <div class="field"><label>密码</label><input type="password" name="password" autocomplete="current-password"></div>
+    <button class="btn primary" type="submit" style="width:100%">登录</button>
   </form>
-  <p class="muted">控制台仅办公室内网可达;登录失败 5 次锁定 15 分钟。</p>
+  <p class="footer">连续失败 5 次锁定 10 分钟;空闲 15 分钟自动退出;不支持记住登录。</p>
 </div>
 {{end}}

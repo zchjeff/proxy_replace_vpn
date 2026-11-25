@@ -192,6 +192,40 @@ CREATE TABLE IF NOT EXISTS packages (
 	`ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0;`,
 	// v3:S11 云登记表:网段 cap(出包时写进 agent 本地 cap_cidrs)
 	`ALTER TABLE clouds ADD COLUMN cap_cidrs TEXT NOT NULL DEFAULT '[]';`,
+	// v4:S11 云清理:云与 agent 软删(行保留→历史日志的 cloud 不孤儿;标识永久占用)
+	`
+ALTER TABLE clouds ADD COLUMN deleted_at INTEGER;
+ALTER TABLE agents ADD COLUMN deleted_at INTEGER;
+`,
+	// v5:S9/S10 运维数据 + S7 个人授权 + S8 告警/关闭原因
+	`
+ALTER TABLE clouds ADD COLUMN account TEXT NOT NULL DEFAULT '';
+ALTER TABLE clouds ADD COLUMN endpoint TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN last_login INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agents ADD COLUMN stats_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE channels ADD COLUMN created_by TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS user_grants (
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  channel_id INTEGER NOT NULL REFERENCES channels(id),
+  PRIMARY KEY (user_id, channel_id)
+);
+CREATE TABLE IF NOT EXISTS alerts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cloud_id TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_alerts_open ON alerts(resolved_at, id DESC);
+`,
+	// v6:S4 附加约束(时间段/单会话带宽)
+	`
+ALTER TABLE channels ADD COLUMN time_from TEXT NOT NULL DEFAULT '';
+ALTER TABLE channels ADD COLUMN time_to TEXT NOT NULL DEFAULT '';
+ALTER TABLE channels ADD COLUMN bandwidth_kbps INTEGER NOT NULL DEFAULT 0;
+`,
 }
 
 func (s *Store) migrate() error {
@@ -226,6 +260,9 @@ func now() int64 { return time.Now().Unix() }
 type Cloud struct {
 	ID      string `json:"id"`
 	Display string `json:"display"`
+	// Account / Endpoint 是 S11 云登记表的阿里云账号与 agent 默认公网地址。
+	Account  string `json:"account"`
+	Endpoint string `json:"endpoint"`
 	// CapCIDRs 是本云 VPC 网段 cap(S11 云登记表录入;出包时写进
 	// agent 本地 cap.yaml,装机后只能上机改)。
 	CapCIDRs []string `json:"cap_cidrs"`
@@ -241,6 +278,29 @@ type Agent struct {
 	LastSeen       int64  `json:"last_seen"`
 	AppliedVersion uint64 `json:"applied_version"`
 	AppliedSha256  string `json:"applied_sha256"`
+	// StatsJSON 是 agent 最近一次 Stats 上报的原始 JSON(S9 展示 RTT/stream/fd/内存)。
+	StatsJSON string `json:"stats_json"`
+}
+
+// AgentStats 是 agent Stats 上报的结构化视图。
+type AgentStats struct {
+	ConfigVersion uint64 `json:"config_version"`
+	ConfigSha256  string `json:"config_sha256"`
+	UptimeS       int64  `json:"uptime_s"`
+	Streams       int    `json:"streams"`
+	Backends      int    `json:"backends"`
+	RTTms         int64  `json:"rtt_ms"`
+	FD            int    `json:"fd"`
+	MemKB         int64  `json:"mem_kb"`
+}
+
+// Stats 解析 StatsJSON;空值返回零值。
+func (a *Agent) Stats() AgentStats {
+	var st AgentStats
+	if a != nil && a.StatsJSON != "" {
+		_ = json.Unmarshal([]byte(a.StatsJSON), &st)
+	}
+	return st
 }
 
 type Channel struct {
@@ -252,7 +312,11 @@ type Channel struct {
 	Target        string `json:"target"`
 	MaxSessions   int    `json:"max_sessions"`
 	IdleTimeoutS  int    `json:"idle_timeout_s"`
+	TimeFrom      string `json:"time_from"`      // HH:MM,空=不限
+	TimeTo        string `json:"time_to"`        // HH:MM,空=不限;支持跨零点
+	BandwidthKBps int    `json:"bandwidth_kbps"` // 每会话限速 KB/s,0=不限
 	Enabled       bool   `json:"enabled"`
+	CreatedBy     string `json:"created_by"`
 }
 
 type User struct {
@@ -262,6 +326,7 @@ type User struct {
 	TOTPSecret   string `json:"-"`
 	Status       string `json:"status"`
 	IsAdmin      bool   `json:"is_admin"`
+	LastLogin    int64  `json:"last_login"`
 }
 
 type CloudPolicy struct {
@@ -271,11 +336,62 @@ type CloudPolicy struct {
 
 // ---- 云 ----
 
+// ErrCloudIDReserved:软删后的云标识永久禁复用(防新云冒用旧标识、历史日志张冠李戴)。
+var ErrCloudIDReserved = errors.New("store: 云标识已被删除云占用,永久不可复用")
+
 func (s *Store) UpsertCloud(ctx context.Context, id, display string) error {
-	_, err := s.db.ExecContext(ctx,
+	// 软删占名:清理过的云标识永久占用(镜像通道名占用的理由)。
+	var deleted sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT deleted_at FROM clouds WHERE id=?`, id).Scan(&deleted)
+	if err == nil && deleted.Valid {
+		return ErrCloudIDReserved
+	}
+	if !errors.Is(err, sql.ErrNoRows) && err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO clouds (id, display, created_at) VALUES (?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET display=excluded.display`, id, display, now())
 	return err
+}
+
+// SoftDeleteCloud 清理一朵云(S11 登记行的清理入口,软删):行保留,历史日志
+// (conn_logs/change_logs/config_versions 里的 cloud_id)不孤儿;标识永久占用不可复用。
+// 前置:该云不得还有未删除通道(含已停用未删的——它们是活行,云没了就是孤儿行)。
+// 该云 agent 随云一并软删(一云一 agent,agent 不是独立实体;packages 经外键挂
+// 活行不受影响)。返回是否连带清理了 agent,供调用方停隧道与提示。
+func (s *Store) SoftDeleteCloud(ctx context.Context, id string) (bool, error) {
+	var ch int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM channels WHERE cloud_id=? AND deleted_at IS NULL`, id).Scan(&ch); err != nil {
+		return false, err
+	}
+	if ch > 0 {
+		return false, fmt.Errorf("该云还有 %d 条未删除通道,先到通道管理删除(含停用未删的)再清理云", ch)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE clouds SET deleted_at=? WHERE id=? AND deleted_at IS NULL`, now(), id)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, fmt.Errorf("云 %s 不存在或已清理", id)
+	}
+	res, err = tx.ExecContext(ctx,
+		`UPDATE agents SET deleted_at=? WHERE cloud_id=? AND deleted_at IS NULL`, now(), id)
+	if err != nil {
+		return false, err
+	}
+	na, _ := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return na > 0, nil
 }
 
 // SetCloudCap 写云登记表的网段 cap(S11)。
@@ -294,8 +410,20 @@ func (s *Store) SetCloudCap(ctx context.Context, id string, capCIDRs []string) e
 	return nil
 }
 
+// SetCloudMeta 写云登记表的账号与默认 endpoint(S11)。
+func (s *Store) SetCloudMeta(ctx context.Context, id, account, endpoint string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE clouds SET account=?, endpoint=? WHERE id=?`, account, endpoint, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("store: cloud %s not found", id)
+	}
+	return nil
+}
+
 func (s *Store) ListClouds(ctx context.Context) ([]Cloud, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, display, cap_cidrs FROM clouds ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, display, account, endpoint, cap_cidrs FROM clouds WHERE deleted_at IS NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +432,7 @@ func (s *Store) ListClouds(ctx context.Context) ([]Cloud, error) {
 	for rows.Next() {
 		var c Cloud
 		var capRaw string
-		if err := rows.Scan(&c.ID, &c.Display, &capRaw); err != nil {
+		if err := rows.Scan(&c.ID, &c.Display, &c.Account, &c.Endpoint, &capRaw); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(capRaw), &c.CapCIDRs)
@@ -365,7 +493,7 @@ func (s *Store) UpsertAgent(ctx context.Context, cloudID, name, endpoint, certFP
 
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, cloud_id, name, endpoint, cert_fp, status, last_seen, applied_version, applied_sha256 FROM agents ORDER BY cloud_id`)
+		`SELECT id, cloud_id, name, endpoint, cert_fp, status, last_seen, applied_version, applied_sha256, stats_json FROM agents WHERE deleted_at IS NULL ORDER BY cloud_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -373,7 +501,7 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	var out []Agent
 	for rows.Next() {
 		var a Agent
-		if err := rows.Scan(&a.ID, &a.CloudID, &a.Name, &a.Endpoint, &a.CertFP, &a.Status, &a.LastSeen, &a.AppliedVersion, &a.AppliedSha256); err != nil {
+		if err := rows.Scan(&a.ID, &a.CloudID, &a.Name, &a.Endpoint, &a.CertFP, &a.Status, &a.LastSeen, &a.AppliedVersion, &a.AppliedSha256, &a.StatsJSON); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -381,9 +509,22 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) UpdateAgentStatus(ctx context.Context, agentID int64, status string) error {
+// UpdateAgentStats 记录 agent 最近一次 Stats 上报并刷新 last_seen(真心跳)。
+func (s *Store) UpdateAgentStats(ctx context.Context, agentID int64, statsJSON string) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE agents SET status=?, last_seen=? WHERE id=?`, status, now(), agentID)
+		`UPDATE agents SET stats_json=?, last_seen=?, status='online' WHERE id=?`, statsJSON, now(), agentID)
+	return err
+}
+
+func (s *Store) UpdateAgentStatus(ctx context.Context, agentID int64, status string) error {
+	// last_seen 只表示“最近一次在线/心跳”,offline 不应刷新它:
+	// 否则从未装机的 agent 也会被误判为“曾经上线”,进而刷掉线告警。
+	if status == "online" {
+		_, err := s.db.ExecContext(ctx,
+			`UPDATE agents SET status=?, last_seen=? WHERE id=?`, status, now(), agentID)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE agents SET status=? WHERE id=?`, status, agentID)
 	return err
 }
 
@@ -424,12 +565,18 @@ func (s *Store) UpsertChannel(ctx context.Context, ch *Channel) error {
 		enabled = 1
 	}
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO channels (channel_id, cloud_id, name, proto, target, max_sessions, idle_timeout_s, enabled, created_at)
-		 VALUES (?,?,?,?,?,?,?,?,?)
+		`INSERT INTO channels (channel_id, cloud_id, name, proto, target, max_sessions, idle_timeout_s, time_from, time_to, bandwidth_kbps, enabled, created_by, created_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(channel_id) DO UPDATE SET cloud_id=excluded.cloud_id, name=excluded.name, proto=excluded.proto,
-		   target=excluded.target, max_sessions=excluded.max_sessions, idle_timeout_s=excluded.idle_timeout_s, enabled=excluded.enabled`,
-		ch.ChannelID, ch.CloudID, ch.Name, ch.Proto, ch.Target, ch.MaxSessions, ch.IdleTimeoutS, enabled, now())
-	return err
+		   target=excluded.target, max_sessions=excluded.max_sessions, idle_timeout_s=excluded.idle_timeout_s,
+		   time_from=excluded.time_from, time_to=excluded.time_to, bandwidth_kbps=excluded.bandwidth_kbps, enabled=excluded.enabled`,
+		ch.ChannelID, ch.CloudID, ch.Name, ch.Proto, ch.Target, ch.MaxSessions, ch.IdleTimeoutS,
+		ch.TimeFrom, ch.TimeTo, ch.BandwidthKBps, enabled, ch.CreatedBy, now())
+	if err != nil {
+		return err
+	}
+	// 回填主键:新建通道后紧接着写 grants 依赖它(否则授权落到 channel_id=0)。
+	return s.db.QueryRowContext(ctx, `SELECT id FROM channels WHERE channel_id=?`, ch.ChannelID).Scan(&ch.ID)
 }
 
 func (s *Store) SoftDeleteChannel(ctx context.Context, channelID string) error {
@@ -443,14 +590,14 @@ func scanChannel(row interface{ Scan(...any) error }) (*Channel, error) {
 	var enabled int
 	var deleted sql.NullInt64
 	if err := row.Scan(&ch.ID, &ch.ChannelID, &ch.CloudID, &ch.Name, &ch.Proto, &ch.Target,
-		&ch.MaxSessions, &ch.IdleTimeoutS, &enabled, &deleted); err != nil {
+		&ch.MaxSessions, &ch.IdleTimeoutS, &ch.TimeFrom, &ch.TimeTo, &ch.BandwidthKBps, &enabled, &deleted, &ch.CreatedBy); err != nil {
 		return nil, err
 	}
 	ch.Enabled = enabled != 0
 	return &ch, nil
 }
 
-const channelCols = `id, channel_id, cloud_id, name, proto, target, max_sessions, idle_timeout_s, enabled, deleted_at`
+const channelCols = `id, channel_id, cloud_id, name, proto, target, max_sessions, idle_timeout_s, time_from, time_to, bandwidth_kbps, enabled, deleted_at, created_by`
 
 func (s *Store) ListChannels(ctx context.Context) ([]Channel, error) {
 	rows, err := s.db.QueryContext(ctx,
@@ -499,15 +646,18 @@ func (s *Store) GetChannel(ctx context.Context, channelID string) (*Channel, err
 	return ch, err
 }
 
-// ListChannelsForUser:经 用户→组→授权→通道 的可见且启用的通道。
+// ListChannelsForUser:经 用户→组→授权→通道 的可见且启用的通道;
+// 个人授权(S7 个人授权优先)与组授权取并集。
 func (s *Store) ListChannelsForUser(ctx context.Context, userID int64) ([]Channel, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT c.id, c.channel_id, c.cloud_id, c.name, c.proto, c.target, c.max_sessions, c.idle_timeout_s, c.enabled, c.deleted_at
+		SELECT DISTINCT c.id, c.channel_id, c.cloud_id, c.name, c.proto, c.target, c.max_sessions, c.idle_timeout_s,
+		       c.time_from, c.time_to, c.bandwidth_kbps, c.enabled, c.deleted_at, c.created_by
 		FROM channels c
-		JOIN grants g ON g.channel_id = c.id
-		JOIN user_groups ug ON ug.group_id = g.group_id
-		WHERE ug.user_id = ? AND c.deleted_at IS NULL AND c.enabled = 1
-		ORDER BY c.channel_id`, userID)
+		LEFT JOIN grants g ON g.channel_id = c.id
+		LEFT JOIN user_groups ug ON ug.group_id = g.group_id AND ug.user_id = ?
+		LEFT JOIN user_grants ugr ON ugr.channel_id = c.id AND ugr.user_id = ?
+		WHERE (ug.user_id IS NOT NULL OR ugr.user_id IS NOT NULL) AND c.deleted_at IS NULL AND c.enabled = 1
+		ORDER BY c.channel_id`, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -523,16 +673,56 @@ func (s *Store) ListChannelsForUser(ctx context.Context, userID int64) ([]Channe
 	return out, rows.Err()
 }
 
-// UserHasGrant:用户是否对该通道有授权(不筛 enabled —— 停用通道报
-// E2002 而不是 E2001,语义区分「无授权」与「通道停用」)。
+// UserHasGrant:用户是否对该通道有授权(组授权或个人授权;不筛 enabled ——
+// 停用通道报 E2002 而不是 E2001,语义区分「无授权」与「通道停用」)。
 func (s *Store) UserHasGrant(ctx context.Context, userID int64, channelID string) (bool, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM grants g
-		JOIN user_groups ug ON ug.group_id = g.group_id
-		JOIN channels c ON c.id = g.channel_id
-		WHERE ug.user_id = ? AND c.channel_id = ? AND c.deleted_at IS NULL`, userID, channelID).Scan(&n)
+		SELECT COUNT(*) FROM channels c
+		WHERE c.channel_id = ? AND c.deleted_at IS NULL AND (
+		  EXISTS (SELECT 1 FROM grants g JOIN user_groups ug ON ug.group_id = g.group_id
+		          WHERE g.channel_id = c.id AND ug.user_id = ?)
+		  OR EXISTS (SELECT 1 FROM user_grants ugr WHERE ugr.channel_id = c.id AND ugr.user_id = ?))`,
+		channelID, userID, userID).Scan(&n)
 	return n > 0, err
+}
+
+// GrantUser / RevokeUser 是个人授权(S7;个人授权优先于组授权,无 deny 规则)。
+func (s *Store) GrantUser(ctx context.Context, userID, channelRowID int64) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO user_grants (user_id, channel_id) VALUES (?,?) ON CONFLICT DO NOTHING`, userID, channelRowID)
+	return err
+}
+
+func (s *Store) RevokeUser(ctx context.Context, userID, channelRowID int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM user_grants WHERE user_id=? AND channel_id=?`, userID, channelRowID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrGrantNotFound
+	}
+	return nil
+}
+
+// ListUserGrants 是个人授权视图(通道 channel_id 列表)。
+func (s *Store) ListUserGrants(ctx context.Context, userID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT c.channel_id FROM user_grants ug JOIN channels c ON c.id = ug.channel_id
+		WHERE ug.user_id=? AND c.deleted_at IS NULL ORDER BY c.channel_id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var cid string
+		if err := rows.Scan(&cid); err != nil {
+			return nil, err
+		}
+		out = append(out, cid)
+	}
+	return out, rows.Err()
 }
 
 // ListChannelsForCloud:一云的存活通道(配置包构建用;含停用,配置包
@@ -576,8 +766,8 @@ func (s *Store) UserByName(ctx context.Context, name string) (*User, error) {
 	var u User
 	var admin int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, password_hash, totp_secret, status, is_admin FROM users WHERE name=?`, name).
-		Scan(&u.ID, &u.Name, &u.PasswordHash, &u.TOTPSecret, &u.Status, &admin)
+		`SELECT id, name, password_hash, totp_secret, status, is_admin, last_login FROM users WHERE name=?`, name).
+		Scan(&u.ID, &u.Name, &u.PasswordHash, &u.TOTPSecret, &u.Status, &admin, &u.LastLogin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -597,8 +787,8 @@ func (s *Store) UserByID(ctx context.Context, userID int64) (*User, error) {
 	var u User
 	var admin int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, password_hash, totp_secret, status, is_admin FROM users WHERE id=?`, userID).
-		Scan(&u.ID, &u.Name, &u.PasswordHash, &u.TOTPSecret, &u.Status, &admin)
+		`SELECT id, name, password_hash, totp_secret, status, is_admin, last_login FROM users WHERE id=?`, userID).
+		Scan(&u.ID, &u.Name, &u.PasswordHash, &u.TOTPSecret, &u.Status, &admin, &u.LastLogin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -622,7 +812,7 @@ func (s *Store) SetAdmin(ctx context.Context, userID int64, admin bool) error {
 // ListUsers 全部用户(控制台用户管理页)。
 func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, password_hash, totp_secret, status, is_admin FROM users ORDER BY id`)
+		`SELECT id, name, password_hash, totp_secret, status, is_admin, last_login FROM users ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -631,7 +821,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	for rows.Next() {
 		var u User
 		var admin int
-		if err := rows.Scan(&u.ID, &u.Name, &u.PasswordHash, &u.TOTPSecret, &u.Status, &admin); err != nil {
+		if err := rows.Scan(&u.ID, &u.Name, &u.PasswordHash, &u.TOTPSecret, &u.Status, &admin, &u.LastLogin); err != nil {
 			return nil, err
 		}
 		u.IsAdmin = admin != 0
@@ -643,6 +833,32 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 func (s *Store) SetTOTP(ctx context.Context, userID int64, secret string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE users SET totp_secret=? WHERE id=?`, secret, userID)
 	return err
+}
+
+// SetUserLastLogin 记录登录成功时间(S7 最近登录)。
+func (s *Store) SetUserLastLogin(ctx context.Context, userID int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE users SET last_login=? WHERE id=?`, now(), userID)
+	return err
+}
+
+// UserGroupNames 返回用户所属组名(S7 用户表展示)。
+func (s *Store) UserGroupNames(ctx context.Context, userID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT g.name FROM user_groups ug JOIN groups g ON g.id = ug.group_id
+		WHERE ug.user_id=? ORDER BY g.name`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) UpsertGroup(ctx context.Context, name string) (int64, error) {
@@ -662,6 +878,13 @@ func (s *Store) UpsertGroup(ctx context.Context, name string) (int64, error) {
 func (s *Store) AddUserToGroup(ctx context.Context, userID, groupID int64) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO user_groups (user_id, group_id) VALUES (?,?) ON CONFLICT DO NOTHING`, userID, groupID)
+	return err
+}
+
+// RemoveUserFromGroup 把用户移出一个组。
+func (s *Store) RemoveUserFromGroup(ctx context.Context, userID, groupID int64) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM user_groups WHERE user_id=? AND group_id=?`, userID, groupID)
 	return err
 }
 
@@ -808,20 +1031,21 @@ func (s *Store) CountConnLogs(ctx context.Context, channelID string) (int, error
 
 // ConnLog 是连接留痕行。
 type ConnLog struct {
-	ID        int64  `json:"id"`
-	UserName  string `json:"user"`
-	ChannelID string `json:"channel_id"`
-	CloudID   string `json:"cloud_id"`
-	StartedAt int64  `json:"started_at"`
-	EndedAt   int64  `json:"ended_at"`
-	BytesIn   int64  `json:"bytes_in"`
-	BytesOut  int64  `json:"bytes_out"`
+	ID          int64  `json:"id"`
+	UserName    string `json:"user"`
+	ChannelID   string `json:"channel_id"`
+	CloudID     string `json:"cloud_id"`
+	StartedAt   int64  `json:"started_at"`
+	EndedAt     int64  `json:"ended_at"`
+	BytesIn     int64  `json:"bytes_in"`
+	BytesOut    int64  `json:"bytes_out"`
+	CloseReason string `json:"close_reason"`
 }
 
 // ListConnLogs 最近 limit 条连接留痕(带用户名)。
 func (s *Store) ListConnLogs(ctx context.Context, limit int) ([]ConnLog, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT l.id, COALESCE(u.name,'?'), l.channel_id, l.cloud_id, l.started_at, COALESCE(l.ended_at,0), l.bytes_in, l.bytes_out
+		SELECT l.id, COALESCE(u.name,'?'), l.channel_id, l.cloud_id, l.started_at, COALESCE(l.ended_at,0), l.bytes_in, l.bytes_out, l.close_reason
 		FROM conn_logs l LEFT JOIN users u ON u.id = l.user_id
 		ORDER BY l.id DESC LIMIT ?`, limit)
 	if err != nil {
@@ -831,7 +1055,7 @@ func (s *Store) ListConnLogs(ctx context.Context, limit int) ([]ConnLog, error) 
 	var out []ConnLog
 	for rows.Next() {
 		var l ConnLog
-		if err := rows.Scan(&l.ID, &l.UserName, &l.ChannelID, &l.CloudID, &l.StartedAt, &l.EndedAt, &l.BytesIn, &l.BytesOut); err != nil {
+		if err := rows.Scan(&l.ID, &l.UserName, &l.ChannelID, &l.CloudID, &l.StartedAt, &l.EndedAt, &l.BytesIn, &l.BytesOut, &l.CloseReason); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
@@ -871,7 +1095,7 @@ func (s *Store) ListChangeLogs(ctx context.Context, limit int) ([]ChangeLog, err
 // ListConnLogsByChannel 某通道最近 limit 条连接留痕(S5 通道详情)。
 func (s *Store) ListConnLogsByChannel(ctx context.Context, channelID string, limit int) ([]ConnLog, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT l.id, COALESCE(u.name,'?'), l.channel_id, l.cloud_id, l.started_at, COALESCE(l.ended_at,0), l.bytes_in, l.bytes_out
+		SELECT l.id, COALESCE(u.name,'?'), l.channel_id, l.cloud_id, l.started_at, COALESCE(l.ended_at,0), l.bytes_in, l.bytes_out, l.close_reason
 		FROM conn_logs l LEFT JOIN users u ON u.id = l.user_id
 		WHERE l.channel_id=? ORDER BY l.id DESC LIMIT ?`, channelID, limit)
 	if err != nil {
@@ -881,7 +1105,7 @@ func (s *Store) ListConnLogsByChannel(ctx context.Context, channelID string, lim
 	var out []ConnLog
 	for rows.Next() {
 		var l ConnLog
-		if err := rows.Scan(&l.ID, &l.UserName, &l.ChannelID, &l.CloudID, &l.StartedAt, &l.EndedAt, &l.BytesIn, &l.BytesOut); err != nil {
+		if err := rows.Scan(&l.ID, &l.UserName, &l.ChannelID, &l.CloudID, &l.StartedAt, &l.EndedAt, &l.BytesIn, &l.BytesOut, &l.CloseReason); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
@@ -915,15 +1139,72 @@ func (s *Store) Log(ctx context.Context, actor, action, target, detail string) e
 	return err
 }
 
+// Alert 是 S8/S2 的告警行(指纹不匹配、心跳超时、配置被拒、隧道异常等)。
+type Alert struct {
+	ID         int64  `json:"id"`
+	CloudID    string `json:"cloud_id"`
+	Kind       string `json:"kind"`
+	Detail     string `json:"detail"`
+	CreatedAt  int64  `json:"created_at"`
+	ResolvedAt int64  `json:"resolved_at"`
+	Note       string `json:"note"`
+}
+
+// AddAlert 写一条告警;同一云同一 kind 在 10 分钟内合并,避免刷屏。
+func (s *Store) AddAlert(ctx context.Context, cloudID, kind, detail string) error {
+	var id int64
+	var created int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, created_at FROM alerts WHERE cloud_id=? AND kind=? AND resolved_at=0 ORDER BY id DESC LIMIT 1`,
+		cloudID, kind).Scan(&id, &created)
+	if err == nil && now()-created < 600 {
+		_, err = s.db.ExecContext(ctx, `UPDATE alerts SET detail=?, created_at=? WHERE id=?`, detail, now(), id)
+		return err
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO alerts (cloud_id, kind, detail, created_at) VALUES (?,?,?,?)`, cloudID, kind, detail, now())
+	return err
+}
+
+// ListAlerts 最近 limit 条告警;includeResolved=false 只看未处理。
+func (s *Store) ListAlerts(ctx context.Context, limit int, includeResolved bool) ([]Alert, error) {
+	q := `SELECT id, cloud_id, kind, detail, created_at, resolved_at, note FROM alerts`
+	if !includeResolved {
+		q += ` WHERE resolved_at=0`
+	}
+	q += ` ORDER BY id DESC LIMIT ?`
+	rows, err := s.db.QueryContext(ctx, q, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Alert
+	for rows.Next() {
+		var a Alert
+		if err := rows.Scan(&a.ID, &a.CloudID, &a.Kind, &a.Detail, &a.CreatedAt, &a.ResolvedAt, &a.Note); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ResolveAlert 标记已处理并记备注。
+func (s *Store) ResolveAlert(ctx context.Context, id int64, note string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE alerts SET resolved_at=?, note=? WHERE id=? AND resolved_at=0`, now(), note, id)
+	return err
+}
+
 // ---- 设备证书 ----
 
 type ClientCert struct {
-	ID        int64  `json:"id"`
-	UserID    int64  `json:"user_id"`
-	Serial    string `json:"serial"`
+	ID           int64  `json:"id"`
+	UserID       int64  `json:"user_id"`
+	Serial       string `json:"serial"`
 	PublicKeyPEM string `json:"public_key_pem"`
-	NotAfter  int64  `json:"not_after"`
-	Revoked   bool   `json:"revoked"`
+	NotAfter     int64  `json:"not_after"`
+	Revoked      bool   `json:"revoked"`
+	CreatedAt    int64  `json:"created_at"`
 }
 
 func (s *Store) SaveClientCert(ctx context.Context, userID int64, serial, pubPEM string, notAfter int64) error {
@@ -931,6 +1212,27 @@ func (s *Store) SaveClientCert(ctx context.Context, userID int64, serial, pubPEM
 		`INSERT INTO client_certs (user_id, serial, public_key_pem, not_after, created_at) VALUES (?,?,?,?,?)
 		 ON CONFLICT(serial) DO NOTHING`, userID, serial, pubPEM, notAfter, now())
 	return err
+}
+
+func (s *Store) ListClientCerts(ctx context.Context, userID int64) ([]ClientCert, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, user_id, serial, public_key_pem, not_after, revoked, created_at
+		 FROM client_certs WHERE user_id=? ORDER BY id DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ClientCert
+	for rows.Next() {
+		var c ClientCert
+		var revoked int
+		if err := rows.Scan(&c.ID, &c.UserID, &c.Serial, &c.PublicKeyPEM, &c.NotAfter, &revoked, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		c.Revoked = revoked != 0
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) ClientCertBySerial(ctx context.Context, serial string) (*ClientCert, error) {
@@ -986,6 +1288,66 @@ func (s *Store) DeleteToken(ctx context.Context, tokenHash string) error {
 }
 
 // ---- 安装包 ----
+
+// DeletePackagesForCloud 删除某云旧的安装包行并返回待清理的归档路径。
+// 重新出包会作废旧的一次性链接;归档里的 agent.key 不应长期留存。
+func (s *Store) DeletePackagesForCloud(ctx context.Context, cloudID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT archive_path FROM packages WHERE agent_id IN (SELECT id FROM agents WHERE cloud_id=?)`, cloudID)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		paths = append(paths, p)
+	}
+	rows.Close()
+	if _, err := s.db.ExecContext(ctx,
+		`DELETE FROM packages WHERE agent_id IN (SELECT id FROM agents WHERE cloud_id=?)`, cloudID); err != nil {
+		return nil, err
+	}
+	return paths, nil
+}
+
+// PurgeExpiredPackages 删除过期/已消费的安装包行并返回归档路径。
+func (s *Store) PurgeExpiredPackages(ctx context.Context, nowUnix int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT archive_path FROM packages WHERE consumed=1 OR expires_at <= ?`, nowUnix)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		paths = append(paths, p)
+	}
+	rows.Close()
+	if _, err := s.db.ExecContext(ctx,
+		`DELETE FROM packages WHERE consumed=1 OR expires_at <= ?`, nowUnix); err != nil {
+		return nil, err
+	}
+	return paths, nil
+}
+
+// PurgeLogsBefore 删除 cutoff 之前的连接日志与操作留痕(保留 90 天)。
+func (s *Store) PurgeLogsBefore(ctx context.Context, cutoff int64) error {
+	if _, err := s.db.ExecContext(ctx,
+		`DELETE FROM conn_logs WHERE (ended_at > 0 AND ended_at < ?) OR (ended_at = 0 AND started_at < ?)`,
+		cutoff, cutoff); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM change_logs WHERE created_at < ?`, cutoff)
+	return err
+}
 
 func (s *Store) SavePackage(ctx context.Context, agentID int64, tokenHash, archivePath, manifestSha string, expiresAt int64) error {
 	_, err := s.db.ExecContext(ctx,

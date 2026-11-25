@@ -4,6 +4,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 
 	"zz/internal/buildinfo"
@@ -12,9 +13,9 @@ import (
 
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "version" || os.Args[1] == "--version") {
-		os.Exit(0)
+		fmt.Printf("zz-gui %s\n", buildinfo.Version)
+		return
 	}
-	_ = buildinfo.Version
 	if err := gui.Run(); err != nil {
 		os.Stderr.WriteString("zz-gui: " + err.Error() + "\n")
 		os.Exit(1)

@@ -1,10 +1,16 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 GO ?= go
+FYNE ?= $(shell if command -v fyne >/dev/null 2>&1; then echo fyne; else echo "$(GO) run fyne.io/tools/cmd/fyne@latest"; fi)
 GOOS_SERVER ?= linux
 GOARCH ?= amd64
+GUI_OS ?= $(shell $(GO) env GOOS)
+GUI_VERSION ?= 0.1.0
+DOCKER_COMPOSE ?= docker compose
+DOCKER_GOARCH ?= $(or $(shell docker info --format '{{.Architecture}}' 2>/dev/null | sed 's/aarch64/arm64/;s/x86_64/amd64/'),arm64)
 LDFLAGS := -s -w -X zz/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build-server build-agent build-client build-gui test lint clean
+.PHONY: build-server build-agent build-client build-gui test test-gui test-e2e lint fyne-tool clean \
+	docker-build docker-up docker-down docker-test docker-logs docker-local-bin docker-build-local docker-test-local
 
 # ZZ 服务端全量产物(含签发私钥加载、控制台;部署在办公室 KVM)
 build-server:
@@ -23,12 +29,63 @@ build-client:
 	CGO_ENABLED=0 $(GO) build -tags client -trimpath -ldflags "$(LDFLAGS)" \
 		-o dist/zz-client-$(VERSION) ./cmd/zz
 
-# GUI 客户端:须在目标平台原生执行(fyne package 出 .app / NSIS)
+# GUI 客户端:须在目标平台原生执行(fyne package 出 .app / .zip / .tar.gz)
+# 先安装 Fyne 打包工具(不要用旧路径 fyne.io/fyne/v2/cmd/fyne):
+#   make fyne-tool
 build-gui:
-	$(GO) run fyne.io/fyne/v2/cmd/fyne package -src ./cmd/zz-gui -name zz -appVersion $(VERSION)
+	mkdir -p dist
+	CGO_ENABLED=1 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(CURDIR)/dist/zz-gui ./cmd/zz-gui
+	cd dist && $(FYNE) package --executable $(CURDIR)/dist/zz-gui -src $(CURDIR)/cmd/zz-gui -name zz -appVersion $(GUI_VERSION) -os $(GUI_OS)
+
+fyne-tool:
+	$(GO) install fyne.io/tools/cmd/fyne@latest
 
 test:
 	CGO_ENABLED=0 $(GO) test ./...
+
+# GUI 自动化 UI 测试(Fyne test driver,离屏运行;须在目标平台原生跑,需 cgo)
+test-gui:
+	$(GO) test ./internal/gui -race -count=1
+
+# Docker 联合测试:server + agent-a/b + backend-a/b,再用真 clientcore 跑双云 TCP/UDP。
+docker-build:
+	$(DOCKER_COMPOSE) build
+
+docker-up:
+	$(DOCKER_COMPOSE) up -d --build --wait
+
+docker-down:
+	$(DOCKER_COMPOSE) down -v
+
+docker-test:
+	$(DOCKER_COMPOSE) up -d --build --wait
+	$(DOCKER_COMPOSE) run --rm client-a
+	$(DOCKER_COMPOSE) run --rm client-b
+
+test-e2e: docker-test
+
+# 本机交叉编译后塞进 alpine:不需要拉 golang 镜像(Docker Hub 不可达时用)。
+docker-local-bin:
+	mkdir -p dist/docker
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(DOCKER_GOARCH) $(GO) build -trimpath -ldflags "$(LDFLAGS)" \
+		-o dist/docker/zz ./cmd/zz
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(DOCKER_GOARCH) $(GO) build -tags agent -trimpath -ldflags "$(LDFLAGS)" \
+		-o dist/docker/zz-agent ./cmd/zz
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(DOCKER_GOARCH) $(GO) build -trimpath -ldflags "$(LDFLAGS)" \
+		-o dist/docker/zzselftest ./scripts/zzselftest
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(DOCKER_GOARCH) $(GO) build -trimpath -ldflags "$(LDFLAGS)" \
+		-o dist/docker/zz-testbackend ./cmd/zz-testbackend
+
+docker-build-local: docker-local-bin
+	ZZ_DOCKERFILE=Dockerfile.local $(DOCKER_COMPOSE) build
+
+docker-test-local: docker-local-bin
+	ZZ_DOCKERFILE=Dockerfile.local $(DOCKER_COMPOSE) up -d --build --wait
+	$(DOCKER_COMPOSE) run --rm client-a
+	$(DOCKER_COMPOSE) run --rm client-b
+
+docker-logs:
+	$(DOCKER_COMPOSE) logs -f server agent-a agent-b
 
 lint:
 	CGO_ENABLED=0 $(GO) vet ./...

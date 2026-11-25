@@ -1,0 +1,1375 @@
+//go:build !agent && !client
+
+package console
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"zz/internal/authn"
+	"zz/internal/config"
+	"zz/internal/policy"
+	"zz/internal/store"
+)
+
+// ---- S2 总览 ----
+
+type kpi struct {
+	Label, Value, Sub, Tone string
+}
+
+type dashAgentRow struct {
+	Cloud       store.Cloud
+	Agent       *store.Agent
+	Stats       store.AgentStats
+	Transport   string
+	ExpVer      uint64
+	ExpSha      string
+	AppliedVer  uint64
+	Sync        string
+	SyncTone    string
+	AgentID     string
+	LastStatsAt int64
+}
+
+func (c *Console) pageDashboard(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	clouds, _ := c.st.ListClouds(ctx)
+	agents, _ := c.st.ListAgents(ctx)
+	agentByCloud := map[string]*store.Agent{}
+	for i := range agents {
+		agentByCloud[agents[i].CloudID] = &agents[i]
+	}
+	live := c.liveSessions()
+	kick := c.hooks.KickSession
+	_ = kick
+	byChannel := map[string]int{}
+	onlineUsers := map[string]bool{}
+	for _, ls := range live {
+		byChannel[ls.ChannelID]++
+		onlineUsers[ls.User] = true
+	}
+	channels, _ := c.st.ListChannels(ctx)
+	enabled, capSessions := 0, 0
+	for _, ch := range channels {
+		if ch.Enabled {
+			enabled++
+			capSessions += ch.MaxSessions
+		}
+	}
+	users, _ := c.st.ListUsers(ctx)
+	activeUsers := 0
+	for _, u := range users {
+		if u.Status == "active" {
+			activeUsers++
+		}
+	}
+	alerts, _ := c.st.ListAlerts(ctx, 100, true)
+	todayStart := time.Now().Truncate(24 * time.Hour).Unix()
+	alertsToday := 0
+	for _, a := range alerts {
+		if a.CreatedAt >= todayStart {
+			alertsToday++
+		}
+	}
+	openAlerts, _ := c.st.ListAlerts(ctx, 20, false)
+	changes, _ := c.st.ListChangeLogs(ctx, 10)
+	statuses := map[string]string{}
+	if c.hooks.AgentStatuses != nil {
+		statuses = c.hooks.AgentStatuses()
+	}
+	var rows []dashAgentRow
+	for _, cl := range clouds {
+		row := dashAgentRow{Cloud: cl, AgentID: cloudAgentID(cl.ID), Transport: statuses[cl.ID]}
+		if a := agentByCloud[cl.ID]; a != nil {
+			row.Agent = a
+			row.AppliedVer = a.AppliedVersion
+			row.Stats = a.Stats()
+			row.LastStatsAt = a.LastSeen
+		}
+		_, _, expVer, expSha, _ := c.st.LatestConfig(ctx, cl.ID)
+		row.ExpVer, row.ExpSha = expVer, expSha
+		row.Sync, row.SyncTone = syncLabel(row.Agent, expVer)
+		rows = append(rows, row)
+	}
+
+	kpis := []kpi{
+		{Label: "在线客户端", Value: fmt.Sprintf("%d / %d", len(onlineUsers), activeUsers), Sub: "当前有活跃会话 / 启用账号", Tone: "info"},
+		{Label: "活跃会话", Value: fmt.Sprintf("%d", len(live)), Sub: fmt.Sprintf("并发上限合计 %d", capSessions), Tone: "success"},
+		{Label: "通道", Value: fmt.Sprintf("%d / %d", enabled, len(channels)), Sub: "启用 / 全部", Tone: "neutral"},
+		{Label: "今日告警", Value: fmt.Sprintf("%d", alertsToday), Sub: fmt.Sprintf("未处理 %d", len(openAlerts)), Tone: alertTone(len(openAlerts))},
+	}
+	four := []struct{ Layer, Detail, State string }{
+		{"① 安全组入向", "仅 ZZ 出口 IP → 443;不开放 22/管理端口", "ok"},
+		{"② 隧道指纹", "ZZ ↔ agent 双向证书 pin;单活,错指纹握手即拒", "ok"},
+		{"③ agent 目标白名单", "allowed_cidrs / allowed_ports ⊆ 本机 cap;目标逐通道校验", "ok"},
+		{"④ 安全组出向", "仅后端 IP:端口;新后端需逐条放行", "ok"},
+	}
+	c.render(w, "dashboard", map[string]any{
+		"User": user, "Flash": c.readFlash(r), "KPIs": kpis, "Rows": rows,
+		"Channels": channels, "Live": live, "ByChannel": byChannel,
+		"Changes": changes, "Alerts": openAlerts, "Four": four,
+		"TunnelPin": c.sg.TunnelPin().Colons(), "SignPub": c.sg.ConfigPubHex(),
+		"Now": time.Now(),
+	})
+}
+
+func syncLabel(a *store.Agent, expVer uint64) (string, string) {
+	switch {
+	case a == nil:
+		return "等待 agent 上线", "info"
+	case expVer == 0:
+		return "尚无已签名配置", "warning"
+	case a.AppliedVersion < expVer:
+		return fmt.Sprintf("下发中 v%d → v%d", a.AppliedVersion, expVer), "info"
+	case a.AppliedVersion > expVer:
+		return "配置漂移(agent 版本更高)", "error"
+	case a.Status == "degraded":
+		return "agent 拒绝过配置", "error"
+	default:
+		return "已同步", "success"
+	}
+}
+
+func alertTone(n int) string {
+	if n > 0 {
+		return "error"
+	}
+	return "success"
+}
+
+func (c *Console) liveSessions() []LiveSession {
+	if c.hooks.LiveSessions == nil {
+		return nil
+	}
+	return c.hooks.LiveSessions()
+}
+
+// ---- S3 通道列表 ----
+
+type channelRow struct {
+	Ch       store.Channel
+	Cloud    string
+	Status   string
+	Tone     string
+	Groups   []string
+	Personal int
+	Sessions int
+	ExpVer   uint64
+	Applied  uint64
+	Idle     string
+}
+
+func (c *Console) pageChannels(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	channels, _ := c.st.ListChannels(ctx)
+	clouds, _ := c.st.ListClouds(ctx)
+	cloudName := map[string]string{}
+	for _, cl := range clouds {
+		cloudName[cl.ID] = cl.Display
+	}
+	agents, _ := c.st.ListAgents(ctx)
+	agentByCloud := map[string]*store.Agent{}
+	for i := range agents {
+		agentByCloud[agents[i].CloudID] = &agents[i]
+	}
+	expVer := map[string]uint64{}
+	for _, cl := range clouds {
+		_, _, v, _, _ := c.st.LatestConfig(ctx, cl.ID)
+		expVer[cl.ID] = v
+	}
+	groupsByCh := c.groupNamesByChannel(ctx)
+	personalByCh := c.personalCountByChannel(ctx)
+	liveByCh := map[string]int{}
+	for _, ls := range c.liveSessions() {
+		liveByCh[ls.ChannelID]++
+	}
+
+	q := strings.ToLower(formValue(r, "q"))
+	fCloud := formValue(r, "cloud")
+	fStatus := formValue(r, "status")
+	var rows []channelRow
+	for _, ch := range channels {
+		label, tone := channelStatus(ch, agentByCloud[ch.CloudID], expVer[ch.CloudID])
+		if q != "" && !strings.Contains(strings.ToLower(ch.Name+" "+ch.ChannelID+" "+ch.Target), q) {
+			continue
+		}
+		if fCloud != "" && ch.CloudID != fCloud {
+			continue
+		}
+		if fStatus != "" && label != fStatus {
+			continue
+		}
+		rows = append(rows, channelRow{
+			Ch: ch, Cloud: cloudName[ch.CloudID], Status: label, Tone: tone,
+			Groups: groupsByCh[ch.ChannelID], Personal: personalByCh[ch.ChannelID],
+			Sessions: liveByCh[ch.ChannelID], ExpVer: expVer[ch.CloudID],
+			Applied: appliedVersion(agentByCloud[ch.CloudID]), Idle: channelLimitLabel(ch),
+		})
+	}
+	policies := map[string]store.CloudPolicy{}
+	for _, cl := range clouds {
+		if p, err := c.st.GetCloudPolicy(ctx, cl.ID); err == nil {
+			policies[cl.ID] = p
+		}
+	}
+	c.render(w, "channels", map[string]any{
+		"User": user, "Flash": c.readFlash(r), "Rows": rows, "Clouds": clouds,
+		"Policies": policies, "Q": q, "FCloud": fCloud, "FStatus": fStatus,
+		"Total": len(channels),
+	})
+}
+
+func appliedVersion(a *store.Agent) uint64 {
+	if a == nil {
+		return 0
+	}
+	return a.AppliedVersion
+}
+
+func channelStatus(ch store.Channel, a *store.Agent, expVer uint64) (string, string) {
+	if !ch.Enabled {
+		return "停用", "muted"
+	}
+	if a == nil || expVer == 0 || a.AppliedVersion < expVer {
+		return "下发中", "info"
+	}
+	if a.AppliedVersion > expVer || a.Status == "degraded" {
+		return "配置漂移", "error"
+	}
+	return "正常", "success"
+}
+
+func (c *Console) groupNamesByChannel(ctx context.Context) map[string][]string {
+	out := map[string][]string{}
+	groups, _ := c.st.ListGroups(ctx)
+	for _, g := range groups {
+		ids, _ := c.st.GroupGrants(ctx, g.ID)
+		for _, cid := range ids {
+			out[cid] = append(out[cid], g.Name)
+		}
+	}
+	return out
+}
+
+func (c *Console) personalCountByChannel(ctx context.Context) map[string]int {
+	out := map[string]int{}
+	users, _ := c.st.ListUsers(ctx)
+	for _, u := range users {
+		ids, _ := c.st.ListUserGrants(ctx, u.ID)
+		for _, cid := range ids {
+			out[cid]++
+		}
+	}
+	return out
+}
+
+// ---- S4 新增 / 编辑 ----
+
+type check struct {
+	Label, Detail string
+	OK            bool
+}
+
+type groupCheck struct {
+	ID, Name string
+	Checked  bool
+}
+
+func (c *Console) pageChannelNew(w http.ResponseWriter, r *http.Request, user string) {
+	clouds, _ := c.st.ListClouds(r.Context())
+	cloud := formValue(r, "cloud")
+	if cloud == "" && len(clouds) > 0 {
+		cloud = clouds[0].ID
+	}
+	ch := store.Channel{CloudID: cloud, Proto: "tcp", MaxSessions: 4, IdleTimeoutS: 1800, Enabled: true}
+	c.render(w, "channelform", map[string]any{
+		"User": user, "Flash": c.readFlash(r), "Ch": ch, "IsNew": true,
+		"Clouds": clouds, "Groups": c.groupChecks(r.Context(), nil, cloud),
+		"Checks": c.channelChecks(r.Context(), &ch, nil), "AutoCID": c.autoCID(cloud),
+	})
+}
+
+func (c *Console) pageChannelEdit(w http.ResponseWriter, r *http.Request, user string) {
+	ch, err := c.st.GetChannel(r.Context(), r.URL.Query().Get("cid"))
+	if err != nil || ch == nil {
+		c.flash(w, "通道不存在")
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	clouds, _ := c.st.ListClouds(r.Context())
+	groups := c.groupNamesByChannel(r.Context())[ch.ChannelID]
+	c.render(w, "channelform", map[string]any{
+		"User": user, "Flash": c.readFlash(r), "Ch": *ch, "IsNew": false,
+		"Clouds": clouds, "Groups": c.groupChecks(r.Context(), groups, ch.CloudID),
+		"Checks": c.channelChecks(r.Context(), ch, groups), "AutoCID": ch.ChannelID,
+	})
+}
+
+func channelLimitLabel(ch store.Channel) string {
+	s := fmtSecs(ch.IdleTimeoutS)
+	if ch.TimeFrom != "" {
+		s += " · " + ch.TimeFrom + "-" + ch.TimeTo
+	}
+	if ch.BandwidthKBps > 0 {
+		s += fmt.Sprintf(" · %dKB/s", ch.BandwidthKBps)
+	}
+	return s
+}
+
+func (c *Console) autoCID(cloud string) string {
+	if cloud == "" {
+		return ""
+	}
+	all, _ := c.st.ListChannelsAll(context.Background())
+	return nextChannelID(all, cloud)
+}
+
+func (c *Console) groupChecks(ctx context.Context, selected []string, cloud string) []groupCheck {
+	groups, _ := c.st.ListGroups(ctx)
+	sel := map[string]bool{}
+	for _, s := range selected {
+		sel[s] = true
+	}
+	var out []groupCheck
+	for _, g := range groups {
+		out = append(out, groupCheck{ID: fmt.Sprint(g.ID), Name: g.Name, Checked: sel[g.Name]})
+	}
+	return out
+}
+
+func (c *Console) channelChecks(ctx context.Context, ch *store.Channel, groups []string) []check {
+	var out []check
+	clouds, _ := c.st.ListClouds(ctx)
+	var cloud *store.Cloud
+	for i := range clouds {
+		if clouds[i].ID == ch.CloudID {
+			cloud = &clouds[i]
+			break
+		}
+	}
+	out = append(out, check{"通道名 = 云标识前缀且全局唯一", ch.Name, ch.Name != "" && strings.HasPrefix(ch.Name, ch.CloudID+"-")})
+	out = append(out, check{"channel_id = ch-" + ch.CloudID + "-NN", ch.ChannelID, ch.ChannelID == "" || strings.HasPrefix(ch.ChannelID, "ch-"+ch.CloudID+"-")})
+	if cloud == nil {
+		out = append(out, check{"云已登记", "未登记", false})
+		return out
+	}
+	pol, _ := c.st.GetCloudPolicy(ctx, ch.CloudID)
+	allowed, _ := policy.New(pol.AllowedCIDRs, pol.AllowedPorts)
+	capSet, _ := policy.New(cloud.CapCIDRs, nil)
+	host, port, err := policy.ParseTarget(ch.Target)
+	if err != nil {
+		out = append(out, check{"target 格式 host:port", err.Error(), false})
+	} else {
+		ip := net.ParseIP(host)
+		ipOK := ip == nil || allowed.ContainsIP(ip)
+		capOK := ip == nil || capSet.Empty() || capSet.ContainsIP(ip)
+		out = append(out, check{"target 在 allowed_cidrs 内", ch.Target, ipOK})
+		out = append(out, check{"target 在云 cap 内", strings.Join(cloud.CapCIDRs, ","), capOK})
+		out = append(out, check{"端口在 allowed_ports 内", fmt.Sprintf("%d", port), allowed.ContainsPort(port)})
+	}
+	out = append(out, check{"至少授权一个组或个人", fmt.Sprintf("%d 个组", len(groups)), len(groups) > 0 || c.personalCountByChannel(ctx)[ch.ChannelID] > 0})
+	if _, _, err := config.ParseWindow(ch.TimeFrom, ch.TimeTo); err != nil {
+		out = append(out, check{"时间段格式 HH:MM(可跨零点)", err.Error(), false})
+	} else if ch.TimeFrom != "" {
+		out = append(out, check{"允许时间段", ch.TimeFrom + "–" + ch.TimeTo, true})
+	}
+	return out
+}
+
+func (c *Console) doChannelNew(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	cloud := formValue(r, "cloud")
+	cid := formValue(r, "channel_id")
+	name := formValue(r, "name")
+	proto := formValue(r, "proto")
+	target := formValue(r, "target")
+	maxS, _ := strconvAtoi(formValue(r, "max_sessions"), 4)
+	idle, _ := strconvAtoi(formValue(r, "idle_timeout_s"), 1800)
+	from, to := formValue(r, "time_from"), formValue(r, "time_to")
+	bw, _ := strconvAtoi(formValue(r, "bandwidth_kbps"), 0)
+	if _, _, err := config.ParseWindow(from, to); err != nil {
+		c.flash(w, "附加约束不合法: "+err.Error())
+		http.Redirect(w, r, "/channels/new?cloud="+urlQuery(cloud), http.StatusSeeOther)
+		return
+	}
+	if bw < 0 {
+		bw = 0
+	}
+	if proto != "udp" {
+		proto = "tcp"
+	}
+	if maxS <= 0 {
+		maxS = 4
+	}
+	if idle <= 0 {
+		idle = 1800
+	}
+	all, _ := c.st.ListChannelsAll(ctx)
+	if cid == "" {
+		cid = nextChannelID(all, cloud)
+	}
+	if msg := channelPrefixErr(cloud, cid, name); msg != "" {
+		c.flash(w, msg)
+		http.Redirect(w, r, "/channels/new?cloud="+urlQuery(cloud), http.StatusSeeOther)
+		return
+	}
+	elevate := formValue(r, "elevate") != ""
+	if elevate && !c.elevationOK(r, user) {
+		c.flash(w, "提升白名单需要输入 TOTP 动态码")
+		http.Redirect(w, r, "/channels/new?cloud="+urlQuery(cloud), http.StatusSeeOther)
+		return
+	}
+	notes, deny := c.precheckTarget(ctx, user, cloud, target, elevate)
+	if deny != "" {
+		c.flash(w, deny)
+		http.Redirect(w, r, "/channels/new?cloud="+urlQuery(cloud), http.StatusSeeOther)
+		return
+	}
+	ch := &store.Channel{ChannelID: cid, CloudID: cloud, Name: name, Proto: proto,
+		Target: target, MaxSessions: maxS, IdleTimeoutS: idle,
+		TimeFrom: from, TimeTo: to, BandwidthKBps: bw,
+		Enabled: true, CreatedBy: user}
+	if err := c.st.UpsertChannel(ctx, ch); err != nil {
+		c.flash(w, "创建通道失败: "+err.Error())
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	c.syncChannelGroups(ctx, ch, r.Form["group"], user)
+	_ = c.st.Log(ctx, user, "channel.add", cid, fmt.Sprintf("%s %s max=%d idle=%ds window=%s-%s bw=%dKB/s groups=%v", proto, target, maxS, idle, from, to, bw, r.Form["group"]))
+	msgs := append([]string{"通道 " + cid + " 已创建"}, notes...)
+	msgs = append(msgs, c.rebuild(ctx, cloud, user)...)
+	c.flash(w, strings.Join(msgs, "\n"))
+	http.Redirect(w, r, "/channel/"+cid+"?tab=config", http.StatusSeeOther)
+}
+
+func (c *Console) doChannelEdit(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	cid := formValue(r, "channel_id")
+	ch, err := c.st.GetChannel(ctx, cid)
+	if err != nil || ch == nil {
+		c.flash(w, "通道不存在: "+cid)
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	name, target := formValue(r, "name"), formValue(r, "target")
+	maxS, _ := strconvAtoi(formValue(r, "max_sessions"), ch.MaxSessions)
+	idle, _ := strconvAtoi(formValue(r, "idle_timeout_s"), ch.IdleTimeoutS)
+	from, to := formValue(r, "time_from"), formValue(r, "time_to")
+	bw, _ := strconvAtoi(formValue(r, "bandwidth_kbps"), ch.BandwidthKBps)
+	if _, _, err := config.ParseWindow(from, to); err != nil {
+		c.flash(w, "附加约束不合法: "+err.Error())
+		http.Redirect(w, r, "/channels/edit?cid="+urlQuery(cid), http.StatusSeeOther)
+		return
+	}
+	if bw < 0 {
+		bw = 0
+	}
+	if maxS <= 0 {
+		maxS = ch.MaxSessions
+	}
+	if idle <= 0 {
+		idle = ch.IdleTimeoutS
+	}
+	if msg := channelPrefixErr(ch.CloudID, cid, name); msg != "" {
+		c.flash(w, msg)
+		http.Redirect(w, r, "/channels/edit?cid="+urlQuery(cid), http.StatusSeeOther)
+		return
+	}
+	var msgs []string
+	if target != ch.Target {
+		elevate := formValue(r, "elevate") != ""
+		if elevate && !c.elevationOK(r, user) {
+			c.flash(w, "提升白名单需要输入 TOTP 动态码")
+			http.Redirect(w, r, "/channels/edit?cid="+urlQuery(cid), http.StatusSeeOther)
+			return
+		}
+		notes, deny := c.precheckTarget(ctx, user, ch.CloudID, target, elevate)
+		if deny != "" {
+			c.flash(w, deny)
+			http.Redirect(w, r, "/channels/edit?cid="+urlQuery(cid), http.StatusSeeOther)
+			return
+		}
+		msgs = append(msgs, notes...)
+		msgs = append(msgs, fmt.Sprintf("target: %s → %s(存量连接不受影响)", ch.Target, target))
+	}
+	oldName, oldMax, oldIdle := ch.Name, ch.MaxSessions, ch.IdleTimeoutS
+	oldFrom, oldTo, oldBw := ch.TimeFrom, ch.TimeTo, ch.BandwidthKBps
+	if name != oldName {
+		msgs = append(msgs, fmt.Sprintf("名称: %s → %s", oldName, name))
+	}
+	if maxS != oldMax {
+		msgs = append(msgs, fmt.Sprintf("并发上限: %d → %d", oldMax, maxS))
+	}
+	if idle != oldIdle {
+		msgs = append(msgs, fmt.Sprintf("空闲超时: %ds → %ds", oldIdle, idle))
+	}
+	if from != oldFrom || to != oldTo {
+		msgs = append(msgs, fmt.Sprintf("时间段: %s-%s → %s-%s", oldFrom, oldTo, from, to))
+	}
+	if bw != oldBw {
+		msgs = append(msgs, fmt.Sprintf("单会话限速: %dKB/s → %dKB/s", oldBw, bw))
+	}
+	ch.Name, ch.Target, ch.MaxSessions, ch.IdleTimeoutS = name, target, maxS, idle
+	ch.TimeFrom, ch.TimeTo, ch.BandwidthKBps = from, to, bw
+	if err := c.st.UpsertChannel(ctx, ch); err != nil {
+		c.flash(w, "保存失败: "+err.Error())
+		http.Redirect(w, r, "/channels/edit?cid="+urlQuery(cid), http.StatusSeeOther)
+		return
+	}
+	c.syncChannelGroups(ctx, ch, r.Form["group"], user)
+	if err := c.st.Log(ctx, user, "channel.edit", cid, strings.Join(msgs, "; ")); err != nil {
+		c.log.Warn("audit channel.edit", "err", err)
+	}
+	msgs = append([]string{"通道 " + cid + " 已保存"}, msgs...)
+	msgs = append(msgs, c.rebuild(ctx, ch.CloudID, user)...)
+	c.flash(w, strings.Join(msgs, "\n"))
+	http.Redirect(w, r, "/channel/"+cid+"?tab=config", http.StatusSeeOther)
+}
+
+func (c *Console) syncChannelGroups(ctx context.Context, ch *store.Channel, names []string, actor string) {
+	groups, _ := c.st.ListGroups(ctx)
+	want := map[string]bool{}
+	for _, n := range names {
+		want[n] = true
+	}
+	for _, g := range groups {
+		ids, _ := c.st.GroupGrants(ctx, g.ID)
+		has := false
+		for _, cid := range ids {
+			if cid == ch.ChannelID {
+				has = true
+			}
+		}
+		if want[g.Name] && !has {
+			_ = c.st.Grant(ctx, g.ID, ch.ID)
+			_ = c.st.Log(ctx, actor, "grant.add", ch.ChannelID, "组 "+g.Name)
+		}
+		if !want[g.Name] && has {
+			_ = c.st.Revoke(ctx, g.ID, ch.ID)
+			_ = c.st.Log(ctx, actor, "grant.revoke", ch.ChannelID, "组 "+g.Name)
+			// 撤授权立即断开该组用户在此通道上的存量会话(S8 结束原因:权限吊销)。
+			if members, err := c.st.GroupMembers(ctx, g.ID); err == nil && c.hooks.KickUserChannel != nil {
+				for _, name := range members {
+					if u, _ := c.st.UserByName(ctx, name); u != nil {
+						c.hooks.KickUserChannel(u.ID, ch.ChannelID, "权限吊销")
+					}
+				}
+			}
+		}
+	}
+	// 通道新增授权后立即断开:不在授权内的用户没有存量会话可断,
+	// 新授权从下一次连接开始生效。
+}
+
+func (c *Console) rebuild(ctx context.Context, cloud, actor string) []string {
+	if c.hooks.Rebuild == nil {
+		return []string{"未接服务端:仅保存,未下发(启动 server 后需 rebuild)"}
+	}
+	v, err := c.hooks.Rebuild(ctx, cloud, actor)
+	if err != nil {
+		return []string{"下发失败: " + err.Error()}
+	}
+	return []string{fmt.Sprintf("已下发配置 v%d", v)}
+}
+
+// ---- S5 通道详情 ----
+
+func (c *Console) pageChannelDetail(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	cid := r.PathValue("cid")
+	ch, err := c.st.GetChannel(ctx, cid)
+	if err != nil || ch == nil {
+		c.flash(w, "通道不存在: "+cid)
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	var cloud *store.Cloud
+	clouds, _ := c.st.ListClouds(ctx)
+	for i := range clouds {
+		if clouds[i].ID == ch.CloudID {
+			cloud = &clouds[i]
+			break
+		}
+	}
+	agents, _ := c.st.ListAgents(ctx)
+	var agent *store.Agent
+	for i := range agents {
+		if agents[i].CloudID == ch.CloudID {
+			agent = &agents[i]
+		}
+	}
+	_, _, expVer, expSha, _ := c.st.LatestConfig(ctx, ch.CloudID)
+	conns, _ := c.st.ListConnLogsByChannel(ctx, cid, 50)
+	changes, _ := c.st.ListChangeLogsByTarget(ctx, cid, 50)
+	synced := agent != nil && expVer > 0 && agent.AppliedVersion == expVer
+	syncNote, syncTone := syncLabel(agent, expVer)
+	var live []LiveSession
+	for _, ls := range c.liveSessions() {
+		if ls.ChannelID == cid {
+			live = append(live, ls)
+		}
+	}
+	groups := c.grantGroups(ctx, cid)
+	personal := c.personalUsers(ctx, cid)
+	c.render(w, "channeldetail", map[string]any{
+		"User": user, "Flash": c.readFlash(r), "Ch": ch, "Cloud": cloud,
+		"Agent": agent, "ExpVer": expVer, "ExpSha": expSha, "Synced": synced,
+		"SyncNote": syncNote, "SyncTone": syncTone, "Conns": conns, "Changes": changes,
+		"Live": live, "Groups": groups, "Personal": personal,
+		"Checks": c.channelChecks(ctx, ch, groupNames(groups)),
+		"Tab":    tabOf(r, "sessions"),
+	})
+}
+
+type grantGroup struct {
+	Name    string
+	Members []string
+}
+
+func (c *Console) grantGroups(ctx context.Context, cid string) []grantGroup {
+	groups, _ := c.st.ListGroups(ctx)
+	var out []grantGroup
+	for _, g := range groups {
+		ids, _ := c.st.GroupGrants(ctx, g.ID)
+		for _, x := range ids {
+			if x == cid {
+				members, _ := c.st.GroupMembers(ctx, g.ID)
+				out = append(out, grantGroup{Name: g.Name, Members: members})
+			}
+		}
+	}
+	return out
+}
+
+func groupNames(gs []grantGroup) []string {
+	out := make([]string, 0, len(gs))
+	for _, g := range gs {
+		out = append(out, g.Name)
+	}
+	return out
+}
+
+func (c *Console) personalUsers(ctx context.Context, cid string) []string {
+	users, _ := c.st.ListUsers(ctx)
+	var out []string
+	for _, u := range users {
+		ids, _ := c.st.ListUserGrants(ctx, u.ID)
+		for _, x := range ids {
+			if x == cid {
+				out = append(out, u.Name)
+			}
+		}
+	}
+	return out
+}
+
+func tabOf(r *http.Request, def string) string {
+	t := formValue(r, "tab")
+	switch t {
+	case "sessions", "config", "logs", "history":
+		return t
+	}
+	return def
+}
+
+func (c *Console) doChannelToggle(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	cid := formValue(r, "channel_id")
+	ch, err := c.st.GetChannel(ctx, cid)
+	if err != nil || ch == nil {
+		c.flash(w, "通道不存在")
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	ch.Enabled = !ch.Enabled
+	if err := c.st.UpsertChannel(ctx, ch); err != nil {
+		c.flash(w, "操作失败: "+err.Error())
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	act := "channel.disable"
+	label := "停用"
+	if ch.Enabled {
+		act, label = "channel.enable", "启用"
+	} else if c.hooks.KickChannel != nil {
+		c.hooks.KickChannel(cid, "通道停用")
+	}
+	_ = c.st.Log(ctx, user, act, cid, "")
+	msgs := []string{fmt.Sprintf("通道 %s 已%s", cid, label)}
+	msgs = append(msgs, c.rebuild(ctx, ch.CloudID, user)...)
+	c.flash(w, strings.Join(msgs, "\n"))
+	http.Redirect(w, r, "/channel/"+cid+"?tab=config", http.StatusSeeOther)
+}
+
+func (c *Console) doDisconnect(w http.ResponseWriter, r *http.Request, user string) {
+	id, _ := strconvParseUint(formValue(r, "sid"))
+	ok := false
+	if c.hooks.KickSession != nil {
+		ok = c.hooks.KickSession(id)
+	}
+	if ok {
+		_ = c.st.Log(r.Context(), user, "session.kick", formValue(r, "channel_id"), fmt.Sprintf("sid=%d", id))
+		c.flash(w, "会话已断开")
+	} else {
+		c.flash(w, "会话不存在或已结束")
+	}
+	http.Redirect(w, r, "/channel/"+formValue(r, "channel_id")+"?tab=sessions", http.StatusSeeOther)
+}
+
+// ---- S6 删除向导 ----
+
+type deleteResult struct {
+	Label, Detail string
+	OK            bool
+}
+
+func (c *Console) pageChannelDelete(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	ch, err := c.st.GetChannel(ctx, r.PathValue("cid"))
+	if err != nil || ch == nil {
+		c.flash(w, "通道不存在")
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	live := 0
+	for _, ls := range c.liveSessions() {
+		if ls.ChannelID == ch.ChannelID {
+			live++
+		}
+	}
+	c.render(w, "channeldelete", map[string]any{
+		"User": user, "Flash": c.readFlash(r), "Ch": ch,
+		"Groups": c.grantGroups(ctx, ch.ChannelID), "Personal": c.personalUsers(ctx, ch.ChannelID),
+		"Live": live, "Done": false,
+	})
+}
+
+func (c *Console) doChannelDelete(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	ch, err := c.st.GetChannel(ctx, r.PathValue("cid"))
+	if err != nil || ch == nil {
+		c.flash(w, "通道不存在")
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	if formValue(r, "confirm") != ch.Name {
+		c.flash(w, "请输入完整通道名 "+ch.Name+" 以确认删除")
+		http.Redirect(w, r, "/channels/delete/"+ch.ChannelID, http.StatusSeeOther)
+		return
+	}
+	var results []deleteResult
+	groups := c.grantGroups(ctx, ch.ChannelID)
+	for _, g := range groups {
+		gid, err := c.st.UpsertGroup(ctx, g.Name)
+		if err == nil {
+			if err := c.st.Revoke(ctx, gid, ch.ID); err == nil {
+				results = append(results, deleteResult{"撤销组授权 " + g.Name, "已撤销", true})
+			} else {
+				results = append(results, deleteResult{"撤销组授权 " + g.Name, err.Error(), false})
+			}
+		}
+	}
+	for _, name := range c.personalUsers(ctx, ch.ChannelID) {
+		u, _ := c.st.UserByName(ctx, name)
+		if u != nil {
+			if err := c.st.RevokeUser(ctx, u.ID, ch.ID); err == nil {
+				results = append(results, deleteResult{"撤销个人授权 " + name, "已撤销", true})
+			} else {
+				results = append(results, deleteResult{"撤销个人授权 " + name, err.Error(), false})
+			}
+		}
+	}
+	results = append(results, deleteResult{"客户端停止监听", "配置下发后由 agent 关闭监听", true})
+	if c.hooks.KickChannel != nil {
+		n := c.hooks.KickChannel(ch.ChannelID, "通道删除")
+		results = append(results, deleteResult{"断开存量会话", fmt.Sprintf("断开 %d 条", n), true})
+	} else {
+		results = append(results, deleteResult{"断开存量会话", "服务端未连接,无法统计", true})
+	}
+	ch.Enabled = false
+	_ = c.st.UpsertChannel(ctx, ch)
+	if err := c.st.SoftDeleteChannel(ctx, ch.ChannelID); err != nil {
+		results = append(results, deleteResult{"软删除通道", err.Error(), false})
+	} else {
+		results = append(results, deleteResult{"软删除通道", "通道名永久占用,历史日志保留", true})
+	}
+	for _, m := range c.rebuild(ctx, ch.CloudID, user) {
+		results = append(results, deleteResult{"下发删除配置", m, !strings.Contains(m, "失败")})
+	}
+	_ = c.st.Log(ctx, user, "channel.delete", ch.ChannelID, "四步删除向导;通道名永久占用")
+	c.render(w, "channeldelete", map[string]any{
+		"User": user, "Ch": ch, "Done": true, "Results": results,
+	})
+}
+
+// doChannelDel 兼容旧入口:无向导,直接软删。
+func (c *Console) doChannelDel(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	cid := formValue(r, "channel_id")
+	ch, _ := c.st.GetChannel(ctx, cid)
+	if ch == nil {
+		c.flash(w, "通道不存在")
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	if c.hooks.KickChannel != nil {
+		c.hooks.KickChannel(cid, "通道删除")
+	}
+	if err := c.st.SoftDeleteChannel(ctx, cid); err != nil {
+		c.flash(w, "删除失败: "+err.Error())
+	} else {
+		_ = c.st.Log(ctx, user, "channel.delete", cid, "通道名永久占用")
+		c.flash(w, "通道 "+cid+" 已软删(名称永久占用)")
+	}
+	http.Redirect(w, r, "/channels", http.StatusSeeOther)
+}
+
+// ---- 白名单 ----
+
+func (c *Console) doPolicy(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	cloud := formValue(r, "cloud")
+	clouds, _ := c.st.ListClouds(ctx)
+	var cloudRow *store.Cloud
+	for i := range clouds {
+		if clouds[i].ID == cloud {
+			cloudRow = &clouds[i]
+			break
+		}
+	}
+	if cloudRow == nil {
+		c.flash(w, "云不存在: "+cloud)
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	cidrs := splitList(formValue(r, "cidrs"))
+	ports := parsePorts(formValue(r, "ports"))
+	cur, _ := c.st.GetCloudPolicy(ctx, cloud)
+	if len(cidrs) == 0 && len(ports) == 0 && formValue(r, "confirm_clear") == "" {
+		if len(cur.AllowedCIDRs) > 0 || len(cur.AllowedPorts) > 0 {
+			c.flash(w, "检测到空提交且当前白名单非空:为防误清空未保存;确认要清空请勾选「确认清空」后再保存")
+			http.Redirect(w, r, "/channels", http.StatusSeeOther)
+			return
+		}
+	}
+	next := store.CloudPolicy{AllowedCIDRs: cidrs, AllowedPorts: ports}
+	// 扩大白名单(超出当前 allowed)属于提权,需要 TOTP。
+	curSet, _ := policy.New(cur.AllowedCIDRs, cur.AllowedPorts)
+	nextSet, _ := policy.New(next.AllowedCIDRs, next.AllowedPorts)
+	expands := len(next.AllowedPorts) > len(cur.AllowedPorts)
+	for _, c := range next.AllowedCIDRs {
+		if _, _, err := net.ParseCIDR(c); err == nil {
+			ip, ipnet, _ := net.ParseCIDR(c)
+			_ = ip
+			if !curSet.Empty() && !cidrCovered(curSet, ipnet) {
+				expands = true
+			}
+		}
+	}
+	_ = nextSet
+	if expands && !c.elevationOK(r, user) {
+		c.flash(w, "扩大白名单需要输入 TOTP 动态码")
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	if capSet, err := policy.New(cloudRow.CapCIDRs, nil); err == nil && !capSet.Empty() {
+		if allowed, err := policy.New(cidrs, ports); err == nil && !policy.CIDRSubset(allowed, capSet) {
+			c.flash(w, "allowed_cidrs 超出云 "+cloud+" 的 cap 网段 "+strings.Join(cloudRow.CapCIDRs, ",")+":allowed 只能是 cap 的子集(cap 只能上机改)")
+			http.Redirect(w, r, "/channels", http.StatusSeeOther)
+			return
+		}
+	}
+	if err := c.st.SetCloudPolicy(ctx, cloud, next); err != nil {
+		c.flash(w, "保存失败: "+err.Error())
+	} else {
+		_ = c.st.Log(ctx, user, "policy.set", cloud, fmt.Sprintf("cidrs=%v ports=%v", cidrs, ports))
+		c.flash(w, "云 "+cloud+" 白名单已更新(记得下发)")
+	}
+	http.Redirect(w, r, "/channels", http.StatusSeeOther)
+}
+
+// cidrCovered 判断 ipnet 是否被 set 中任一网段覆盖。
+func cidrCovered(set *policy.Set, ipnet *net.IPNet) bool {
+	ones, bits := ipnet.Mask.Size()
+	if ones == 0 && bits == 0 {
+		return false
+	}
+	// 用网段首地址和末地址做包含判断。
+	first := ipnet.IP
+	last := make(net.IP, len(first))
+	for i := range first {
+		last[i] = first[i] | ^ipnet.Mask[i]
+	}
+	return set.ContainsIP(first) && set.ContainsIP(last)
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, x := range strings.Split(s, ",") {
+		if x = strings.TrimSpace(x); x != "" {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func parsePorts(s string) []uint16 {
+	var out []uint16
+	for _, x := range strings.Split(s, ",") {
+		x = strings.TrimSpace(x)
+		if x == "" {
+			continue
+		}
+		var n int
+		if _, err := fmt.Sscanf(x, "%d", &n); err == nil && n > 0 && n < 65536 {
+			out = append(out, uint16(n))
+		}
+	}
+	return out
+}
+
+func strconvAtoi(s string, def int) (int, error) {
+	if s == "" {
+		return def, nil
+	}
+	var n int
+	_, err := fmt.Sscanf(s, "%d", &n)
+	return n, err
+}
+
+func strconvParseUint(s string) (uint64, error) {
+	var n uint64
+	_, err := fmt.Sscanf(s, "%d", &n)
+	return n, err
+}
+
+func urlQuery(s string) string {
+	return url.QueryEscape(s)
+}
+
+// ---- S11 云登记表 ----
+
+type cloudRow struct {
+	Cloud   store.Cloud
+	Agent   *store.Agent
+	Status  string
+	AgentID string
+	Allowed string
+	Ports   string
+	Enabled int
+	Total   int
+}
+
+func (c *Console) pageClouds(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	clouds, _ := c.st.ListClouds(ctx)
+	agents, _ := c.st.ListAgents(ctx)
+	agentByCloud := map[string]*store.Agent{}
+	for i := range agents {
+		agentByCloud[agents[i].CloudID] = &agents[i]
+	}
+	channels, _ := c.st.ListChannels(ctx)
+	var rows []cloudRow
+	for _, cl := range clouds {
+		pol, _ := c.st.GetCloudPolicy(ctx, cl.ID)
+		row := cloudRow{Cloud: cl, Agent: agentByCloud[cl.ID], AgentID: cloudAgentID(cl.ID),
+			Allowed: strings.Join(pol.AllowedCIDRs, ","), Ports: joinPorts(pol.AllowedPorts)}
+		if row.Agent != nil {
+			row.Status = row.Agent.Status
+		}
+		for _, ch := range channels {
+			if ch.CloudID == cl.ID {
+				row.Total++
+				if ch.Enabled {
+					row.Enabled++
+				}
+			}
+		}
+		rows = append(rows, row)
+	}
+	c.render(w, "clouds", map[string]any{
+		"User": user, "Flash": c.readFlash(r), "Rows": rows,
+	})
+}
+
+func joinPorts(ps []uint16) string {
+	out := make([]string, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, fmt.Sprint(p))
+	}
+	return strings.Join(out, ",")
+}
+
+func (c *Console) doCloudNew(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	id := formValue(r, "id")
+	display := formValue(r, "display")
+	capRaw := formValue(r, "cap")
+	account := formValue(r, "account")
+	endpoint := formValue(r, "endpoint")
+	if !cloudIDRe.MatchString(id) {
+		c.flash(w, "云标识必须小写字母开头、1-8 位字母数字(如 a、b、c1)")
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	clouds, _ := c.st.ListClouds(ctx)
+	for _, cl := range clouds {
+		if cl.ID == id {
+			c.flash(w, "云 "+id+" 已登记,拒绝重复登记(重复会覆盖显示名与 cap);如需重来,先用本页「清理」删除该云,再换新标识重登记")
+			http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+			return
+		}
+	}
+	if display == "" {
+		display = id
+	}
+	var caps []string
+	for _, s := range splitList(capRaw) {
+		if _, _, err := net.ParseCIDR(s); err != nil {
+			c.flash(w, "cap 网段不是合法 CIDR: "+s)
+			http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+			return
+		}
+		caps = append(caps, s)
+	}
+	if len(caps) == 0 {
+		c.flash(w, "请填本云 VPC 网段 cap(如 192.168.0.0/16);allowed 白名单只能是它的子集")
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	if endpoint != "" {
+		if host, port, err := net.SplitHostPort(endpoint); err != nil || host == "" || port == "0" {
+			c.flash(w, "endpoint 格式应为 公网IP:端口")
+			http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+			return
+		}
+	}
+	if err := c.st.UpsertCloud(ctx, id, display); err != nil {
+		c.flash(w, "登记失败: "+err.Error())
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	if err := c.st.SetCloudCap(ctx, id, caps); err != nil {
+		c.flash(w, "写 cap 失败: "+err.Error())
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	_ = c.st.SetCloudMeta(ctx, id, account, endpoint)
+	_ = c.st.Log(ctx, user, "cloud.add", id, fmt.Sprintf("display=%q account=%q endpoint=%q cap=%v", display, account, endpoint, caps))
+	c.flash(w, "云 "+id+"("+display+")已登记。下一步:进入该云页面生成安装包,装机后 15 秒探测自动上线;通道名前缀 "+id+"-、channel_id 前缀 ch-"+id+"-")
+	http.Redirect(w, r, "/agent/"+id, http.StatusSeeOther)
+}
+
+func (c *Console) doCloudMeta(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	id := formValue(r, "id")
+	account, endpoint := formValue(r, "account"), formValue(r, "endpoint")
+	if endpoint != "" {
+		if host, port, err := net.SplitHostPort(endpoint); err != nil || host == "" || port == "0" {
+			c.flash(w, "endpoint 格式应为 公网IP:端口")
+			http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+			return
+		}
+	}
+	if err := c.st.SetCloudMeta(ctx, id, account, endpoint); err != nil {
+		c.flash(w, "保存失败: "+err.Error())
+	} else {
+		_ = c.st.Log(ctx, user, "cloud.meta", id, fmt.Sprintf("account=%q endpoint=%q", account, endpoint))
+		c.flash(w, "云 "+id+" 登记信息已更新")
+	}
+	http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+}
+
+func (c *Console) doCloudDel(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	id := formValue(r, "id")
+	hadAgent, err := c.st.SoftDeleteCloud(ctx, id)
+	if err != nil {
+		c.flash(w, "清理失败: "+err.Error())
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	if hadAgent && c.hooks.AgentStop != nil {
+		c.hooks.AgentStop(id)
+	}
+	_ = c.st.Log(ctx, user, "cloud.del", id, "软删;标识永久占用不可复用;agent 随云清理;历史日志保留")
+	if hadAgent {
+		c.flash(w, "云 "+id+" 已清理(软删):标识永久占用不可复用;该云 agent 登记一并移除;历史日志仍按标识保留")
+	} else {
+		c.flash(w, "云 "+id+" 已清理(软删):标识永久占用不可复用;历史日志仍按标识保留")
+	}
+	http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+}
+
+// ---- S9/S10 agent 与安装包 ----
+
+type packageResult struct {
+	Token, Archive, Manifest, Link string
+	AgentID, Fingerprint           string
+	Expires                        string
+}
+
+func (c *Console) pageAgent(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	cloudID := r.PathValue("cloud")
+	clouds, _ := c.st.ListClouds(ctx)
+	var cloud *store.Cloud
+	for i := range clouds {
+		if clouds[i].ID == cloudID {
+			cloud = &clouds[i]
+		}
+	}
+	if cloud == nil {
+		c.flash(w, "云不存在: "+cloudID)
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	agents, _ := c.st.ListAgents(ctx)
+	var agentsOf []store.Agent
+	var agent *store.Agent
+	for i := range agents {
+		if agents[i].CloudID == cloudID {
+			agentsOf = append(agentsOf, agents[i])
+			if agent == nil {
+				agent = &agents[i]
+			}
+		}
+	}
+	pol, _ := c.st.GetCloudPolicy(ctx, cloudID)
+	alerts, _ := c.st.ListAlerts(ctx, 20, false)
+	var cloudAlerts []store.Alert
+	for _, a := range alerts {
+		if a.CloudID == cloudID || a.CloudID == "" {
+			cloudAlerts = append(cloudAlerts, a)
+		}
+	}
+	var pkg *packageResult
+	if tok := formValue(r, "token"); tok != "" {
+		pkg = &packageResult{Token: tok, Archive: formValue(r, "archive"),
+			Manifest: formValue(r, "manifest"), Link: "/package/" + tok, Expires: "24 小时"}
+		if agent != nil {
+			pkg.AgentID = cloudAgentID(cloudID)
+			pkg.Fingerprint = agent.CertFP
+		}
+	}
+	c.render(w, "agent", map[string]any{
+		"User": user, "Flash": c.readFlash(r), "Cloud": cloud, "Agent": agent,
+		"Stats": statsOf(agent), "Policy": pol, "Cap": cloud.CapCIDRs,
+		"Agents": agentsOf, "Alerts": cloudAlerts, "Pkg": pkg,
+		"TunnelPin": c.sg.TunnelPin().Colons(), "SignPub": c.sg.ConfigPubHex(),
+		"AgentID": cloudAgentID(cloudID),
+	})
+}
+
+func statsOf(a *store.Agent) store.AgentStats {
+	if a == nil {
+		return store.AgentStats{}
+	}
+	return a.Stats()
+}
+
+func (c *Console) doAgentPackage(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	cloudID := r.PathValue("cloud")
+	name := formValue(r, "name")
+	if name == "" {
+		name = cloudAgentID(cloudID)
+	}
+	listen := formValue(r, "listen")
+	if listen == "" {
+		listen = "0.0.0.0:443"
+	}
+	endpoint := formValue(r, "endpoint")
+	cidrs := splitList(formValue(r, "cidrs"))
+	ports := parsePorts(formValue(r, "ports"))
+	if c.hooks.BuildPackage == nil {
+		c.flash(w, "服务端未接入安装包生成")
+		http.Redirect(w, r, "/agent/"+cloudID, http.StatusSeeOther)
+		return
+	}
+	token, archive, manifest, err := c.hooks.BuildPackage(cloudID, name, listen, endpoint, cidrs, ports)
+	if err != nil {
+		c.flash(w, "生成安装包失败: "+err.Error())
+		http.Redirect(w, r, "/agent/"+cloudID, http.StatusSeeOther)
+		return
+	}
+	_ = c.st.Log(ctx, user, "agent.package", cloudID, fmt.Sprintf("name=%s listen=%s endpoint=%s cidrs=%v ports=%v", name, listen, endpoint, cidrs, ports))
+	c.flash(w, "安装包已生成:一次性下载链接 24 小时内有效;私钥打包后已销毁。装完 15 秒内探测自动上线。")
+	q := url.QueryEscape(token)
+	http.Redirect(w, r, "/agent/"+cloudID+"?token="+q+"&archive="+url.QueryEscape(archive)+"&manifest="+url.QueryEscape(manifest), http.StatusSeeOther)
+}
+
+// ---- S10 SSH 远程安装 ----
+
+type installForm struct {
+	Host, User, Dir        string
+	Port                   int
+	Name, Listen, Endpoint string
+	CIDRs, Ports, HostKey  string
+}
+
+func installDefaults(cloud *store.Cloud, pol store.CloudPolicy) installForm {
+	f := installForm{Port: 22, User: "root", Dir: "/root/zz-install",
+		Name: cloudAgentID(cloud.ID), Listen: "0.0.0.0:443", Endpoint: cloud.Endpoint,
+		CIDRs: strings.Join(pol.AllowedCIDRs, ",")}
+	var ports []string
+	for _, p := range pol.AllowedPorts {
+		ports = append(ports, fmt.Sprint(p))
+	}
+	f.Ports = strings.Join(ports, ",")
+	if h, _, err := net.SplitHostPort(cloud.Endpoint); err == nil {
+		f.Host = h
+	} else {
+		f.Host = cloud.Endpoint
+	}
+	return f
+}
+
+func (c *Console) findCloud(ctx context.Context, id string) *store.Cloud {
+	clouds, _ := c.st.ListClouds(ctx)
+	for i := range clouds {
+		if clouds[i].ID == id {
+			return &clouds[i]
+		}
+	}
+	return nil
+}
+
+func (c *Console) pageAgentInstall(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	cloudID := r.PathValue("cloud")
+	cloud := c.findCloud(ctx, cloudID)
+	if cloud == nil {
+		c.flash(w, "云不存在: "+cloudID)
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	pol, _ := c.st.GetCloudPolicy(ctx, cloudID)
+	c.render(w, "agentinstall", map[string]any{
+		"User": user, "Flash": c.readFlash(r), "Cloud": cloud,
+		"Form": installDefaults(cloud, pol),
+	})
+}
+
+func (c *Console) doAgentInstall(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	cloudID := r.PathValue("cloud")
+	cloud := c.findCloud(ctx, cloudID)
+	if cloud == nil {
+		c.flash(w, "云不存在: "+cloudID)
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	port, _ := strconvAtoi(formValue(r, "port"), 22)
+	f := installForm{
+		Host: formValue(r, "host"), Port: port,
+		User: formValue(r, "user"), Dir: formValue(r, "dir"),
+		Name: formValue(r, "name"), Listen: formValue(r, "listen"), Endpoint: formValue(r, "endpoint"),
+		CIDRs: formValue(r, "cidrs"), Ports: formValue(r, "ports"), HostKey: formValue(r, "host_key"),
+	}
+	if f.User == "" {
+		f.User = "root"
+	}
+	if f.Dir == "" {
+		f.Dir = "/root/zz-install"
+	}
+	if f.Port == 0 {
+		f.Port = 22
+	}
+	errText := ""
+	done := false
+	var steps []InstallStep
+	render := func() {
+		c.render(w, "agentinstall", map[string]any{
+			"User": user, "Flash": c.readFlash(r), "Cloud": cloud,
+			"Form": f, "Steps": steps, "Err": errText, "Done": done,
+		})
+	}
+	if !c.elevationOK(r, user) {
+		errText = "SSH 装机是高危操作,需要输入当前账号的 TOTP 动态码"
+		render()
+		return
+	}
+	if c.hooks.BuildPackage == nil || c.hooks.SSHInstall == nil {
+		errText = "服务端未接入 SSH 装机"
+		render()
+		return
+	}
+	if f.Host == "" || f.Endpoint == "" {
+		errText = "请填写 SSH 主机与 agent endpoint(公网 IP:443)"
+		render()
+		return
+	}
+	token, archive, _, err := c.hooks.BuildPackage(cloudID, f.Name, f.Listen, f.Endpoint, splitList(f.CIDRs), parsePorts(f.Ports))
+	if err != nil {
+		errText = "生成安装包失败: " + err.Error()
+		render()
+		return
+	}
+	steps = append(steps, InstallStep{Label: "生成安装包", Detail: f.Endpoint + " · " + f.Name, OK: true})
+	req := InstallRequest{
+		Host: f.Host, Port: f.Port, User: f.User, Dir: f.Dir, HostKey: f.HostKey,
+		Password: formValue(r, "password"), PrivateKey: formValue(r, "private_key"),
+		Passphrase: formValue(r, "passphrase"),
+	}
+	more, ierr := c.hooks.SSHInstall(req, archive)
+	steps = append(steps, more...)
+	if ierr != nil {
+		errText = "SSH 装机失败: " + ierr.Error()
+		_ = c.st.Log(ctx, user, "agent.install", cloudID, "失败: "+ierr.Error())
+		render()
+		return
+	}
+	// 装成功后该一次性链接已无意义:消费并删除归档(私钥随之销毁)。
+	if path, cerr := c.st.ConsumePackage(ctx, authn.HashToken(token)); cerr == nil && path != "" {
+		_ = os.Remove(path)
+	}
+	_ = c.st.Log(ctx, user, "agent.install", cloudID,
+		fmt.Sprintf("host=%s port=%d user=%s dir=%s", f.Host, f.Port, f.User, f.Dir))
+	done = true
+	render()
+}
+
+func (c *Console) doRebuild(w http.ResponseWriter, r *http.Request, user string) {
+	cloud := r.PathValue("cloud")
+	msgs := c.rebuild(r.Context(), cloud, user)
+	c.flash(w, strings.Join(msgs, "\n"))
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (c *Console) pageDownload(w http.ResponseWriter, r *http.Request, user string) {
+	c.render(w, "download", map[string]any{"User": user, "Flash": c.readFlash(r)})
+}
+
+func (c *Console) getPackage(w http.ResponseWriter, r *http.Request) {
+	token := authn.HashToken(r.PathValue("token"))
+	path, err := c.st.ConsumePackage(r.Context(), token)
+	if err != nil || path == "" {
+		http.Error(w, "链接无效或已使用(安装包一次性,24 小时有效)", http.StatusGone)
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		http.Error(w, "安装包已不可用", http.StatusGone)
+		return
+	}
+	_ = os.Remove(path)
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filepathBase(path)+`"`)
+	http.ServeContent(w, r, filepathBase(path), time.Now(), bytes.NewReader(data))
+}
+
+func filepathBase(p string) string {
+	if i := strings.LastIndexByte(p, '/'); i >= 0 {
+		return p[i+1:]
+	}
+	return p
+}

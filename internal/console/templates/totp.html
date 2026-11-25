@@ -1,0 +1,22 @@
+{{define "content"}}
+<div class="login">
+  {{if eq .Mode "setup"}}
+  <h1>绑定 TOTP</h1>
+  <p class="sub">管理员账号必须绑定 TOTP 才能进入控制台。用验证器扫描或手工录入,然后输入 6 位动态码完成绑定。</p>
+  <div class="notice mono">密钥: {{.Secret}}</div>
+  <div class="hint mono" style="word-break:break-all;margin-bottom:14px">{{.Otpauth}}</div>
+  <form method="post" action="/totp/setup">
+    <div class="field"><label>6 位动态码</label><input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" autofocus></div>
+    <button class="btn primary" type="submit" style="width:100%">完成绑定</button>
+  </form>
+  {{else}}
+  <h1>二次验证</h1>
+  <p class="sub">请输入验证器中的 6 位动态码。{{.User}}</p>
+  <form method="post" action="/totp/verify">
+    <div class="field"><label>6 位动态码</label><input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" autofocus></div>
+    <button class="btn primary" type="submit" style="width:100%">验证</button>
+  </form>
+  <p class="footer"><a href="/logout">退出登录</a></p>
+  {{end}}
+</div>
+{{end}}

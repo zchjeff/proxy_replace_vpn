@@ -6,3 +6,6 @@ dist/
 *.db-wal
 *.db-shm
 .codegraph/
+
+# 本机构建产物
+/zz-gui

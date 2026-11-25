@@ -16,6 +16,7 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -26,10 +27,12 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"zz/internal/buildinfo"
 	"zz/internal/config"
 	"zz/internal/transport"
 )
@@ -37,7 +40,7 @@ import (
 // Signer 持有服务端全部密钥物。
 type Signer struct {
 	Dir        string
-	TunnelCert tls.Certificate   // ZZ 隧道证书(两腿共用)
+	TunnelCert tls.Certificate    // ZZ 隧道证书(两腿共用)
 	ConfigPriv ed25519.PrivateKey // 配置签名私钥
 	ConfigPub  ed25519.PublicKey
 	CACert     *x509.Certificate // 设备 CA
@@ -177,18 +180,33 @@ func (s *Signer) SignConfig(pkg *config.Package) (blob, sig []byte, sha string, 
 
 // AgentPackage 是安装包构建结果。
 type AgentPackage struct {
-	Dir         string   // 解包后的明文目录(仅服务端留存用于打包)
-	ArchivePath string   // tar.gz
-	ManifestSHA string   // manifest.json 的 sha256(交付校验)
-	Token       string   // 一次性下载 token(只在此处可见)
+	Dir         string // 解包后的明文目录(打包后即删除,不保留私钥)
+	ArchivePath string // tar.gz
+	ManifestSHA string // manifest.json 的 sha256(交付校验)
+	Token       string // 一次性下载 token(只在此处可见)
+	AgentID     string // zz-<cloud>-01
 	AgentCertFP transport.Pin
 }
 
 // BuildAgentPackage 为云上 agent 生成一次性安装包:agent 证书对只在包
 // 内出现,ZZ 侧构建后即删私钥文件。listen 形如 "0.0.0.0:443"。
 // capCIDRs 来自云登记表,预填进包内 cap.yaml(装机后只能上机改)。
-func (s *Signer) BuildAgentPackage(outDir, cloudID, agentName, listen string, capCIDRs []string) (*AgentPackage, error) {
+func (s *Signer) BuildAgentPackage(outDir, cloudID, agentName, listen string, capCIDRs []string, agentBinary string) (*AgentPackage, error) {
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		return nil, err
+	}
+	// 安装包里必须带可执行的 zz-agent;找不到就直接报错,绝不产出一个
+	// install.sh 装不了的空包。
+	binPath, err := findAgentBinary(agentBinary)
+	if err != nil {
+		return nil, err
+	}
+	binBytes, err := os.ReadFile(binPath)
+	if err != nil {
+		return nil, fmt.Errorf("signer: read agent binary: %w", err)
+	}
+	binSum := sha256.Sum256(binBytes)
+	if err := os.WriteFile(filepath.Join(outDir, "zz-agent"), binBytes, 0o755); err != nil {
 		return nil, err
 	}
 	cert, der, keyDER, err := newSelfSignedEC("zz-agent-"+cloudID, 10*365*24*time.Hour)
@@ -244,10 +262,16 @@ cap: /etc/zz/cap.yaml
 		return nil, err
 	}
 
+	agentID := "zz-" + cloudID + "-01"
 	manifest := map[string]any{
 		"cloud":              cloudID,
 		"agent":              agentName,
+		"agent_id":           agentID,
+		"cert_fp":            transport.Fingerprint(der).String(),
 		"tunnel_cert_sha256": transport.Fingerprint(der).String(),
+		"zz_tunnel_sha256":   s.TunnelPin().String(),
+		"binary_sha256":      hex.EncodeToString(binSum[:]),
+		"version":            buildinfo.Version,
 		"created_at":         time.Now().UTC().Format(time.RFC3339),
 	}
 	manifestJSON, _ := json.MarshalIndent(manifest, "", "  ")
@@ -255,18 +279,43 @@ cap: /etc/zz/cap.yaml
 		return nil, err
 	}
 
-	// 打包 tar.gz
+	// 打包 tar.gz;随后删除明文目录——私钥只存在于一次性归档里。
 	archive, err := tarDir(outDir)
 	if err != nil {
 		return nil, err
 	}
+	if err := os.RemoveAll(outDir); err != nil {
+		return nil, fmt.Errorf("signer: destroy plaintext package dir: %w", err)
+	}
 
 	return &AgentPackage{
-		Dir:         outDir,
 		ArchivePath: archive,
 		ManifestSHA: config.SumHex(manifestJSON),
+		AgentID:     agentID,
 		AgentCertFP: transport.Fingerprint(cert.Certificate[0]),
 	}, nil
+}
+
+// findAgentBinary 定位 zz-agent:显式路径 > 与当前可执行文件同目录 >
+// PATH > 当前目录。服务端产物与 agent 产物在发行包里同目录。
+func findAgentBinary(explicit string) (string, error) {
+	candidates := []string{}
+	if explicit != "" {
+		candidates = append(candidates, explicit)
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "zz-agent"))
+	}
+	if p, err := exec.LookPath("zz-agent"); err == nil {
+		candidates = append(candidates, p)
+	}
+	candidates = append(candidates, "zz-agent")
+	for _, p := range candidates {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("找不到 zz-agent 可执行文件(用 --agent-binary 指定,或放在 zz 同目录/PATH)")
 }
 
 // ---- 内部辅助 ----

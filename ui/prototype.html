@@ -1240,7 +1240,7 @@
                 <tr><td>channel_id</td><td>系统分配 <code>ch-c-01</code>，不手填</td></tr>
                 <tr><td>agent_id</td><td>系统分配 <code>zz-c-01</code>，一云一台</td></tr>
                 <tr><td>网段</td><td>cap 填本云 VPC 网段（三朵云可同段 <code>192.168.0.0/16</code>），allowed 收到服务所在子网；出包写进 agent 本地，装机后只能上机改</td></tr>
-                <tr><td>删除云</td><td>先停该云全部通道；不允许直接删登记行，否则历史日志的 <code>cloud</code> 变孤儿</td></tr>
+                <tr><td>删除云</td><td>先删该云全部通道（含停用未删的），再在登记行点「清理」：软删、标识永久占用、agent 随云清理；历史日志的 <code>cloud</code> 不变孤儿</td></tr>
               </table>
             </div>
             <div class="card" style="margin-bottom:0">

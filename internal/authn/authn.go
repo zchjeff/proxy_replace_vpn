@@ -22,9 +22,9 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/crypto/argon2"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
+	"golang.org/x/crypto/argon2"
 
 	"zz/internal/store"
 	"zz/internal/transport"
@@ -99,13 +99,13 @@ func HashToken(token string) string {
 
 const (
 	maxFails     = 5
-	lockDuration = 15 * time.Minute
+	lockDuration = 10 * time.Minute
 	failWindow   = 10 * time.Minute
 )
 
 type loginState struct {
-	fails     int
-	firstFail time.Time
+	fails       int
+	firstFail   time.Time
 	lockedUntil time.Time
 }
 
@@ -154,6 +154,11 @@ func (l *Limiter) Success(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.m, key)
+}
+
+// Reset 解除某账号的失败计数与锁定(S7 管理员解锁)。
+func (l *Limiter) Reset(key string) {
+	l.Success(key)
 }
 
 // ---- TOTP ----

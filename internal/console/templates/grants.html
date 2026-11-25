@@ -1,48 +1,54 @@
-{{define "page"}}
-<h1>授权管理</h1>
-<div class="card">
-  <h2>组列表</h2>
-  <table>
-    <tr><th>组</th><th>成员</th><th>已授权通道</th><th>操作</th></tr>
-    {{range .Rows}}
-    <tr>
-      <td><b>{{.Group.Name}}</b></td>
-      <td>{{range .Members}}<code>{{.}}</code> {{else}}<span class="muted">无</span>{{end}}</td>
-      <td>{{range .Grants}}<code>{{.}}</code> {{else}}<span class="muted">无</span>{{end}}</td>
-      <td class="row">
-        <form class="inline" method="post" action="/grants/revoke" class="row">
-          <input type="hidden" name="group" value="{{.Group.Name}}">
-          <select name="channel_id">{{range $.Channels}}<option value="{{.ChannelID}}">{{.ChannelID}}</option>{{end}}</select>
-          <button class="danger">取消授权</button>
-        </form>
-      </td>
-    </tr>
-    {{else}}
-    <tr><td colspan="4" class="muted">暂无组</td></tr>
-    {{end}}
-  </table>
-</div>
-<div class="card">
-  <h2>建组</h2>
-  <form method="post" action="/grants/new-group" class="row">
-    <input name="name" placeholder="组名,如 dev" required>
-    <button>建组</button>
-  </form>
-</div>
-<div class="card">
-  <h2>授权通道给组</h2>
-  <form method="post" action="/grants/grant" class="row">
-    <select name="group">{{range .Rows}}<option value="{{.Group.Name}}">{{.Group.Name}}</option>{{end}}</select>
-    <select name="channel_id">{{range .Channels}}<option value="{{.ChannelID}}">{{.ChannelID}} {{.Name}}</option>{{end}}</select>
-    <button>授权</button>
-  </form>
-</div>
-<div class="card">
-  <h2>用户入组</h2>
-  <form method="post" action="/grants/member" class="row">
-    <select name="group">{{range .Rows}}<option value="{{.Group.Name}}">{{.Group.Name}}</option>{{end}}</select>
-    <select name="user">{{range .Users}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select>
-    <button>入组</button>
-  </form>
+{{define "content"}}
+<h1>授权矩阵</h1>
+<p class="sub">组 × 通道勾选;改动即时生效并留痕(没有保存按钮)。个人授权在用户编辑页追加,优先级高于组。</p>
+
+<div class="grid side">
+  <div class="card" style="overflow-x:auto">
+    <form method="post" action="/grants/matrix">
+      <table class="matrix">
+        <thead>
+          <tr><th>组 / 通道</th>{{range .Channels}}<th><a href="/channel/{{.ChannelID}}">{{.Name}}</a><div class="hint mono">{{.ChannelID}}</div></th>{{end}}</tr>
+        </thead>
+        <tbody>
+        {{range .Matrix}}
+          <tr>
+            <td><b>{{.Name}}</b><div class="hint">{{join .Members ", "}}</div></td>
+            {{range $i, $cell := .Cells}}
+            <td><input type="checkbox" name="cell" value="{{$.ID}}|{{$cell.ChannelRowID}}" {{if $cell.Checked}}checked{{end}}></td>
+            {{end}}
+          </tr>
+        {{else}}
+          <tr><td colspan="{{add (len $.Channels) 1}}" class="empty">还没有组。</td></tr>
+        {{end}}
+        </tbody>
+      </table>
+      <div class="row" style="margin-top:14px">
+        <button class="btn primary" type="submit">应用矩阵变更</button>
+        <span class="hint">取消勾选会断开该组成员在该通道上的现有会话。</span>
+      </div>
+    </form>
+  </div>
+
+  <div>
+    <div class="card">
+      <h2>组</h2>
+      <div class="list">
+        {{range .Groups}}
+        {{$gid := .ID}}
+        <div class="item"><b>{{.Name}}</b>
+          <div class="hint">已授权: {{range $.Matrix}}{{if eq .ID $gid}}{{join .Grants ", "}}{{end}}{{end}}</div>
+        </div>
+        {{else}}<div class="empty">还没有组。</div>{{end}}
+      </div>
+    </div>
+    <div class="card">
+      <h2>新建组</h2>
+      <form class="row" method="post" action="/grants/new-group">
+        <input type="text" name="name" placeholder="组名,如 dev" style="flex:1;min-width:120px" required>
+        <button class="btn" type="submit">创建</button>
+      </form>
+      <p class="footer">组是平的,不支持嵌套;成员在「用户 → 编辑」里调整。</p>
+    </div>
+  </div>
 </div>
 {{end}}

@@ -1,57 +1,74 @@
-{{define "page"}}
-<h1>通道管理</h1>
+{{define "content"}}
+<h1>通道</h1>
+<p class="sub">channel_id 是身份,端口只是入口;入向 443 唯一。共 {{.Total}} 条(含停用,不含已删除)。</p>
+
+<div class="card tight">
+  <form class="row" method="get" action="/channels">
+    <div class="field" style="flex:2;min-width:220px;margin:0"><label>搜索</label><input type="text" name="q" value="{{.Q}}" placeholder="通道名 / target / channel_id"></div>
+    <div class="field" style="min-width:150px;margin:0"><label>云</label>
+      <select name="cloud"><option value="">全部云</option>{{range .Clouds}}<option value="{{.ID}}" {{if eq $.FCloud .ID}}selected{{end}}>{{.Display}} ({{.ID}})</option>{{end}}</select>
+    </div>
+    <div class="field" style="min-width:140px;margin:0"><label>状态</label>
+      <select name="status"><option value="">全部状态</option>
+        <option value="正常" {{if eq .FStatus "正常"}}selected{{end}}>正常</option>
+        <option value="下发中" {{if eq .FStatus "下发中"}}selected{{end}}>下发中</option>
+        <option value="配置漂移" {{if eq .FStatus "配置漂移"}}selected{{end}}>配置漂移</option>
+        <option value="停用" {{if eq .FStatus "停用"}}selected{{end}}>停用</option>
+      </select>
+    </div>
+    <button class="btn" type="submit">筛选</button>
+    <a class="btn primary" href="/channels/new">新增通道</a>
+  </form>
+</div>
+
 <div class="card">
-  <h2>通道列表</h2>
-  <table>
-    <tr><th>通道 ID</th><th>名称</th><th>云</th><th>协议</th><th>后端</th><th>并发上限</th><th>空闲超时</th><th>状态</th><th>操作</th></tr>
-    {{range .Channels}}
+<table>
+  <thead><tr><th>通道名 / channel_id</th><th>云</th><th>目标</th><th>授权</th><th>协议</th><th>限制</th><th>会话</th><th>状态</th><th>操作</th></tr></thead>
+  <tbody>
+  {{range .Rows}}
     <tr>
-      <td><code>{{.ChannelID}}</code></td><td>{{.Name}}</td><td>{{.CloudID}}</td><td>{{.Proto}}</td>
-      <td><code>{{.Target}}</code></td><td>{{.MaxSessions}}</td><td>{{.IdleTimeoutS}}s</td>
-      <td>{{if .Enabled}}<span class="badge on">启用</span>{{else}}<span class="badge off">停用</span>{{end}}</td>
-      <td class="row">
-        <a href="/channel/{{.ChannelID}}">详情</a>
-        <a href="/channels/edit?cid={{.ChannelID}}">编辑</a>
-        <form class="inline" method="post" action="/channels/toggle"><input type="hidden" name="channel_id" value="{{.ChannelID}}"><button class="ghost">{{if .Enabled}}停用{{else}}启用{{end}}</button></form>
-        <form class="inline" method="post" action="/channels/del"><input type="hidden" name="channel_id" value="{{.ChannelID}}"><button class="danger">删除</button></form>
+      <td><a href="/channel/{{.Ch.ChannelID}}"><b>{{.Ch.Name}}</b></a><div class="hint mono">{{.Ch.ChannelID}}</div></td>
+      <td>{{.Cloud}}</td>
+      <td class="mono">{{.Ch.Target}}</td>
+      <td>{{range .Groups}}<span class="chip neutral">{{.}}</span> {{end}}{{if .Personal}}<span class="chip info">个人 {{.Personal}}</span>{{end}}{{if and (not .Groups) (not .Personal)}}<span class="chip warn">未授权</span>{{end}}</td>
+      <td><span class="chip">{{.Ch.Proto}}</span></td>
+      <td class="nowrap">并发 {{.Ch.MaxSessions}}<div class="hint">{{.Idle}}</div></td>
+      <td>{{if .Sessions}}<a href="/channel/{{.Ch.ChannelID}}?tab=sessions">{{.Sessions}}</a>{{else}}0{{end}}</td>
+      <td><span class="chip {{.Tone}}">{{.Status}}</span><div class="hint">v{{.ExpVer}} / v{{.Applied}}</div></td>
+      <td class="nowrap">
+        <a class="btn sm" href="/channel/{{.Ch.ChannelID}}">详情</a>
+        <a class="btn sm" href="/channels/edit?cid={{.Ch.ChannelID}}">编辑</a>
+        <form class="inline" method="post" action="/channels/toggle"><input type="hidden" name="channel_id" value="{{.Ch.ChannelID}}"><button class="btn sm" type="submit">{{if .Ch.Enabled}}停用{{else}}启用{{end}}</button></form>
+        <a class="btn sm danger" href="/channels/delete/{{.Ch.ChannelID}}">删除</a>
       </td>
     </tr>
-    {{else}}
-    <tr><td colspan="9" class="muted">暂无通道</td></tr>
-    {{end}}
-  </table>
-  <p class="muted">删除为软删:通道名永久占用,不可复用;停用通道存量会话立即断开。变更后需 rebuild 下发。</p>
+  {{else}}
+    <tr><td colspan="9" class="empty">没有匹配的通道。</td></tr>
+  {{end}}
+  </tbody>
+</table>
 </div>
+
+{{if .Policies}}
 <div class="card">
-  <h2>新建通道</h2>
-  <form method="post" action="/channels/new" class="row">
-    <select name="cloud">{{range .Clouds}}<option value="{{.ID}}">{{.Display}}</option>{{end}}</select>
-    <input name="channel_id" placeholder="留空自动分配 ch-<云>-NN" style="width:200px">
-    <input name="name" placeholder="名称,前缀须=云标识,如 a-prod-mysql" required style="width:220px">
-    <select name="proto"><option value="tcp">tcp</option><option value="udp">udp</option></select>
-    <input name="target" placeholder="10.0.0.5:3306" required style="flex:1">
-    <input name="max_sessions" type="number" value="4" style="width:70px" title="并发上限">
-    <input name="idle_timeout_s" type="number" value="1800" style="width:90px" title="空闲超时(秒)">
-    <label class="row" style="gap:4px"><input type="checkbox" name="elevate" value="1"> 一键提升白名单</label>
-    <button>创建</button>
-  </form>
-  <p class="muted">所属云只能从<a href="/clouds">云登记表</a>下拉选;target 预检三分支:已放行直接保存 /
-  端口或 IP 不在 allowed 时勾选「一键提升白名单」后保存(新后端还需安全组出方向放行)/
-  IP 超出该云 cap 只能上机改。<a href="/clouds">新增云 →</a></p>
-</div>
-<div class="card">
-  <h2>云级 allowed 白名单(签名配置的内容)</h2>
+  <div class="card-h"><h2>云白名单(allowed)</h2><span class="hint">allowed 只能是云登记表 cap 的子集;提升端口需 TOTP</span></div>
   {{range .Clouds}}
-  {{$pol := index $.Policies .ID}}
-  <form method="post" action="/policy" class="row" style="margin-bottom:6px">
-    <b style="width:120px">{{.Display}}</b>
+  {{if index $.Policies .ID}}
+  <form method="post" action="/policy" style="border-top:1px solid var(--line);padding:12px 0">
     <input type="hidden" name="cloud" value="{{.ID}}">
-    <input name="cidrs" value="{{range $i, $c := $pol.AllowedCIDRs}}{{if $i}},{{end}}{{$c}}{{end}}" placeholder="10.0.0.0/8,172.16.0.0/12" style="flex:1">
-    <input name="ports" value="{{range $i, $n := $pol.AllowedPorts}}{{if $i}},{{end}}{{$n}}{{end}}" placeholder="3306,6379,22" style="width:180px">
-    <label class="row" style="gap:4px" title="仅当要把非空白名单清成空时需要勾选,防误清空"><input type="checkbox" name="confirm_clear" value="1"> 确认清空</label>
-    <button class="ghost">保存</button>
+    <div class="row">
+      <div style="flex:1;min-width:260px"><b>{{.Display}}</b> <span class="hint mono">{{.ID}}</span>
+        <div class="hint">cap: {{join .CapCIDRs ", "}}</div>
+      </div>
+      <div class="field" style="flex:2;min-width:240px;margin:0"><label>allowed_cidrs(逗号分隔)</label><input type="text" name="cidrs" value="{{join (index $.Policies .ID).AllowedCIDRs ", "}}"></div>
+      <div class="field" style="min-width:160px;margin:0"><label>allowed_ports</label><input type="text" name="ports" value="{{range $i,$p := (index $.Policies .ID).AllowedPorts}}{{if $i}},{{end}}{{$p}}{{end}}"></div>
+      <div class="field" style="min-width:120px;margin:0"><label>TOTP(扩大时)</label><input type="text" name="totp" inputmode="numeric" placeholder="6 位"></div>
+      <button class="btn" type="submit">保存白名单</button>
+    </div>
+    <label class="hint"><input type="checkbox" name="confirm_clear" value="1"> 确认清空(仅在确实要清空时勾选)</label>
   </form>
   {{end}}
-  <p class="muted">allowed ⊆ 云侧 agent 本地 cap;target ⊆ allowed(域名在拨号时再校验解析 IP)。保存后需 rebuild 下发。</p>
+  {{end}}
 </div>
+{{end}}
 {{end}}

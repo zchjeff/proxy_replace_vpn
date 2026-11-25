@@ -1,23 +1,69 @@
-{{define "page"}}
-<h1>连接日志(S8)</h1>
+{{define "content"}}
+<h1>日志与告警</h1>
+<p class="sub">连接日志保留 90 天;每行都带云。告警同源 10 分钟合并,处理后写备注。</p>
+
+<div class="tabs">
+  <a class="{{if eq .Tab "conns"}}on{{end}}" href="/conns?tab=conns">连接日志</a>
+  <a class="{{if eq .Tab "audit"}}on{{end}}" href="/conns?tab=audit">操作留痕</a>
+  <a class="{{if eq .Tab "alerts"}}on{{end}}" href="/conns?tab=alerts">告警</a>
+</div>
+
+{{if ne .Tab "alerts"}}
+<div class="card tight">
+  <form class="row" method="get" action="/conns">
+    <input type="hidden" name="tab" value="{{.Tab}}">
+    <div class="field" style="flex:2;min-width:220px;margin:0"><label>搜索</label><input type="text" name="q" value="{{.Q}}" placeholder="账号 / 通道 / 动作 / 目标"></div>
+    <div class="field" style="min-width:160px;margin:0"><label>云</label><select name="cloud"><option value="">全部云</option>{{range .Clouds}}<option value="{{.ID}}" {{if eq $.FCloud .ID}}selected{{end}}>{{.Display}} ({{.ID}})</option>{{end}}</select></div>
+    <button class="btn" type="submit">筛选</button>
+    {{if eq .Tab "conns"}}<a class="btn" href="/export/conns.csv?q={{.Q}}&cloud={{.FCloud}}">导出 CSV</a>{{end}}
+  </form>
+</div>
+{{end}}
+
+{{if eq .Tab "conns"}}
 <div class="card">
   <table>
-    <tr><th>#</th><th>用户</th><th>通道</th><th>云</th><th>开始</th><th>结束</th><th>下行</th><th>上行</th></tr>
-    {{range .Logs}}
-    <tr>
-      <td class="muted">{{.ID}}</td>
-      <td>{{.UserName}}</td>
-      <td><code>{{.ChannelID}}</code></td>
-      <td>{{.CloudID}}</td>
-      <td>{{fmtTime .StartedAt}}</td>
-      <td>{{if .EndedAt}}{{fmtTime .EndedAt}}{{else}}<span class="badge on">在线</span>{{end}}</td>
-      <td>{{fmtBytes .BytesIn}}</td>
-      <td>{{fmtBytes .BytesOut}}</td>
-    </tr>
-    {{else}}
-    <tr><td colspan="8" class="muted">暂无记录</td></tr>
-    {{end}}
+    <thead><tr><th>时间</th><th>账号</th><th>通道</th><th>云</th><th>目标</th><th>时长</th><th>上行</th><th>下行</th><th>结束原因</th></tr></thead>
+    <tbody>
+    {{range .Conns}}
+      <tr><td class="mono">{{fmtTime .StartedAt}}</td><td>{{.UserName}}</td><td class="mono">{{.ChannelID}}</td><td>{{.CloudID}}</td><td class="mono">-</td>
+        <td class="mono">{{if .EndedAt}}{{fmtTime .EndedAt}}{{else}}进行中{{end}}</td>
+        <td class="mono">{{fmtBytes .BytesOut}}</td><td class="mono">{{fmtBytes .BytesIn}}</td>
+        <td>{{if .CloseReason}}<span class="chip {{if eq .CloseReason "正常关闭"}}ok{{else}}warn{{end}}">{{.CloseReason}}</span>{{else}}-{{end}}</td></tr>
+    {{else}}<tr><td colspan="9" class="empty">没有连接记录。</td></tr>{{end}}
+    </tbody>
   </table>
-  <p class="muted">最近 200 条;客户端只显示本地端口+通道名+所属云,这里才是完整留痕。</p>
 </div>
+{{end}}
+
+{{if eq .Tab "audit"}}
+<div class="card">
+  <table>
+    <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>目标</th><th>详情</th></tr></thead>
+    <tbody>
+    {{range .Changes}}
+      <tr><td class="mono">{{fmtTime .CreatedAt}}</td><td>{{.Actor}}</td><td><span class="chip">{{.Action}}</span></td><td class="mono">{{.Target}}</td><td class="mono">{{.Detail}}</td></tr>
+    {{else}}<tr><td colspan="5" class="empty">没有留痕。</td></tr>{{end}}
+    </tbody>
+  </table>
+</div>
+{{end}}
+
+{{if eq .Tab "alerts"}}
+<div class="card">
+  <table>
+    <thead><tr><th>时间</th><th>云</th><th>类型</th><th>详情</th><th>状态 / 备注</th><th></th></tr></thead>
+    <tbody>
+    {{range .Alerts}}
+      <tr><td class="mono">{{fmtTime .CreatedAt}}</td><td>{{.CloudID}}</td><td><span class="chip {{if eq .Kind "heartbeat"}}error{{else if eq .Kind "handshake"}}error{{else}}warn{{end}}">{{.Kind}}</span></td>
+        <td>{{.Detail}}</td>
+        <td>{{if .ResolvedAt}}<span class="chip ok">已处理</span><div class="hint">{{fmtTime .ResolvedAt}} {{.Note}}</div>{{else}}<span class="chip warn">未处理</span>{{end}}</td>
+        <td>{{if not .ResolvedAt}}
+          <form class="row" method="post" action="/alerts/resolve"><input type="hidden" name="id" value="{{.ID}}"><input type="text" name="note" placeholder="备注" style="width:120px"><button class="btn sm" type="submit">标记已处理</button></form>
+        {{end}}</td></tr>
+    {{else}}<tr><td colspan="6" class="empty">没有告警。</td></tr>{{end}}
+    </tbody>
+  </table>
+</div>
+{{end}}
 {{end}}

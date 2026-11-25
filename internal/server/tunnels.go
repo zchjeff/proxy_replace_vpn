@@ -5,9 +5,11 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,11 +22,11 @@ import (
 
 // pingEvery / pingTimeout / pingMaxFail:10s 心跳 ×3 判死(PROJECT.md)。
 const (
-	pingEvery    = 10 * time.Second
-	pingTimeout  = 5 * time.Second
-	pingMaxFail  = 3
-	udpCallWait  = 5 * time.Second
-	pushWait     = 8 * time.Second
+	pingEvery   = 10 * time.Second
+	pingTimeout = 5 * time.Second
+	pingMaxFail = 3
+	udpCallWait = 5 * time.Second
+	pushWait    = 8 * time.Second
 )
 
 // backoffs 是断线重连退避序列。
@@ -39,17 +41,24 @@ type route struct {
 
 // TunnelMgr 管理每云一条出站隧道。
 type TunnelMgr struct {
-	st     *store.Store
-	signer *signer.Signer
-	cert   tls.Certificate
+	st       *store.Store
+	signer   *signer.Signer
+	cert     tls.Certificate
 	stateDir string
-	log    *slog.Logger
-	notify *notify.Notifier
+	log      *slog.Logger
+	notify   *notify.Notifier
 
 	mu      sync.Mutex
 	tunnels map[string]*agentTunnel
 	routes  map[uint32]*route
 	nextSid uint32
+	stopped map[string]bool // 已清理的云:探测循环退出,不再重拨
+	manages map[string]*manageHandle
+}
+
+// manageHandle 标识一条 Manage 循环,Restart 时用于取消旧循环。
+type manageHandle struct {
+	cancel context.CancelFunc
 }
 
 // NewTunnelMgr 构造隧道管理器。
@@ -58,22 +67,33 @@ func NewTunnelMgr(st *store.Store, sg *signer.Signer, cert tls.Certificate, stat
 		st: st, signer: sg, cert: cert, stateDir: stateDir, log: logger, notify: nf,
 		tunnels: make(map[string]*agentTunnel),
 		routes:  make(map[uint32]*route),
+		stopped: make(map[string]bool),
+		manages: make(map[string]*manageHandle),
 	}
 }
 
 // agentTunnel 是一条到某云 agent 的隧道。
 type agentTunnel struct {
-	mgr     *TunnelMgr
-	agent   store.Agent
-	conn    transport.Conn
-	ctrl    transport.Stream
-	ctrlMu  sync.Mutex // 串行化控制流写(push/udp_open/udp_close/ping)
-	pendMu  sync.Mutex
-	pendingUDP map[uint32]chan *proto.UDPOpenResp
-	pendingPong map[uint64]chan struct{}
+	mgr         *TunnelMgr
+	agent       store.Agent
+	conn        transport.Conn
+	ctrl        transport.Stream
+	ctrlMu      sync.Mutex // 串行化控制流写(push/udp_open/udp_close/ping)
+	pendMu      sync.Mutex
+	pendingUDP  map[uint32]chan *proto.UDPOpenResp
+	pendingPong map[uint64]pongWaiter
 	pendingCfg  chan *proto.ConfigAck
-	closeOnce sync.Once
-	closeCh   chan struct{}
+	closeOnce   sync.Once
+	closeCh     chan struct{}
+	statMu      sync.Mutex
+	lastStats   proto.Stats
+	lastRTT     int64
+}
+
+// pongWaiter 记录一次 Ping 的发出时间,收到 Pong 时算 RTT。
+type pongWaiter struct {
+	ch     chan struct{}
+	sentAt time.Time
 }
 
 // Manage 运行某云的隧道管理循环(重连退避 5s→30s→2m→5m)。
@@ -83,14 +103,49 @@ func (m *TunnelMgr) Manage(ctx context.Context, ag store.Agent) {
 		if ctx.Err() != nil {
 			return
 		}
+		if m.isStopped(ag.CloudID) {
+			m.log.Info("tunnel stopped", "cloud", ag.CloudID)
+			return
+		}
+		// 每轮重拨前从 DB 刷新 endpoint/指纹:出包会更新 agents 行,
+		// 重装后旧进程死掉时下一轮就能用新 pin 连上,不必重启 ZZ。
+		if fresh, ok := m.latestAgent(ctx, ag.CloudID); ok && fresh.Endpoint != "" {
+			ag = fresh
+		}
 		conn, err := m.dialAgent(ctx, ag)
 		if err != nil {
 			_ = m.st.UpdateAgentStatus(ctx, ag.ID, "offline")
 			m.log.Warn("tunnel dial failed", "cloud", ag.CloudID, "endpoint", ag.Endpoint, "err", err)
-			if !sleepCtx(ctx, backoffs[bi]) {
+			// 刚出包、尚未装机的 agent 拨不通是正常状态(等待上线),
+			// 不产生告警;只有曾经上线过的 agent 掉线才提示。
+			// 指纹/证书错误无论何时都记一条(可能是装错包或中间人)。
+			lower := strings.ToLower(err.Error())
+			handshake := strings.Contains(lower, "fingerprint") || strings.Contains(lower, "certificate")
+			seen := int64(0)
+			if agents, lerr := m.st.ListAgents(ctx); lerr == nil {
+				for _, a := range agents {
+					if a.CloudID == ag.CloudID {
+						seen = a.LastSeen
+						break
+					}
+				}
+			}
+			if handshake {
+				_ = m.st.AddAlert(ctx, ag.CloudID, "handshake", err.Error())
+			} else if seen > 0 {
+				_ = m.st.AddAlert(ctx, ag.CloudID, "tunnel_dial", err.Error())
+			}
+			// 尚未上线的新 agent 按 15s 探测(等待装机),不指数退避;
+			// 已上线过的掉线按 5s→30s→2m→5m 退避,避免打爆对端。
+			delay := backoffs[bi]
+			if seen == 0 && !handshake {
+				delay = 15 * time.Second
+			} else {
+				bi = min(bi+1, len(backoffs)-1)
+			}
+			if !sleepCtx(ctx, delay) {
 				return
 			}
-			bi = min(bi+1, len(backoffs)-1)
 			continue
 		}
 		bi = 0
@@ -101,6 +156,7 @@ func (m *TunnelMgr) Manage(ctx context.Context, ag store.Agent) {
 		go t.readLoop(ctx)
 		go t.returnPump(ctx)
 		go t.pingLoop(ctx)
+		go t.statsLoop(ctx)
 		// 连上即推最新配置(上线即推配置)
 		if err := m.PushLatest(ctx, ag.CloudID); err != nil {
 			m.log.Warn("initial config push", "cloud", ag.CloudID, "err", err)
@@ -120,6 +176,77 @@ func (m *TunnelMgr) Manage(ctx context.Context, ag store.Agent) {
 			bi = min(bi+1, len(backoffs)-1)
 		}
 	}
+}
+
+// Restart 用最新的 agent 配置重开某云的 Manage 循环:先取消旧循环并断开
+// 当前隧道,再按新 endpoint/指纹拨号。登记/出包/改 endpoint 后调用,
+// 否则运行期新增的 agent 永远没有拨号者。
+func (m *TunnelMgr) Restart(ctx context.Context, ag store.Agent) {
+	m.mu.Lock()
+	if old := m.manages[ag.CloudID]; old != nil {
+		old.cancel()
+	}
+	delete(m.stopped, ag.CloudID)
+	hctx, cancel := context.WithCancel(ctx)
+	h := &manageHandle{cancel: cancel}
+	m.manages[ag.CloudID] = h
+	oldTun := m.tunnels[ag.CloudID]
+	m.mu.Unlock()
+
+	if oldTun != nil {
+		oldTun.kill()
+	}
+	go func() {
+		m.Manage(hctx, ag)
+		m.mu.Lock()
+		if m.manages[ag.CloudID] == h {
+			delete(m.manages, ag.CloudID)
+		}
+		m.mu.Unlock()
+	}()
+}
+
+// Ensure 在尚无 Manage 循环时启动一个(幂等)。
+func (m *TunnelMgr) Ensure(ctx context.Context, ag store.Agent) {
+	m.mu.Lock()
+	_, ok := m.manages[ag.CloudID]
+	m.mu.Unlock()
+	if !ok {
+		m.Restart(ctx, ag)
+	}
+}
+
+// Apply 让新的 endpoint/指纹尽快生效:正在重拨或未运行时立即重启循环;
+// 已有健康隧道时不动它(避免出包即断线),循环下一轮会从 DB 取到新值。
+func (m *TunnelMgr) Apply(ctx context.Context, ag store.Agent) {
+	m.mu.Lock()
+	running := m.manages[ag.CloudID] != nil
+	online := m.tunnels[ag.CloudID] != nil
+	m.mu.Unlock()
+	if !running || !online {
+		m.Restart(ctx, ag)
+	}
+}
+
+// latestAgent 从 DB 读取某云当前的 agent 行(端点/指纹可能刚被出包更新)。
+func (m *TunnelMgr) latestAgent(ctx context.Context, cloudID string) (store.Agent, bool) {
+	agents, err := m.st.ListAgents(ctx)
+	if err != nil {
+		return store.Agent{}, false
+	}
+	for _, a := range agents {
+		if a.CloudID == cloudID {
+			return a, true
+		}
+	}
+	return store.Agent{}, false
+}
+
+// Running 报告某云是否已有 Manage 循环(控制台“等待上线”用)。
+func (m *TunnelMgr) Running(cloudID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.manages[cloudID] != nil
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {
@@ -160,10 +287,10 @@ func (m *TunnelMgr) attach(ag store.Agent, conn transport.Conn) *agentTunnel {
 	}
 	t := &agentTunnel{
 		mgr: m, agent: ag, conn: conn, ctrl: ctrl,
-		pendingUDP: make(map[uint32]chan *proto.UDPOpenResp),
-		pendingPong: make(map[uint64]chan struct{}),
+		pendingUDP:  make(map[uint32]chan *proto.UDPOpenResp),
+		pendingPong: make(map[uint64]pongWaiter),
 		pendingCfg:  make(chan *proto.ConfigAck, 1),
-		closeCh:    make(chan struct{}),
+		closeCh:     make(chan struct{}),
 	}
 	m.mu.Lock()
 	if old := m.tunnels[ag.CloudID]; old != nil {
@@ -195,6 +322,30 @@ func (m *TunnelMgr) Get(cloudID string) *agentTunnel {
 	return m.tunnels[cloudID]
 }
 
+// isStopped 某云是否已被清理(Stop 置位)。
+func (m *TunnelMgr) isStopped(cloudID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stopped[cloudID]
+}
+
+// Stop 停止某云的隧道与探测循环(S11 清理云时调用):当前隧道立即断开,
+// 探测循环退出——否则已清理的云每个退避周期仍被空探、agent 状态反复写 offline。
+// 标识永久占用,不会再用同标识重拨,置位无需撤销。
+func (m *TunnelMgr) Stop(cloudID string) {
+	m.mu.Lock()
+	m.stopped[cloudID] = true
+	t := m.tunnels[cloudID]
+	if h := m.manages[cloudID]; h != nil {
+		h.cancel()
+		delete(m.manages, cloudID)
+	}
+	m.mu.Unlock()
+	if t != nil {
+		t.kill()
+	}
+}
+
 // KillAllTunnels 强制断开全部服务端↔agent 隧道(测试/运维用)。
 func (m *TunnelMgr) KillAllTunnels() { m.killAll() }
 
@@ -215,6 +366,16 @@ func (t *agentTunnel) kill() {
 		close(t.closeCh)
 		t.conn.Close()
 	})
+}
+
+// closed 报告隧道是否已断开(会话结束原因判定用)。
+func (t *agentTunnel) closed() bool {
+	select {
+	case <-t.closeCh:
+		return true
+	default:
+		return false
+	}
 }
 
 // unregisterRoute 删除 agent 侧 sid 的回程路由。
@@ -258,21 +419,32 @@ func (t *agentTunnel) readLoop(ctx context.Context) {
 			var pong proto.Pong
 			_ = env.Decode(&pong)
 			t.pendMu.Lock()
-			if ch := t.pendingPong[env.Seq]; ch != nil {
+			w, ok := t.pendingPong[env.Seq]
+			if ok {
 				delete(t.pendingPong, env.Seq)
-				close(ch)
 			}
 			t.pendMu.Unlock()
+			if ok {
+				t.statMu.Lock()
+				t.lastRTT = time.Since(w.sentAt).Milliseconds()
+				t.statMu.Unlock()
+				close(w.ch)
+			}
 		case proto.TypeAlarm:
 			var alarm proto.Alarm
 			_ = env.Decode(&alarm)
 			t.mgr.log.Warn("agent alarm", "cloud", t.agent.CloudID, "code", alarm.Code, "detail", alarm.Detail)
 			detail := fmt.Sprintf("E%d %s", alarm.Code, alarm.Detail)
 			_ = t.mgr.st.Log(context.Background(), "agent:"+t.agent.CloudID, "alarm", t.agent.Name, detail)
+			_ = t.mgr.st.AddAlert(context.Background(), t.agent.CloudID, "agent_alarm", detail)
 			t.mgr.notify.Send("agent/"+t.agent.CloudID, detail)
 		case proto.TypeStats:
 			var st proto.Stats
 			if err := env.Decode(&st); err == nil {
+				t.statMu.Lock()
+				t.lastStats = st
+				t.statMu.Unlock()
+				t.saveStats()
 				t.mgr.log.Info("agent stats", "cloud", t.agent.CloudID, "streams", st.Streams, "fd", st.FD, "memKB", st.MemKB, "rtt", st.RTTms)
 			}
 		}
@@ -324,7 +496,7 @@ func (t *agentTunnel) pingLoop(ctx context.Context) {
 		env := proto.NewEnvelope(proto.TypePing, proto.Ping{SentAt: time.Now().UnixMilli()})
 		env.Seq = seq
 		t.pendMu.Lock()
-		t.pendingPong[seq] = resp
+		t.pendingPong[seq] = pongWaiter{ch: resp, sentAt: time.Now()}
 		t.pendMu.Unlock()
 		t.ctrlMu.Lock()
 		_ = t.ctrl.SetWriteDeadline(time.Now().Add(3 * time.Second))
@@ -348,9 +520,66 @@ func (t *agentTunnel) pingLoop(ctx context.Context) {
 		t.pendMu.Unlock()
 		if fails >= pingMaxFail {
 			t.mgr.log.Warn("tunnel ping dead", "cloud", t.agent.CloudID, "fails", fails)
+			_ = t.mgr.st.AddAlert(context.Background(), t.agent.CloudID, "heartbeat", fmt.Sprintf("心跳超时连续 %d 次无响应", fails))
 			t.kill()
 			return
 		}
+	}
+}
+
+// statsLoop 每 30s 拉一次 agent 状态并落库(控制台 S2/S9 的数据源)。
+func (t *agentTunnel) statsLoop(ctx context.Context) {
+	t.requestStats()
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.closeCh:
+			return
+		case <-ticker.C:
+			t.requestStats()
+		}
+	}
+}
+
+func (t *agentTunnel) requestStats() {
+	t.ctrlMu.Lock()
+	defer t.ctrlMu.Unlock()
+	select {
+	case <-t.closeCh:
+		return
+	default:
+	}
+	_ = t.ctrl.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	err := proto.WriteControlFrame(t.ctrl, proto.NewEnvelope(proto.TypeStatsReq, proto.StatsReq{}))
+	_ = t.ctrl.SetWriteDeadline(time.Time{})
+	if err != nil {
+		t.mgr.log.Warn("request stats", "cloud", t.agent.CloudID, "err", err)
+	}
+}
+
+// saveStats 把 agent 上报的状态与 ZZ 侧测得的 RTT 落库。
+func (t *agentTunnel) saveStats() {
+	t.statMu.Lock()
+	st := t.lastStats
+	rtt := t.lastRTT
+	t.statMu.Unlock()
+	if rtt > 0 {
+		st.RTTms = rtt
+	}
+	as := store.AgentStats{
+		ConfigVersion: st.ConfigVersion, ConfigSha256: st.ConfigSha256,
+		UptimeS: st.UptimeS, Streams: st.Streams, Backends: st.Backends,
+		RTTms: st.RTTms, FD: st.FD, MemKB: st.MemKB,
+	}
+	b, err := json.Marshal(as)
+	if err != nil {
+		return
+	}
+	if err := t.mgr.st.UpdateAgentStats(context.Background(), t.agent.ID, string(b)); err != nil {
+		t.mgr.log.Warn("save agent stats", "cloud", t.agent.CloudID, "err", err)
 	}
 }
 

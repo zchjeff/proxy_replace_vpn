@@ -1,0 +1,199 @@
+# ZZ 本地联合测试环境:server + 两朵云 agent + 两个后端 + 测试客户端。
+#
+#   docker compose up -d --build
+#   docker compose run --rm client-a
+#   docker compose run --rm client-b
+#   docker compose down -v
+#
+# 宿主机端口:
+#   17000/tcp+udp  ZZ 网关(给宿主机 GUI / zz probe 用)
+#   17001         控制台(只绑 127.0.0.1)
+#   18443/18444   agent-a/agent-b 的 443(给宿主机 zz probe 用)
+#
+# 容器内地址:
+#   server:7000   ZZ 网关;agent 由 server 主动拨 agent-a:443 / agent-b:443
+
+name: zz-e2e
+
+x-zz: &zz
+  image: zz-e2e:local
+  build:
+    context: .
+    dockerfile: ${ZZ_DOCKERFILE:-Dockerfile}
+
+services:
+  bootstrap:
+    <<: *zz
+    entrypoint: ["/usr/local/bin/zz-bootstrap"]
+    command: ["bootstrap"]
+    restart: "no"
+    environment:
+      TZ: Asia/Shanghai
+      ZZ_ADMIN_PASSWORD: ${ZZ_ADMIN_PASSWORD:-admin-pw-000}
+      ZZ_USER_PASSWORD: ${ZZ_USER_PASSWORD:-alice-pw-000}
+      ZZ_USER_B_PASSWORD: ${ZZ_USER_B_PASSWORD:-bob-pw-000}
+    volumes:
+      - zz-etc:/etc/zz
+      - zz-data:/var/lib/zz
+      - agent-a-pkg:/pkg/a
+      - agent-b-pkg:/pkg/b
+
+  server:
+    <<: *zz
+    command: ["server", "run", "--config", "/etc/zz/server.yaml"]
+    restart: "no"
+    networks: [ctrl]
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:17000:7000/tcp"
+      - "127.0.0.1:17000:7000/udp"
+      - "127.0.0.1:17001:7001/tcp"
+    volumes:
+      - zz-etc:/etc/zz
+      - zz-data:/var/lib/zz
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:7001/login"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 5s
+
+  backend-a:
+    <<: *zz
+    entrypoint: ["/usr/local/bin/zz-testbackend"]
+    command: ["-tcp", "0.0.0.0:9001", "-udp", "0.0.0.0:9002"]
+    restart: "no"
+    networks: [cloud-a]
+
+  agent-a:
+    <<: *zz
+    entrypoint: ["/usr/local/bin/zz-agent-entrypoint"]
+    command: ["agent-a"]
+    restart: "no"
+    environment:
+      TZ: Asia/Shanghai
+    networks: [ctrl, cloud-a]
+    volumes:
+      - agent-a-pkg:/pkg:ro
+      - agent-a-state:/var/lib/zz-agent
+      - agent-a-log:/var/log/zz-agent
+    ports:
+      - "127.0.0.1:18443:443/tcp"
+      - "127.0.0.1:18443:443/udp"
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      backend-a:
+        condition: service_started
+
+  backend-b:
+    <<: *zz
+    entrypoint: ["/usr/local/bin/zz-testbackend"]
+    command: ["-tcp", "0.0.0.0:9001", "-udp", "0.0.0.0:9002"]
+    restart: "no"
+    networks: [cloud-b]
+
+  agent-b:
+    <<: *zz
+    entrypoint: ["/usr/local/bin/zz-agent-entrypoint"]
+    command: ["agent-b"]
+    restart: "no"
+    environment:
+      TZ: Asia/Shanghai
+    networks: [ctrl, cloud-b]
+    volumes:
+      - agent-b-pkg:/pkg:ro
+      - agent-b-state:/var/lib/zz-agent
+      - agent-b-log:/var/log/zz-agent
+    ports:
+      - "127.0.0.1:18444:443/tcp"
+      - "127.0.0.1:18444:443/udp"
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      backend-b:
+        condition: service_started
+
+  # 测试客户端默认不随 up 启动,用 docker compose run --rm client-a 触发。
+  client-a:
+    <<: *zz
+    profiles: ["test"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        . /run/zz/test.env
+        i=0
+        while [ "$$i" -lt 30 ]; do
+          if zzselftest server:7000 "$$ZZ_PIN" alice "$$ZZ_PASSWORD_A" ch-a-01 ch-a-02; then
+            exit 0
+          fi
+          i=$$((i+1))
+          sleep 2
+        done
+        exit 1
+    networks: [ctrl]
+    volumes:
+      - zz-data:/run/zz:ro
+      - client-a-state:/tmp/zz-selftest-client
+    depends_on:
+      server:
+        condition: service_healthy
+      agent-a:
+        condition: service_started
+      backend-a:
+        condition: service_started
+
+  client-b:
+    <<: *zz
+    profiles: ["test"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        . /run/zz/test.env
+        i=0
+        while [ "$$i" -lt 30 ]; do
+          if zzselftest server:7000 "$$ZZ_PIN" bob "$$ZZ_PASSWORD_B" ch-b-01 ch-b-02; then
+            exit 0
+          fi
+          i=$$((i+1))
+          sleep 2
+        done
+        exit 1
+    networks: [ctrl]
+    volumes:
+      - zz-data:/run/zz:ro
+      - client-b-state:/tmp/zz-selftest-client
+    depends_on:
+      server:
+        condition: service_healthy
+      agent-b:
+        condition: service_started
+      backend-b:
+        condition: service_started
+
+networks:
+  ctrl:
+  cloud-a:
+    ipam:
+      config:
+        - subnet: 172.31.11.0/24
+  cloud-b:
+    ipam:
+      config:
+        - subnet: 172.31.20.0/24
+
+volumes:
+  zz-etc:
+  zz-data:
+  agent-a-pkg:
+  agent-b-pkg:
+  agent-a-state:
+  agent-a-log:
+  agent-b-state:
+  agent-b-log:
+  client-a-state:
+  client-b-state:

@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"zz/internal/config"
 	"zz/internal/policy"
 	"zz/internal/proto"
 	"zz/internal/transport"
@@ -18,13 +19,13 @@ const udpIdleS = 60
 // udpSess 是一条 UDP 会话:sid 由 ZZ 分配,agent 侧按 (隧道, sid)
 // 唯一;业务报文经数据报帧收发。
 type udpSess struct {
-	sid      uint32
-	channel  string
-	target   string
-	backend  *net.UDPConn
+	sid        uint32
+	channel    string
+	target     string
+	backend    *net.UDPConn
 	lastActive atomic.Int64 // unix nano
-	closed   chan struct{}
-	closeOnce sync.Once
+	closed     chan struct{}
+	closeOnce  sync.Once
 }
 
 func (u *udpSess) close() {
@@ -55,7 +56,8 @@ func (a *Agent) handleUDPOpen(tun *tunnel, s transport.Stream, env *proto.Envelo
 		c := &pkg.Channels[i]
 		if c.ChannelID == req.ChannelID {
 			ch = &channelView{id: c.ChannelID, proto: c.Proto, target: c.Target,
-				maxSess: c.MaxSessions, idleS: c.IdleTimeoutS}
+				maxSess: c.MaxSessions, idleS: c.IdleTimeoutS,
+				timeFrom: c.TimeFrom, timeTo: c.TimeTo, bwKBps: c.BandwidthKBps}
 			break
 		}
 	}
@@ -65,6 +67,10 @@ func (a *Agent) handleUDPOpen(tun *tunnel, s transport.Stream, env *proto.Envelo
 	}
 	if ch.maxSess <= 0 {
 		ch.maxSess = defaultMaxSess
+	}
+	if !config.WithinWindow(ch.timeFrom, ch.timeTo, time.Now()) {
+		fail(proto.E2004, "")
+		return
 	}
 	if n := a.channelSessionCount(ch.id); n >= ch.maxSess {
 		fail(proto.E2003, "")

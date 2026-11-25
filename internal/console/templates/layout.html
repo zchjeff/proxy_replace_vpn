@@ -1,65 +1,123 @@
-{{define "layout"}}<!doctype html>
+{{define "layout"}}
+<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>ZZ 控制台</title>
-<link rel="icon" href="data:,">
+<title>ZZ 控制台</title>
 <style>
-:root { --bg:#f5f6f8; --card:#fff; --border:#e2e5ea; --text:#1c2128; --muted:#6b7280; --primary:#2563eb; --ok:#16a34a; --warn:#d97706; --err:#dc2626; }
-* { box-sizing:border-box; }
-body { margin:0; font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); }
-a { color:var(--primary); text-decoration:none; }
-header { background:#111827; color:#fff; padding:0 24px; display:flex; align-items:center; gap:24px; height:52px; }
-header .logo { font-weight:700; letter-spacing:.5px; }
-header nav a { color:#d1d5db; padding:4px 10px; border-radius:6px; }
-header nav a:hover { background:#1f2937; color:#fff; }
-header .who { margin-left:auto; color:#9ca3af; font-size:13px; }
-main { max-width:1080px; margin:24px auto; padding:0 16px; }
-.card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px 20px; margin-bottom:16px; }
-h1 { font-size:18px; margin:0 0 12px; }
-h2 { font-size:15px; margin:16px 0 8px; color:#374151; }
-table { width:100%; border-collapse:collapse; font-size:13px; }
-th, td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--border); vertical-align:top; }
-th { color:var(--muted); font-weight:500; white-space:nowrap; }
-form.inline { display:inline; }
-input, select { padding:5px 8px; border:1px solid var(--border); border-radius:6px; font-size:13px; }
-button { padding:5px 12px; border:0; border-radius:6px; background:var(--primary); color:#fff; cursor:pointer; font-size:13px; }
-button.ghost { background:transparent; color:var(--primary); border:1px solid var(--primary); }
-button.danger { background:transparent; color:var(--err); border:1px solid var(--err); }
-.flash { background:#ecfdf5; border:1px solid #a7f3d0; color:#065f46; padding:10px 14px; border-radius:8px; margin-bottom:14px; white-space:pre-wrap; word-break:break-all; }
-.badge { display:inline-block; padding:1px 8px; border-radius:99px; font-size:12px; }
-.badge.on { background:#dcfce7; color:#166534; } .badge.off { background:#fee2e2; color:#991b1b; }
-.badge.pending { background:#f3f4f6; color:#4b5563; } .badge.degraded { background:#fef3c7; color:#92400e; }
-.muted { color:var(--muted); font-size:12px; }
-.row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-code { background:#f3f4f6; padding:1px 6px; border-radius:4px; font-size:12px; word-break:break-all; }
-.login-box { max-width:360px; margin:12vh auto; }
-.login-box input { width:100%; margin:6px 0; padding:9px 10px; }
-.login-box button { width:100%; padding:9px; margin-top:10px; }
-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:12px; }
-.stat { display:flex; flex-direction:column; gap:2px; }
-.stat b { font-size:20px; }
+:root{
+  --bg:#f6f7f9; --card:#fff; --ink:#17202a; --muted:#6b7785; --line:#e3e7ec;
+  --brand:#1f6feb; --brand-2:#0b4fbe; --ok:#1a7f37; --warn:#9a6700; --err:#cf222e;
+  --info:#0969da; --chip:#eef2f7; --radius:12px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+a{color:var(--brand);text-decoration:none}
+a:hover{text-decoration:underline}
+header{background:#0d1b2a;color:#fff;display:flex;align-items:center;gap:22px;padding:0 24px;height:56px;position:sticky;top:0;z-index:10}
+header .brand{font-weight:700;letter-spacing:.4px;white-space:nowrap}
+header nav{display:flex;gap:4px;flex:1;flex-wrap:wrap}
+header nav a{color:#c9d6e3;padding:8px 12px;border-radius:8px;font-size:13px}
+header nav a:hover{background:#1b2f45;color:#fff;text-decoration:none}
+header .who{display:flex;align-items:center;gap:10px;color:#c9d6e3;font-size:13px}
+header .who button{background:transparent;border:1px solid #395069;color:#dbe7f3;border-radius:8px;padding:5px 10px;cursor:pointer}
+main{max-width:1180px;margin:24px auto 60px;padding:0 20px}
+h1{font-size:24px;margin:4px 0 2px}
+h2{font-size:17px;margin:0 0 12px}
+h3{font-size:14px;margin:0 0 8px}
+.sub{color:var(--muted);margin:0 0 20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;margin-bottom:18px}
+.card.tight{padding:14px 16px}
+.card-h{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.card-h h2{margin:0}
+.grid{display:grid;gap:16px}
+.grid.k4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.grid.k2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid.side{grid-template-columns:minmax(0,1.7fr) minmax(280px,.9fr)}
+@media(max-width:900px){.grid.k4{grid-template-columns:repeat(2,1fr)}.grid.k2,.grid.side{grid-template-columns:1fr}}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px}
+.kpi .label{color:var(--muted);font-size:12px}
+.kpi .value{font-size:26px;font-weight:650;margin:4px 0 2px;font-variant-numeric:tabular-nums}
+.kpi .sub{font-size:12px;margin:0}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600;background:#fafbfc;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+.nowrap{white-space:nowrap}
+.chip{display:inline-block;padding:2px 8px;border-radius:999px;background:var(--chip);color:#3a4756;font-size:12px;white-space:nowrap}
+.chip.ok{background:#e6f4ea;color:var(--ok)}
+.chip.info{background:#e7f0fd;color:var(--info)}
+.chip.warn{background:#fff4d6;color:var(--warn)}
+.chip.error{background:#ffe8e8;color:var(--err)}
+.chip.neutral{background:var(--chip);color:#3a4756}
+.btn{display:inline-block;border:1px solid var(--line);background:#fff;color:var(--ink);padding:7px 12px;border-radius:8px;font-size:13px;cursor:pointer}
+.btn:hover{background:#f1f5fa;text-decoration:none}
+.btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+.btn.primary:hover{background:var(--brand-2)}
+.btn.danger{border-color:#f2b8bd;color:var(--err)}
+.btn.sm{padding:4px 9px;font-size:12px}
+form.inline{display:inline}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+.field{display:flex;flex-direction:column;gap:5px;margin-bottom:12px}
+.field label{font-size:12px;color:var(--muted)}
+input[type=text],input[type=password],input[type=number],select,textarea{width:100%;padding:8px 10px;border:1px solid #cfd7e2;border-radius:8px;background:#fff;font:inherit}
+input[type=checkbox]{width:16px;height:16px;vertical-align:-2px}
+.hint{color:var(--muted);font-size:12px}
+.flash{background:#fff8e5;border:1px solid #f0d48a;color:#6b4b00;border-radius:10px;padding:10px 14px;margin-bottom:16px;white-space:pre-line}
+.notice{background:#eef6ff;border:1px solid #cfe2ff;color:#1b4d8c;border-radius:10px;padding:10px 14px;margin:12px 0}
+.danger-box{background:#fff5f5;border:1px solid #f5c2c7;color:#8c1d24;border-radius:10px;padding:12px 14px;margin-bottom:14px}
+.tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin-bottom:16px;flex-wrap:wrap}
+.tabs a{padding:8px 12px;border-radius:8px 8px 0 0;color:var(--muted)}
+.tabs a.on{background:#fff;border:1px solid var(--line);border-bottom-color:#fff;color:var(--ink);margin-bottom:-1px;font-weight:600}
+.stepper{display:flex;gap:8px;margin:4px 0 18px;flex-wrap:wrap}
+.step{flex:1;min-width:150px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:9px 12px;color:var(--muted);font-size:12px}
+.step b{display:block;color:var(--ink);font-size:13px}
+.step.on{border-color:#b6d0f7;background:#eef6ff;color:#2d5f9e}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:8px 12px;font-size:13px}
+.kv .k{color:var(--muted)}
+.check{display:flex;gap:8px;align-items:flex-start;font-size:13px;padding:4px 0}
+.check .dot{width:9px;height:9px;border-radius:50%;background:#d0d7de;margin-top:5px;flex:0 0 9px}
+.check.ok .dot{background:var(--ok)}
+.check.no .dot{background:var(--err)}
+.check .detail{color:var(--muted);font-size:12px}
+.matrix td,.matrix th{text-align:center}
+.matrix td:first-child,.matrix th:first-child{text-align:left}
+.matrix input{width:17px;height:17px}
+.list{display:flex;flex-direction:column;gap:8px}
+.list .item{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fff}
+.bar{height:7px;border-radius:99px;background:#e8edf3;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--brand)}
+.empty{color:var(--muted);text-align:center;padding:28px 8px}
+.login{max-width:380px;margin:9vh auto 0;background:#fff;border:1px solid var(--line);border-radius:16px;padding:26px 26px 22px;box-shadow:0 10px 30px rgba(20,40,70,.06)}
+.login h1{font-size:20px;margin-bottom:4px}
+.login .sub{margin-bottom:20px}
+.footer{color:var(--muted);font-size:12px;margin-top:8px}
 </style>
 </head>
 <body>
+{{if .User}}
 <header>
-  <div class="logo">ZZ 控制台</div>
-  {{if .User}}<nav>
+  <div class="brand">ZZ 控制台</div>
+  <nav>
     <a href="/">总览</a>
     <a href="/clouds">云登记</a>
     <a href="/channels">通道</a>
     <a href="/grants">授权</a>
     <a href="/users">用户</a>
-    <a href="/conns">连接日志</a>
-    <a href="/audit">操作留痕</a>
+    <a href="/conns">日志与告警</a>
     <a href="/download">下载</a>
   </nav>
-  <div class="who">{{.User}} · <form class="inline" method="post" action="/logout"><button class="ghost" style="color:#9ca3af;border-color:#4b5563">登出</button></form></div>{{end}}
+  <div class="who">{{.User}}
+    <form method="post" action="/logout"><button type="submit">退出</button></form>
+  </div>
 </header>
+{{end}}
 <main>
-  {{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}
-  {{template "page" .}}
+{{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}
+{{template "content" .}}
 </main>
 </body>
-</html>{{end}}
+</html>
+{{end}}

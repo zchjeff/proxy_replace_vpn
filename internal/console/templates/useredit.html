@@ -1,0 +1,65 @@
+{{define "content"}}
+<h1>编辑用户 {{.U.Name}}</h1>
+<p class="sub">{{if .U.IsAdmin}}管理员{{else}}员工{{end}} · {{if eq .U.Status "active"}}正常{{else}}禁用{{end}} · 设备证书 {{len .Certs}}/2</p>
+
+<div class="grid k2">
+  <div class="card">
+    <h2>组</h2>
+    <form method="post" action="/users/groups">
+      <input type="hidden" name="name" value="{{.U.Name}}">
+      {{range .Groups}}
+      <label class="check"><input type="checkbox" name="group" value="{{.Name}}" {{if .Checked}}checked{{end}}> <span>{{.Name}}</span></label>
+      {{else}}<div class="empty">还没有组。先去 <a href="/grants">授权</a> 建组。</div>{{end}}
+      <button class="btn" type="submit" style="margin-top:10px">保存组</button>
+    </form>
+    <p class="footer">组成员继承组的通道授权;移出组会立即断开该组带来的通道会话。</p>
+  </div>
+  <div class="card">
+    <h2>个人授权</h2>
+    <form method="post" action="/users/grants">
+      <input type="hidden" name="name" value="{{.U.Name}}">
+      {{range .Channels}}
+      <label class="check"><input type="checkbox" name="channel" value="{{.ChannelID}}" {{if .Checked}}checked{{end}}> <span>{{.Name}} <span class="mono hint">{{.ChannelID}}</span></span></label>
+      {{else}}<div class="empty">还没有通道。</div>{{end}}
+      <button class="btn" type="submit" style="margin-top:10px">保存个人授权</button>
+    </form>
+    <p class="footer">个人授权直接指向通道,优先于组;取消会断开该用户在此通道的现有会话。</p>
+  </div>
+</div>
+
+<div class="card">
+  <h2>账号状态</h2>
+  <div class="kv">
+    <div class="k">账号</div><div class="mono">{{.U.Name}}</div>
+    <div class="k">最近登录</div><div>{{if .U.LastLogin}}{{fmtTime .U.LastLogin}}{{else}}-{{end}}</div>
+    <div class="k">TOTP</div><div>{{if .U.TOTPSecret}}<span class="chip ok">已绑定</span>{{else}}<span class="chip warn">未绑定</span>{{end}}</div>
+    <div class="k">设备证书</div><div>{{len .Certs}} / 2(超过需管理员吊销旧证书)</div>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <form class="inline" method="post" action="/users/toggle"><input type="hidden" name="name" value="{{.U.Name}}"><button class="btn">{{if eq .U.Status "active"}}禁用账号{{else}}启用账号{{end}}</button></form>
+    <form class="inline" method="post" action="/users/totp"><input type="hidden" name="name" value="{{.U.Name}}"><button class="btn">{{if .U.TOTPSecret}}重置 TOTP{{else}}生成 TOTP{{end}}</button></form>
+    <form class="inline" method="post" action="/users/unlock"><input type="hidden" name="name" value="{{.U.Name}}"><button class="btn">解除登录锁定</button></form>
+    <a class="btn" href="/users">返回列表</a>
+  </div>
+</div>
+
+<div class="card">
+  <h2>设备证书</h2>
+  {{if .Certs}}
+  <div class="table-wrap"><table>
+    <thead><tr><th>序列号</th><th>签发</th><th>到期</th><th>状态</th><th></th></tr></thead>
+    <tbody>
+    {{range .Certs}}
+    <tr>
+      <td class="mono">{{.Serial}}</td>
+      <td>{{fmtTime .CreatedAt}}</td>
+      <td>{{fmtTime .NotAfter}}</td>
+      <td>{{if .Revoked}}<span class="chip off">已吊销</span>{{else}}<span class="chip ok">有效</span>{{end}}</td>
+      <td>{{if not .Revoked}}<form class="inline" method="post" action="/users/cert/revoke"><input type="hidden" name="name" value="{{$.U.Name}}"><input type="hidden" name="serial" value="{{.Serial}}"><button class="btn danger">吊销</button></form>{{end}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table></div>
+  {{else}}<div class="empty">尚未签发设备证书(员工首次登录客户端时自动签发,每账号最多 2 张)。</div>{{end}}
+</div>
+{{end}}

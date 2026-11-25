@@ -40,6 +40,98 @@ type clientSession struct {
 	udp  map[uint32]*udpRoute
 }
 
+// liveSession 是一条正在中继的数据流(控制台“实时会话”用)。
+type liveSession struct {
+	id        uint64
+	sess      *clientSession
+	userID    int64
+	userName  string
+	channelID string
+	cloudID   string
+	startedAt time.Time
+
+	mu     sync.Mutex
+	rx, tx int64
+	client transport.Stream
+	agent  transport.Stream
+	reason string
+}
+
+func (ls *liveSession) setStreams(c, a transport.Stream) {
+	ls.mu.Lock()
+	ls.client, ls.agent = c, a
+	ls.mu.Unlock()
+}
+
+func (ls *liveSession) kick(reason string) {
+	ls.mu.Lock()
+	if ls.reason == "" {
+		ls.reason = reason
+	}
+	c, a := ls.client, ls.agent
+	ls.mu.Unlock()
+	if c != nil {
+		c.Close()
+	}
+	if a != nil {
+		a.Close()
+	}
+}
+
+func (ls *liveSession) kickReason() string {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return ls.reason
+}
+
+func (ls *liveSession) addRx(n int64) {
+	ls.mu.Lock()
+	ls.rx += n
+	ls.mu.Unlock()
+}
+
+func (ls *liveSession) addTx(n int64) {
+	ls.mu.Lock()
+	ls.tx += n
+	ls.mu.Unlock()
+}
+
+func (ls *liveSession) snapshot() (rx, tx int64) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return ls.rx, ls.tx
+}
+
+func (srv *Server) registerLive(sess *clientSession, u *store.User, ch *store.Channel) *liveSession {
+	srv.liveMu.Lock()
+	srv.nextLive++
+	ls := &liveSession{
+		id: srv.nextLive, sess: sess, userID: u.ID, userName: u.Name,
+		channelID: ch.ChannelID, cloudID: ch.CloudID, startedAt: time.Now(),
+	}
+	srv.live[ls.id] = ls
+	srv.liveMu.Unlock()
+	return ls
+}
+
+func (srv *Server) unregisterLive(id uint64) {
+	srv.liveMu.Lock()
+	delete(srv.live, id)
+	srv.liveMu.Unlock()
+}
+
+func (srv *Server) liveCount(channelID string) int {
+	srv.liveMu.Lock()
+	defer srv.liveMu.Unlock()
+	n := 0
+	for _, ls := range srv.live {
+		if ls.channelID == channelID {
+			n++
+		}
+	}
+	return n
+}
+
 func (sess *clientSession) dropUDP() {
 	sess.mu.Lock()
 	routes := make([]*udpRoute, 0, len(sess.udp))
@@ -180,6 +272,7 @@ func (sess *clientSession) handleAuthPassword(ctx context.Context, s transport.S
 	sess.mu.Lock()
 	sess.user = u
 	sess.mu.Unlock()
+	certCount, _ := sess.srv.st.CountClientCerts(ctx, u.ID)
 
 	sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{
 		OK:           true,
@@ -187,6 +280,8 @@ func (sess *clientSession) handleAuthPassword(ctx context.Context, s transport.S
 		RefreshToken: refresh,
 		ExpiresInS:   int(tokenAccessTTL.Seconds()),
 		Channels:     sess.channelViews(ctx),
+		CertCount:    certCount,
+		CertQuota:    2,
 	})
 }
 
@@ -211,10 +306,13 @@ func (sess *clientSession) handleAuthToken(ctx context.Context, s transport.Stre
 	sess.mu.Lock()
 	sess.user = u
 	sess.mu.Unlock()
+	certCount, _ := sess.srv.st.CountClientCerts(ctx, u.ID)
 	sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{
-		OK:       true,
+		OK:         true,
 		ExpiresInS: int(tokenAccessTTL.Seconds()),
-		Channels: sess.channelViews(ctx),
+		Channels:   sess.channelViews(ctx),
+		CertCount:  certCount,
+		CertQuota:  2,
 	})
 }
 
@@ -229,15 +327,34 @@ func (sess *clientSession) handleCertEnroll(ctx context.Context, s transport.Str
 		sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Msg: err.Error()})
 		return
 	}
-	// 每账号最多 2 张(覆盖 win+mac)
-	n, err := sess.srv.st.CountClientCerts(ctx, u.ID)
-	if err != nil {
-		sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Msg: err.Error()})
-		return
-	}
-	if n >= 2 {
-		sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Code: proto.E1004, Msg: "每账号最多 2 张设备证书"})
-		return
+	reissue := req.Password != ""
+	if reissue {
+		// 重签:必须验密;通过后吊销该账号全部旧证书,再签发新证书。
+		if !authn.VerifyPassword(u.PasswordHash, req.Password) {
+			sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Code: proto.E1003, Msg: "密码错误"})
+			return
+		}
+		certs, err := sess.srv.st.ListClientCerts(ctx, u.ID)
+		if err != nil {
+			sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Msg: err.Error()})
+			return
+		}
+		for _, c := range certs {
+			if !c.Revoked {
+				_ = sess.srv.st.RevokeClientCert(ctx, c.Serial)
+			}
+		}
+	} else {
+		// 每账号最多 2 张(覆盖 win+mac)
+		n, err := sess.srv.st.CountClientCerts(ctx, u.ID)
+		if err != nil {
+			sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Msg: err.Error()})
+			return
+		}
+		if n >= 2 {
+			sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Code: proto.E1004, Msg: "每账号最多 2 张设备证书"})
+			return
+		}
 	}
 	der, serial, err := authn.IssueDeviceCert(sess.srv.cfg.DeviceCA, sess.srv.cfg.Signer.CAPriv, u.ID, req.PublicKeyPEM)
 	if err != nil {
@@ -248,8 +365,13 @@ func (sess *clientSession) handleCertEnroll(ctx context.Context, s transport.Str
 		sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Msg: err.Error()})
 		return
 	}
-	_ = sess.srv.st.Log(ctx, u.Name, "cert.enroll", serial, "")
-	sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: true,
+	action := "cert.enroll"
+	if reissue {
+		action = "cert.reissue"
+	}
+	_ = sess.srv.st.Log(ctx, u.Name, action, serial, "")
+	n, _ := sess.srv.st.CountClientCerts(ctx, u.ID)
+	sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: true, Count: n, Quota: 2,
 		CertPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))})
 }
 
@@ -334,6 +456,10 @@ func (sess *clientSession) serveData(ctx context.Context, s transport.Stream) {
 		proto.WriteDataErr(s, proto.E2001, "")
 		return
 	}
+	if ch.MaxSessions > 0 && sess.srv.liveCount(cid) >= ch.MaxSessions {
+		proto.WriteDataErr(s, proto.E2003, "")
+		return
+	}
 	tun := sess.srv.tunnels.Get(ch.CloudID)
 	if tun == nil {
 		proto.WriteDataErr(s, proto.E3001, "")
@@ -362,27 +488,45 @@ func (sess *clientSession) serveData(ctx context.Context, s transport.Stream) {
 	}
 
 	logID, _ := sess.srv.st.ConnStart(ctx, u.ID, cid, ch.CloudID)
-	rx, tx := relaySplice(s, agentStream)
-	if logID != 0 {
-		_ = sess.srv.st.ConnEnd(ctx, logID, rx, tx, "")
+	ls := sess.srv.registerLive(sess, u, ch)
+	defer sess.srv.unregisterLive(ls.id)
+	ls.setStreams(s, agentStream)
+	rx, tx := relaySplice(s, agentStream, ls)
+
+	reason := "正常关闭"
+	switch {
+	case ls.kickReason() != "":
+		reason = ls.kickReason()
+	case tun.closed():
+		reason = "隧道异常"
+	default:
+		// 会话存续期间被撤权/停用/删除:结束原因是权限吊销
+		ch2, _ := sess.srv.st.GetChannel(ctx, cid)
+		g2, _ := sess.srv.st.UserHasGrant(ctx, u.ID, cid)
+		if ch2 == nil || !ch2.Enabled || !g2 {
+			reason = "权限吊销"
+		}
 	}
-	sess.srv.log.Info("relay done", "user", u.Name, "channel", cid, "rx", rx, "tx", tx)
+	if logID != 0 {
+		_ = sess.srv.st.ConnEnd(ctx, logID, rx, tx, reason)
+	}
+	sess.srv.log.Info("relay done", "user", u.Name, "channel", cid, "rx", rx, "tx", tx, "reason", reason)
 }
 
 // relaySplice 双向搬运,返回 (client→agent 字节, agent→client 字节)。
-func relaySplice(client, agent transport.Stream) (int64, int64) {
+func relaySplice(client, agent transport.Stream, ls *liveSession) (int64, int64) {
 	var rx, tx int64
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		rx = copyStream(client, agent)
+		rx = copyStream(client, agent, ls.addRx)
 		client.Close()
 		agent.Close()
 	}()
 	go func() {
 		defer wg.Done()
-		tx = copyStream(agent, client)
+		tx = copyStream(agent, client, ls.addTx)
 		client.Close()
 		agent.Close()
 	}()
@@ -390,7 +534,7 @@ func relaySplice(client, agent transport.Stream) (int64, int64) {
 	return rx, tx
 }
 
-func copyStream(r, w io.Writer) int64 {
+func copyStream(r, w io.Writer, onWrite func(int64)) int64 {
 	buf := make([]byte, 32*1024)
 	rr := r.(io.Reader)
 	var total int64
@@ -398,9 +542,15 @@ func copyStream(r, w io.Writer) int64 {
 		n, err := rr.Read(buf)
 		if n > 0 {
 			if _, werr := w.Write(buf[:n]); werr != nil {
+				if onWrite != nil {
+					onWrite(int64(n))
+				}
 				return total + int64(n)
 			}
 			total += int64(n)
+			if onWrite != nil {
+				onWrite(int64(n))
+			}
 		}
 		if err != nil {
 			return total

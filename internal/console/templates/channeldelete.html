@@ -1,0 +1,48 @@
+{{define "content"}}
+<h1>删除通道 {{.Ch.Name}}</h1>
+<p class="sub">删除是反向收敛:先撤授权,再停监听,断开存量,最后下发删除配置。删除后通道名与 channel_id 永久占用,日志保留。</p>
+
+<div class="stepper">
+  <div class="step on"><b>1 撤授权</b>组与个人授权</div>
+  <div class="step on"><b>2 停监听</b>不再接受新连接</div>
+  <div class="step on"><b>3 断存量</b>当前 {{.Live}} 条会话</div>
+  <div class="step on"><b>4 下发删除</b>agent 删除配置</div>
+</div>
+
+<div class="grid side">
+  <div class="card">
+    <h2>影响范围</h2>
+    <div class="kv">
+      <div class="k">channel_id</div><div class="mono">{{.Ch.ChannelID}}</div>
+      <div class="k">target</div><div class="mono">{{.Ch.Target}}</div>
+      <div class="k">组授权</div><div>{{range .Groups}}<span class="chip neutral">{{.Name}}</span> {{else}}-{{end}}</div>
+      <div class="k">个人授权</div><div>{{range .Personal}}<span class="chip info">{{.}}</span> {{else}}-{{end}}</div>
+      <div class="k">实时会话</div><div>{{.Live}} 条(删除时全部断开)</div>
+    </div>
+    {{if .Live}}<div class="danger-box" style="margin-top:14px">当前仍有 {{.Live}} 条会话在传输。删除会立即断开它们,客户端对应监听口会收到 RST。</div>{{end}}
+    <div class="notice">允许带会话删除;未确认的客户端会在下次心跳收到配置并停止监听,不影响删除结果。</div>
+  </div>
+
+  <div>
+    {{if .Done}}
+    <div class="card">
+      <h2>执行结果</h2>
+      {{range .Results}}
+      <div class="check {{if .OK}}ok{{else}}no{{end}}"><span class="dot"></span><div><b>{{.Label}}</b><div class="detail">{{.Detail}}</div></div></div>
+      {{end}}
+      <a class="btn" href="/channels" style="margin-top:12px">返回通道列表</a>
+    </div>
+    {{else}}
+    <div class="card">
+      <h2>确认删除</h2>
+      <p class="hint">请输入通道名 <b class="mono">{{.Ch.Name}}</b> 以确认。此操作不可撤销,名称永久占用。</p>
+      <form method="post" action="/channels/delete/{{.Ch.ChannelID}}">
+        <div class="field"><label>通道名</label><input type="text" name="confirm" autocomplete="off" placeholder="{{.Ch.Name}}" required></div>
+        <button class="btn danger" type="submit">执行删除</button>
+        <a class="btn" href="/channel/{{.Ch.ChannelID}}">取消</a>
+      </form>
+    </div>
+    {{end}}
+  </div>
+</div>
+{{end}}

@@ -53,9 +53,14 @@ echo "PASS server admin"
 
 step "生成 agent 安装包(真 tar.gz + 一次性 token)"
 mkdir -p "$ST/pkgout"
-"$ST/zz" server admin --config "$ST/server.yaml" package a --listen "127.0.0.1:$AGENT_PORT" --out "$ST/pkgout" > "$ST/pkg.log" 2>&1 || { cat "$ST/pkg.log"; fail "package"; }
+"$ST/zz" server admin --config "$ST/server.yaml" package a --listen "127.0.0.1:$AGENT_PORT" --endpoint "127.0.0.1:$AGENT_PORT" --out "$ST/pkgout" > "$ST/pkg.log" 2>&1 || { cat "$ST/pkg.log"; fail "package"; }
 TARBALL=$(ls "$ST"/pkgout*.tar.gz 2>/dev/null | head -1) || fail "无 tar.gz(tarDir 产出在目录旁)"
 echo "PASS package: $(basename "$TARBALL")"
+
+step "登记 agent 端点(出包时已 UpsertAgent;add-agent 为幂等复核)"
+AGENT_FP=$(grep -A1 "agent 证书指纹" "$ST/pkg.log" | tail -1 | tr -d ' ')
+ZZS add-agent a agent-a "127.0.0.1:$AGENT_PORT" "$AGENT_FP" || fail "add-agent"
+echo "PASS add-agent(endpoint=127.0.0.1:$AGENT_PORT)"
 
 step "解包 + 本地化路径 + cap 写入 + selfcheck"
 mkdir -p "$ST/agent-install"
@@ -76,11 +81,10 @@ sed -i '' -e "s|/etc/zz/certs/agent.crt|$AG/agent.crt|g" \
 echo "PASS agent selfcheck"
 
 step "启动回声后端 / 服务端(含控制台)/ agent(真进程)"
-cat >> "$ST/server.yaml" <<EOF
-console:
-  listen: $CON
-  package_dir: $ST/pkgout
-EOF
+# init 写出的完整配置已含 console: 段(空值)——就地替换,不能追加(重复键会拒绝加载)
+sed -i '' \
+  -e 's|^\(    listen: \)""$|\1'"$CON"'|' \
+  -e 's|^\(    package_dir: \)""$|\1'"$ST/pkgout"'|' "$ST/server.yaml"
 go run scripts/zzecho/main.go $ECHO_TCP $ECHO_UDP > "$ST/echo.log" 2>&1 &
 PIDS+=($!)
 "$ST/zz" server run --config "$ST/server.yaml" > "$ST/server.log" 2>&1 &
@@ -92,12 +96,13 @@ PIDS+=($!)
 echo "PASS 进程启动(echo/server/agent)"
 
 step "zz probe(双栈探测,预期可达但被拒 = 四层防护②在位)"
+# 注意:go flag 不重排参数,--timeout 必须在地址前,否则按用法错误退出
 for i in $(seq 1 20); do
-  if "$ST/zz" probe "127.0.0.1:$AGENT_PORT" --timeout 2s 2>/dev/null | grep -q "可达但被拒"; then break; fi
+  if "$ST/zz" probe --timeout 2s "127.0.0.1:$AGENT_PORT" 2>/dev/null | grep -q "可达但被拒"; then break; fi
   sleep 0.5
   [ "$i" = 20 ] && fail "agent 未在 10s 内可达"
 done
-"$ST/zz" probe "127.0.0.1:$AGENT_PORT" --timeout 2s
+"$ST/zz" probe --timeout 2s "127.0.0.1:$AGENT_PORT"
 echo "PASS probe(证书指纹拦截)"
 
 step "等待隧道上线(控制台 agent 页可见 online)"
@@ -107,14 +112,19 @@ for i in $(seq 1 30); do
   sleep 0.5
 done
 [ "$UP" = 1 ] || fail "控制台登录失败"
+# 首次登录强制绑定 TOTP:从 setup 页取 secret,生成动态码完成绑定。
+SECRET=$(curl -sf -b "$ST/jar" "http://$CON/totp/setup" | sed -n 's/.*secret=\([A-Z2-7]*\).*/\1/p' | head -1)
+[ -n "$SECRET" ] || fail "TOTP setup 页未给出 secret"
+CODE=$(go run ./scripts/totpcode "$SECRET")
+curl -sf -b "$ST/jar" -c "$ST/jar" -d "code=$CODE" "http://$CON/totp/setup" > /dev/null || fail "TOTP 绑定失败"
 curl -sf -b "$ST/jar" "http://$CON/" | grep -q "测试云A" || fail "dashboard 无云"
-echo "PASS 控制台登录 + 总览"
+echo "PASS 控制台登录 + TOTP 绑定 + 总览"
 
 step "控制台新页面:云登记表 / 通道详情 / 通道编辑(S11/S5/S4)"
 curl -sf -b "$ST/jar" "http://$CON/clouds" | grep -q "云登记" || fail "云登记表页无"
 curl -sf -b "$ST/jar" "http://$CON/clouds" | grep -q "127.0.0.0/8" || fail "云登记表未显示 cap"
 curl -sf -b "$ST/jar" "http://$CON/channel/ch-a-01" | grep -q "ch-a-01" || fail "通道详情页无"
-curl -sf -b "$ST/jar" "http://$CON/channel/ch-a-01" | grep -q "已同步\|未同步\|尚无已签名配置" || fail "通道详情无同步判定"
+curl -sf -b "$ST/jar" "http://$CON/channel/ch-a-01" | grep -q "已同步\|未同步\|尚无已签名配置\|等待 agent 上线\|下发中\|配置漂移" || fail "通道详情无同步判定"
 curl -sf -b "$ST/jar" "http://$CON/channels/edit?cid=ch-a-01" | grep -q "一键提升白名单" || fail "通道编辑页无"
 echo "PASS 云登记表 / 通道详情 / 通道编辑"
 
@@ -124,9 +134,26 @@ curl -sf -b "$ST/jar" "http://$CON/clouds" | grep -q "测试云B" || fail "云�
 curl -sf -b "$ST/jar" "http://$CON/clouds" | grep -q "192.168.0.0/16" || fail "云登记表无新云 cap"
 echo "PASS 页面新增云(数据不是枚举)"
 
+step "云登记表清理(S11 删除链路:守卫/软删/标识占用)"
+# 带通道的云必须被守卫拦下(测试云A 有 2 条通道)
+curl -sf -b "$ST/jar" -d "id=a" "http://$CON/clouds/del" > /dev/null
+curl -sf -b "$ST/jar" "http://$CON/clouds" | grep -q "测试云A" || fail "带通道的云被误删(守卫失效)"
+# 无通道云:登记 c → 清理 → 页面消失;同 id 重登记被拒(标识永久占用)
+curl -sf -b "$ST/jar" -d "id=c&display=测试云C&cap=10.9.0.0/16" "http://$CON/clouds/new" > /dev/null
+curl -sf -b "$ST/jar" -d "id=c" "http://$CON/clouds/del" > /dev/null
+curl -sf -b "$ST/jar" "http://$CON/clouds" | grep -q "测试云C" && fail "清理后云仍在登记表"
+curl -sf -b "$ST/jar" -d "id=c&display=冒充&cap=10.9.0.0/16" "http://$CON/clouds/new" > /dev/null
+curl -sf -b "$ST/jar" "http://$CON/clouds" | grep -q "冒充" && fail "已清理标识被重新登记(标识未永久占用)"
+echo "PASS 云登记表清理(守卫 + 软删 + 标识占用)"
+
 step "agent show-config(已收到验签下发的配置)"
-sleep 2
-"$ST/zz-agent" agent show-config --config "$AG/policy.yaml" | grep -q "ch-a-01" || fail "agent 未生效配置"
+# 服务端重连退避 5s→30s,首个配置下发可能要等一个退避周期:轮询最长 40s
+CFG=0
+for i in $(seq 1 80); do
+  if "$ST/zz-agent" agent show-config --config "$AG/policy.yaml" 2>/dev/null | grep -q "ch-a-01"; then CFG=1; break; fi
+  sleep 0.5
+done
+[ "$CFG" = 1 ] || { "$ST/zz-agent" agent show-config --config "$AG/policy.yaml"; fail "agent 未生效配置"; }
 echo "PASS agent 已应用配置"
 
 step "真客户端全链路(登录 → 本地端口 → TCP/UDP 回声)"

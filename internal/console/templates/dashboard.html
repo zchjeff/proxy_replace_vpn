@@ -1,40 +1,134 @@
-{{define "page"}}
+{{define "content"}}
 <h1>总览</h1>
+<p class="sub">30 秒自动刷新由前端定时器完成;告警同源 10 分钟内合并。当前时间 {{fmtTime .Now}}</p>
+
+<div class="grid k4">
+  {{range .KPIs}}
+  <div class="kpi">
+    <div class="label">{{.Label}}</div>
+    <div class="value">{{.Value}}</div>
+    <p class="sub">{{.Sub}}</p>
+    <span class="chip {{.Tone}}">●</span>
+  </div>
+  {{end}}
+</div>
+
+<div class="grid side">
+  <div>
+    <div class="card">
+      <div class="card-h"><h2>agent 与隧道</h2><span class="hint">每云一条隧道,单活;错指纹握手即拒</span></div>
+      <table>
+        <thead><tr><th>云</th><th>agent / 状态</th><th>endpoint</th><th>配置</th><th>RTT</th><th>stream</th><th>最后上报</th><th></th></tr></thead>
+        <tbody>
+        {{range .Rows}}
+          <tr>
+            <td><b>{{.Cloud.Display}}</b><div class="hint mono">{{.Cloud.ID}}</div></td>
+            <td>
+              {{if .Agent}}
+                <span class="chip {{if eq .Agent.Status "online"}}ok{{else if eq .Agent.Status "degraded"}}error{{else}}warn{{end}}">{{.Agent.Status}}</span>
+                <div class="hint mono">{{.Agent.Name}}</div>
+              {{else}}
+                <span class="chip warn">等待上线</span><div class="hint">{{.AgentID}}</div>
+              {{end}}
+            </td>
+            <td class="mono">{{if .Agent}}{{.Agent.Endpoint}}{{else}}{{.Cloud.Endpoint}}{{end}}{{if .Transport}}<div class="hint">{{.Transport}}</div>{{end}}</td>
+            <td><span class="chip {{.SyncTone}}">{{.Sync}}</span><div class="hint">期望 v{{.ExpVer}} / 实际 v{{.AppliedVer}}</div></td>
+            <td class="mono">{{if .Agent}}{{.Stats.RTTms}} ms{{else}}-{{end}}</td>
+            <td class="mono">{{if .Agent}}{{.Stats.Streams}} / {{.Stats.Backends}} 后端{{else}}-{{end}}</td>
+            <td class="mono">{{if .Agent}}{{fmtTime .LastStatsAt}}{{else}}-{{end}}</td>
+            <td class="nowrap">
+              <a class="btn sm" href="/agent/{{.Cloud.ID}}">详情</a>
+              <form class="inline" method="post" action="/rebuild/{{.Cloud.ID}}"><button class="btn sm" type="submit">重新下发</button></form>
+            </td>
+          </tr>
+        {{else}}
+          <tr><td colspan="8" class="empty">还没有登记云。先去 <a href="/clouds">云登记</a>。</td></tr>
+        {{end}}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h2>实时会话</h2><span class="hint">共 {{len .Live}} 条</span></div>
+      <table>
+        <thead><tr><th>员工</th><th>通道</th><th>云</th><th>开始</th><th>上行</th><th>下行</th><th></th></tr></thead>
+        <tbody>
+        {{range .Live}}
+          <tr><td>{{.User}}</td><td class="mono">{{.ChannelID}}</td><td>{{.CloudID}}</td><td class="mono">{{fmtTime .StartedAt}}</td><td class="mono">{{fmtBytes .Tx}}</td><td class="mono">{{fmtBytes .Rx}}</td>
+            <td><form class="inline" method="post" action="/channels/disconnect"><input type="hidden" name="sid" value="{{.ID}}"><button class="btn sm danger" type="submit">断开</button></form></td></tr>
+        {{else}}
+          <tr><td colspan="7" class="empty">当前没有活跃会话。</td></tr>
+        {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div>
+    <div class="card">
+      <div class="card-h"><h2>需要处理</h2><a class="hint" href="/conns?tab=alerts">全部告警</a></div>
+      <div class="list">
+        {{range .Alerts}}
+        <div class="item">
+          <div><span class="chip {{if eq .Kind "heartbeat"}}error{{else if eq .Kind "handshake"}}error{{else}}warn{{end}}">{{.Kind}}</span>
+          {{if .CloudID}}<span class="chip neutral">{{.CloudID}}</span>{{end}}</div>
+          <div style="margin:4px 0 6px">{{.Detail}}</div>
+          <div class="hint">{{fmtTime .CreatedAt}}</div>
+          <form class="row" method="post" action="/alerts/resolve" style="margin-top:6px">
+            <input type="hidden" name="id" value="{{.ID}}">
+            <input type="text" name="note" placeholder="处理备注" style="flex:1;min-width:100px">
+            <button class="btn sm" type="submit">标记已处理</button>
+          </form>
+        </div>
+        {{else}}
+        <div class="empty">当前没有未处理告警。</div>
+        {{end}}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h2>四层防护</h2></div>
+      {{range .Four}}
+      <div class="check ok"><span class="dot"></span><div><b>{{.Layer}}</b><div class="detail">{{.Detail}}</div></div></div>
+      {{end}}
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h2>最近变更</h2><a class="hint" href="/conns?tab=audit">全部留痕</a></div>
+      <div class="list">
+        {{range .Changes}}
+        <div class="item"><b>{{.Action}}</b> <span class="mono">{{.Target}}</span>
+          <div class="hint">{{.Actor}} · {{fmtTime .CreatedAt}}</div>
+          {{if .Detail}}<div class="hint">{{.Detail}}</div>{{end}}
+        </div>
+        {{else}}<div class="empty">暂无变更。</div>{{end}}
+      </div>
+    </div>
+
+    <div class="card tight">
+      <div class="hint">ZZ 隧道指纹</div>
+      <div class="mono" style="word-break:break-all;margin-bottom:8px">{{.TunnelPin}}</div>
+      <div class="hint">配置签名公钥</div>
+      <div class="mono" style="word-break:break-all">{{.SignPub}}</div>
+    </div>
+  </div>
+</div>
+
 <div class="card">
-  <h2>云与隧道</h2>
-  {{if not .Rows}}<p class="muted">还没有登记任何云。<a href="/clouds">到云登记表登记第一朵云 →</a></p>{{end}}
+  <div class="card-h"><h2>全部通道</h2><a class="btn sm" href="/channels">通道管理</a></div>
   <table>
-    <tr><th>云</th><th>agent</th><th>endpoint</th><th>隧道</th><th>配置版本</th><th>最近心跳</th><th></th></tr>
-    {{range .Rows}}
-    <tr>
-      <td><b>{{.Cloud.Display}}</b> <span class="muted">({{.Cloud.ID}})</span></td>
-      {{if .Agent}}<td>{{.Agent.Name}}</td><td><code>{{.Agent.Endpoint}}</code></td>
-      <td>{{$s := .Agent.Status}}<span class="badge {{if eq $s "online"}}on{{else if eq $s "degraded"}}degraded{{else}}off{{end}}">{{$s}}</span>{{if .TunStat}} <span class="muted">{{.TunStat}}</span>{{end}}</td>
-      <td>v{{.Version}}</td><td>{{fmtDur .Agent.LastSeen}}</td>{{else}}
-      <td colspan="4" class="muted">未登记 agent</td>{{end}}
-      <td class="row">
-        <a href="/agent/{{.Cloud.ID}}">详情</a>
-        <form class="inline" method="post" action="/rebuild/{{.Cloud.ID}}"><button>rebuild + 推送</button></form>
-      </td>
-    </tr>
-    {{end}}
-  </table>
-  <p class="row"><a href="/clouds">+ 新增云(云登记表)→</a></p>
-</div>
-<div class="card">
-  <h2>接入信息(装 agent 时使用)</h2>
-  <p>ZZ 隧道证书指纹(policy.yaml 的 <code>zz.sha256</code>):<br><code>{{.TunnelPin}}</code></p>
-  <p>配置签名公钥(policy.yaml 的 <code>zz.sign_pubkey</code>):<br><code>{{.SignPub}}</code></p>
-  <p class="muted">安全组:入向仅放 ZZ 出口 IP 的 UDP:443 + TCP:443;出向按 allowed_cidrs 收紧。</p>
-</div>
-<div class="card">
-  <h2>通道(全部)</h2>
-  <table>
-    <tr><th>通道</th><th>云</th><th>协议</th><th>后端</th><th>状态</th></tr>
-    {{range .Channels}}
-    <tr><td><code>{{.ChannelID}}</code> {{.Name}}</td><td>{{.CloudID}}</td><td>{{.Proto}}</td><td><code>{{.Target}}</code></td>
-      <td>{{if .Enabled}}<span class="badge on">启用</span>{{else}}<span class="badge off">停用</span>{{end}}</td></tr>
-    {{end}}
+    <thead><tr><th>通道</th><th>云</th><th>协议</th><th>目标</th><th>状态</th><th>并发</th><th>空闲超时</th></tr></thead>
+    <tbody>
+      {{range .Channels}}
+      <tr>
+        <td><a href="/channel/{{.ChannelID}}">{{.Name}}</a><div class="hint mono">{{.ChannelID}}</div></td>
+        <td>{{.CloudID}}</td><td>{{.Proto}}</td><td class="mono">{{.Target}}</td>
+        <td>{{if .Enabled}}<span class="chip ok">启用</span>{{else}}<span class="chip neutral">停用</span>{{end}}</td>
+        <td>{{.MaxSessions}}</td><td>{{fmtSecs .IdleTimeoutS}}</td>
+      </tr>
+      {{else}}<tr><td colspan="7" class="empty">还没有通道。</td></tr>{{end}}
+    </tbody>
   </table>
 </div>
+<script>setTimeout(function(){location.reload()},30000)</script>
 {{end}}

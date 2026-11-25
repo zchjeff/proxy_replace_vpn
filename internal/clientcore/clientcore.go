@@ -7,7 +7,11 @@ package clientcore
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -74,12 +78,15 @@ type Event struct {
 
 // Options 构造参数。
 type Options struct {
-	ServerAddr    string           // 如 zz.example.com:7000
-	ServerPin     transport.Pin    // ZZ 服务端证书指纹(安装时固定)
-	Cert          *tls.Certificate // 可选:已注册的设备证书
-	StateDir      string           // token 等本地状态
-	Logger        *slog.Logger
-	OnEvent       func(Event)
+	ServerAddr string           // 如 zz.example.com:7000
+	AltServer  string           // 可选:主服务器不可达时的备用地址
+	ServerPin  transport.Pin    // ZZ 服务端证书指纹(安装时固定)
+	Cert       *tls.Certificate // 可选:已注册的设备证书
+	StateDir   string           // token 等本地状态
+	PortMin    int              // 本地监听端口范围起始(0 = 随机)
+	PortMax    int              // 本地监听端口范围结束(0 = 随机)
+	Logger     *slog.Logger
+	OnEvent    func(Event)
 }
 
 // stateFile 是落盘的恢复状态(token)。
@@ -95,19 +102,22 @@ type Client struct {
 	opts   Options
 	logger *slog.Logger
 
-	mu     sync.Mutex
-	state  State
-	conn   transport.Conn
-	ctrl   transport.Stream
-	user   string
-	access string
-	refresh string
-	running bool
-	gen     uint64 // 连接代:维护 goroutine 换代退出
+	mu        sync.Mutex
+	state     State
+	conn      transport.Conn
+	ctrl      transport.Stream
+	user      string
+	access    string
+	refresh   string
+	certCount int
+	certQuota int
+	running   bool
+	gen       uint64 // 连接代:维护 goroutine 换代退出
 
-	ctrlMu sync.Mutex // 控制流写串行化
-	pendMu  sync.Mutex
-	pendingUDP map[uint32]chan *proto.UDPOpenResp
+	ctrlMu      sync.Mutex // 控制流写串行化
+	pendMu      sync.Mutex
+	pendingUDP  map[uint32]chan *proto.UDPOpenResp
+	pendingCert chan *proto.CertResp
 
 	channelsMu sync.Mutex
 	channels   map[string]*ChannelStatus
@@ -119,7 +129,20 @@ type Client struct {
 	nextSid     uint32
 
 	pingSeq uint64
+
+	retryCh chan struct{}
 	stopCh  chan struct{}
+
+	// 网络质量与会话恢复提示(GUI 状态条/断线页用)。
+	rttMs atomic.Int64
+
+	recMu            sync.Mutex
+	reconnectAttempt int
+	nextRetry        time.Time
+	lastReason       string
+
+	reconnectDeadline time.Time
+	logoutReason      string
 }
 
 // udpRef 是本地 UDP 会话的回程路由。
@@ -150,15 +173,29 @@ func New(opts Options) (*Client, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
+	// 已注册设备证书:存在则直接用,避免每次登录重新登记。
+	if opts.Cert == nil {
+		crtPath := filepath.Join(opts.StateDir, "device.crt")
+		keyPath := filepath.Join(opts.StateDir, "device.key")
+		if _, e1 := os.Stat(crtPath); e1 == nil {
+			if _, e2 := os.Stat(keyPath); e2 == nil {
+				if pair, e := tls.LoadX509KeyPair(crtPath, keyPath); e == nil {
+					opts.Cert = &pair
+				}
+			}
+		}
+	}
 	return &Client{
-		opts:       opts,
-		logger:     opts.Logger,
-		pendingUDP: make(map[uint32]chan *proto.UDPOpenResp),
-		channels:   make(map[string]*ChannelStatus),
-		listeners:  make(map[string]*localTCP),
-		udps:       make(map[string]*localUDP),
-		udpRefs:    make(map[uint32]*udpRef),
-		stopCh:     make(chan struct{}),
+		opts:        opts,
+		logger:      opts.Logger,
+		pendingUDP:  make(map[uint32]chan *proto.UDPOpenResp),
+		pendingCert: make(chan *proto.CertResp, 1),
+		channels:    make(map[string]*ChannelStatus),
+		listeners:   make(map[string]*localTCP),
+		udps:        make(map[string]*localUDP),
+		udpRefs:     make(map[uint32]*udpRef),
+		retryCh:     make(chan struct{}, 1),
+		stopCh:      make(chan struct{}),
 	}, nil
 }
 
@@ -166,6 +203,126 @@ func (c *Client) emit(t, channel, msg string, code uint16) {
 	if c.opts.OnEvent != nil {
 		go c.opts.OnEvent(Event{Type: t, Channel: channel, Msg: msg, Code: code})
 	}
+}
+
+// SetPortRange 更新本地监听端口范围(0/0 表示随机端口)。
+func (c *Client) SetPortRange(min, max int) {
+	c.mu.Lock()
+	c.opts.PortMin, c.opts.PortMax = min, max
+	c.mu.Unlock()
+}
+
+// RTT 返回最近一次心跳往返时延(0 表示尚未测得)。
+// CertInfo 返回服务端记录的本账号设备证书数量与配额(登录/登记后更新)。
+func (c *Client) CertInfo() (count, quota int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.certCount, c.certQuota
+}
+
+func (c *Client) setCertInfo(count, quota int) {
+	if count < 0 {
+		count = 0
+	}
+	if quota <= 0 {
+		quota = 2
+	}
+	c.mu.Lock()
+	c.certCount, c.certQuota = count, quota
+	c.mu.Unlock()
+}
+
+// RetryNow 立即唤醒重连循环(用于断线页面的“立即重试”)。
+func (c *Client) RetryNow() {
+	c.recMu.Lock()
+	c.reconnectDeadline = time.Now().Add(2 * time.Minute)
+	c.recMu.Unlock()
+	select {
+	case c.retryCh <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Client) RTT() time.Duration {
+	ms := c.rttMs.Load()
+	if ms <= 0 {
+		return 0
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// ReconnectInfo 返回 (第几次重连, 下次重连时间, 最近失败原因)。
+func (c *Client) ReconnectInfo() (int, time.Time, string) {
+	c.recMu.Lock()
+	defer c.recMu.Unlock()
+	return c.reconnectAttempt, c.nextRetry, c.lastReason
+}
+
+// EnrollDevice 确保本机有设备私钥并完成一次设备证书登记。
+func (c *Client) EnrollDevice() error { return c.enroll("") }
+
+// ReissueDevice 用账号密码重新签发设备证书:服务端校验密码后吊销旧证书,
+// 再用本机同一私钥签发新证书(配额仍为每账号 2 张)。
+func (c *Client) ReissueDevice(password string) error {
+	if password == "" {
+		return errors.New("clientcore: 重签需要账号密码")
+	}
+	return c.enroll(password)
+}
+
+func (c *Client) enroll(password string) error {
+	crtPath := filepath.Join(c.opts.StateDir, "device.crt")
+	keyPath := filepath.Join(c.opts.StateDir, "device.key")
+	if password == "" {
+		if pair, err := tls.LoadX509KeyPair(crtPath, keyPath); err == nil {
+			c.mu.Lock()
+			c.opts.Cert = &pair
+			c.mu.Unlock()
+			return nil
+		}
+	}
+	var priv ed25519.PrivateKey
+	if raw, err := os.ReadFile(keyPath); err == nil {
+		k, perr := x509.ParsePKCS8PrivateKey(raw)
+		if perr != nil {
+			return fmt.Errorf("clientcore: parse device key: %w", perr)
+		}
+		var ok bool
+		if priv, ok = k.(ed25519.PrivateKey); !ok {
+			return errors.New("clientcore: device key is not ed25519")
+		}
+	} else {
+		var pub ed25519.PublicKey
+		var gerr error
+		pub, priv, gerr = ed25519.GenerateKey(rand.Reader)
+		if gerr != nil {
+			return gerr
+		}
+		der, gerr := x509.MarshalPKCS8PrivateKey(priv)
+		if gerr != nil {
+			return gerr
+		}
+		if gerr := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); gerr != nil {
+			return gerr
+		}
+		_ = pub
+	}
+	pubDER, err := x509.MarshalPKIXPublicKey(priv.Public())
+	if err != nil {
+		return err
+	}
+	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
+	if err := c.certEnroll(string(pubPEM), password); err != nil {
+		return err
+	}
+	pair, err := tls.LoadX509KeyPair(crtPath, keyPath)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.opts.Cert = &pair
+	c.mu.Unlock()
+	return nil
 }
 
 func (c *Client) setState(s State) {
@@ -278,6 +435,12 @@ func (c *Client) afterConnect(user, access, refresh string, views []proto.Channe
 }
 
 // Logout 主动登出:关连接、清 token。
+func (c *Client) LogoutReason() string {
+	c.recMu.Lock()
+	defer c.recMu.Unlock()
+	return c.logoutReason
+}
+
 func (c *Client) Logout() {
 	c.mu.Lock()
 	c.running = false
@@ -286,7 +449,7 @@ func (c *Client) Logout() {
 	c.disconnect()
 	c.clearState()
 	c.setState(StateDisconnected)
-	c.emit(EventLogout, "", "", 0)
+	c.emit(EventLogout, "", c.LogoutReason(), 0)
 }
 
 // disconnect 关闭当前隧道(不动本地监听)。
@@ -310,16 +473,38 @@ func (c *Client) dial(ctx context.Context) (transport.Conn, transport.Stream, er
 		Cert:         c.opts.Cert,
 		LastGoodPath: filepath.Join(c.opts.StateDir, "lastgood.json"),
 	}
-	conn, err := d.Dial(ctx, c.opts.ServerAddr)
-	if err != nil {
-		return nil, nil, err
+	endpoints := []string{c.opts.ServerAddr}
+	if c.opts.AltServer != "" && c.opts.AltServer != c.opts.ServerAddr {
+		endpoints = append(endpoints, c.opts.AltServer)
 	}
-	ctrl, err := conn.OpenStream(ctx, proto.RoleControl)
-	if err != nil {
-		conn.Close()
-		return nil, nil, err
+	var lastErr error
+	for _, ep := range endpoints {
+		ectx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		conn, err := d.Dial(ectx, ep)
+		cancel()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		ctrl, err := conn.OpenStream(ctx, proto.RoleControl)
+		if err != nil {
+			conn.Close()
+			lastErr = err
+			continue
+		}
+		return conn, ctrl, nil
 	}
-	return conn, ctrl, nil
+	if lastErr == nil {
+		lastErr = errors.New("clientcore: no server address")
+	}
+	return nil, nil, lastErr
+}
+
+// SetServers 更新主/备服务器(设置页保存后立即生效,下次拨号使用)。
+func (c *Client) SetServers(primary, alt string) {
+	c.mu.Lock()
+	c.opts.ServerAddr, c.opts.AltServer = primary, alt
+	c.mu.Unlock()
 }
 
 // ctrlWrite 串行写控制帧。
@@ -379,6 +564,7 @@ func (c *Client) dialAuth(ctx context.Context, user, password string) (views []p
 		c.disconnect()
 		return nil, "", "", &proto.Error{Code: ack.Code, Msg: ack.Msg}
 	}
+	c.setCertInfo(ack.CertCount, ack.CertQuota)
 	return ack.Channels, ack.AccessToken, ack.RefreshToken, nil
 }
 
@@ -417,33 +603,42 @@ func (c *Client) dialToken(ctx context.Context, token string) (views []proto.Cha
 		c.disconnect()
 		return nil, &proto.Error{Code: ack.Code, Msg: ack.Msg}
 	}
+	c.setCertInfo(ack.CertCount, ack.CertQuota)
 	return ack.Channels, nil
 }
 
 // CertEnroll 注册设备证书(登录后):pubPEM 为 Ed25519 公钥(PEM)。
-func (c *Client) CertEnroll(pubPEM string) error {
-	if err := c.ctrlWrite(proto.NewEnvelope(proto.TypeCertEnroll, proto.CertEnrollReq{PublicKeyPEM: pubPEM})); err != nil {
+// 控制流由 readLoop 唯一读取,这里只等应答通道,避免两个读者抢帧。
+func (c *Client) CertEnroll(pubPEM string) error { return c.certEnroll(pubPEM, "") }
+
+// CertEnrollWithPassword 带密码重签:服务端会先吊销该账号旧证书。
+func (c *Client) CertEnrollWithPassword(pubPEM, password string) error {
+	return c.certEnroll(pubPEM, password)
+}
+
+func (c *Client) certEnroll(pubPEM, password string) error {
+	select {
+	case <-c.pendingCert:
+	default:
+	}
+	req := proto.CertEnrollReq{PublicKeyPEM: pubPEM, Password: password}
+	if err := c.ctrlWrite(proto.NewEnvelope(proto.TypeCertEnroll, req)); err != nil {
 		return err
 	}
-	c.mu.Lock()
-	ctrl := c.ctrl
-	c.mu.Unlock()
-	if ctrl == nil {
-		return errors.New("clientcore: 未登录")
+	var resp *proto.CertResp
+	select {
+	case resp = <-c.pendingCert:
+	case <-time.After(10 * time.Second):
+		return errors.New("clientcore: cert enroll timeout")
+	case <-c.stopCh:
+		return errors.New("clientcore: closed")
 	}
-	resp, err := proto.ReadControlFrame(ctrl)
-	if err != nil {
-		return err
+	if !resp.OK {
+		return &proto.Error{Code: resp.Code, Msg: resp.Msg}
 	}
-	var ack proto.CertResp
-	if resp.Type != proto.TypeCertResp || resp.Decode(&ack) != nil {
-		return errors.New("clientcore: bad cert_resp")
-	}
-	if !ack.OK {
-		return &proto.Error{Code: ack.Code, Msg: ack.Msg}
-	}
+	c.setCertInfo(resp.Count, resp.Quota)
 	certPath := filepath.Join(c.opts.StateDir, "device.crt")
-	if err := os.WriteFile(certPath, []byte(ack.CertPEM), 0o600); err != nil {
+	if err := os.WriteFile(certPath, []byte(resp.CertPEM), 0o600); err != nil {
 		return err
 	}
 	return nil
@@ -475,7 +670,8 @@ func (c *Client) readLoop(gen uint64) {
 		case proto.TypeForceLogout:
 			var fl proto.ForceLogout
 			_ = env.Decode(&fl)
-			c.emit(EventLogout, "", proto.ErrText(fl.Code), fl.Code)
+			// Logout 自身会 emit EventLogout;这里不再重复发,否则 GUI 会弹两次登录窗。
+			_ = fl
 			c.Logout()
 			return
 		case proto.TypeUDPOpenResp:
@@ -492,7 +688,18 @@ func (c *Client) readLoop(gen uint64) {
 				c.pendMu.Unlock()
 			}
 		case proto.TypePong:
-			// 心跳回应:readLoop 保持活性即可
+			var pong proto.Pong
+			if err := env.Decode(&pong); err == nil && pong.SentAt > 0 {
+				c.rttMs.Store(time.Since(time.UnixMilli(pong.SentAt)).Milliseconds())
+			}
+		case proto.TypeCertResp:
+			var resp proto.CertResp
+			if err := env.Decode(&resp); err == nil {
+				select {
+				case c.pendingCert <- &resp:
+				default:
+				}
+			}
 		default:
 		}
 	}
@@ -563,6 +770,11 @@ func (c *Client) datagramPump(gen uint64) {
 // onTunnelDown 断链:本地监听保持(新连接立即断开),退避自动重连。
 func (c *Client) onTunnelDown(cause error) {
 	c.disconnect()
+	c.recMu.Lock()
+	if c.reconnectDeadline.IsZero() {
+		c.reconnectDeadline = time.Now().Add(2 * time.Minute)
+	}
+	c.recMu.Unlock()
 	c.setState(StateReconnecting)
 	c.emit(EventToast, "", "连接断开,自动重连中("+cause.Error()+")", proto.E3001)
 	go c.reconnectLoop()
@@ -572,18 +784,43 @@ func (c *Client) onTunnelDown(cause error) {
 func (c *Client) reconnectLoop() {
 	backoffs := []time.Duration{3 * time.Second, 10 * time.Second, 30 * time.Second, 60 * time.Second}
 	for i := 0; ; i++ {
+		delay := backoffs[minI(i, len(backoffs)-1)]
+		c.recMu.Lock()
+		c.reconnectAttempt = i + 1
+		c.nextRetry = time.Now().Add(delay)
+		c.recMu.Unlock()
 		select {
 		case <-c.stopCh:
 			return
-		case <-time.After(backoffs[minI(i, len(backoffs)-1)]):
+		case <-c.retryCh:
+			// 用户点了“立即重试”:跳过本次退避等待。
+		case <-time.After(delay):
 		}
 		if c.State() != StateReconnecting {
+			return
+		}
+		c.recMu.Lock()
+		expired := !c.reconnectDeadline.IsZero() && time.Now().After(c.reconnectDeadline)
+		if expired {
+			c.logoutReason = "连续 2 分钟无法重连,请重新登录"
+			c.lastReason = c.logoutReason
+		}
+		c.recMu.Unlock()
+		if expired {
+			c.Logout()
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		views, err := c.dialToken(ctx, c.currentAccess())
 		cancel()
 		if err == nil {
+			c.recMu.Lock()
+			c.reconnectAttempt = 0
+			c.nextRetry = time.Time{}
+			c.lastReason = ""
+			c.reconnectDeadline = time.Time{}
+			c.logoutReason = ""
+			c.recMu.Unlock()
 			c.mu.Lock()
 			c.gen++
 			gen := c.gen
@@ -596,6 +833,9 @@ func (c *Client) reconnectLoop() {
 			go c.datagramPump(gen)
 			return
 		}
+		c.recMu.Lock()
+		c.lastReason = err.Error()
+		c.recMu.Unlock()
 		c.logger.Warn("reconnect failed", "err", err)
 	}
 }

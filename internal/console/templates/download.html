@@ -1,13 +1,21 @@
-{{define "page"}}
+{{define "content"}}
 <h1>下载</h1>
-<div class="card">
-  <h2>agent 安装包</h2>
-  <p>到 <a href="/">总览</a> → 云「详情」→ 生成安装包,获得一次性下载链接(24h 有效)。</p>
-  <p class="muted">安装:解包后执行 <code>sudo ./install.sh</code>;关键一步是 <code>zz agent cap set &lt;内网段&gt;</code>,然后 <code>zz agent selfcheck</code> 全绿再启动 systemd 服务。</p>
-</div>
-<div class="card">
-  <h2>客户端(zz-gui)</h2>
-  <p>Windows / macOS 客户端由管理员从 CI 产物分发(内部渠道),不在本页公开下载。</p>
-  <p class="muted">首次运行输入账号密码;设备证书自动注册(每账号 2 台);通道卡 = 本地端口 + 通道名 + 所属云。</p>
+<p class="sub">安装包按云生成,一次性链接 24 小时有效;客户端安装包由发布流程上传到发布页。</p>
+
+<div class="grid k2">
+  <div class="card">
+    <h2>agent 安装包</h2>
+    <p>agent 必须按云生成(内含该云证书、cap 与 policy)。到 <a href="/clouds">云登记</a> 选择云,再点「安装 / 详情」生成。</p>
+    <div class="kv">
+      <div class="k">安装三步</div><div class="mono">scp zz-agent.tgz root@A:/root/ && tar xzf ... && /root/zz-agent/install.sh</div>
+      <div class="k">安装后</div><div>systemd 常驻;ZZ 探测到隧道即自动上线</div>
+      <div class="k">有效期</div><div>24 小时,一次性;下载后归档删除</div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>员工客户端</h2>
+    <p>客户端用于建立本地监听端口并接入 ZZ;首次登录自动签发设备证书(每账号最多 2 张)。</p>
+    <div class="hint">当前控制台不托管客户端二进制;由发布流程提供安装包与校验值。</div>
+  </div>
 </div>
 {{end}}

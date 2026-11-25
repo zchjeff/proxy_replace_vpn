@@ -36,8 +36,9 @@ type ServerConfig struct {
 		File  string `yaml:"file"`
 	} `yaml:"log"`
 	Console struct {
-		Listen     string `yaml:"listen"`      // 如 127.0.0.1:7001;空 = 不启控制台
-		PackageDir string `yaml:"package_dir"` // 安装包生成目录
+		Listen      string `yaml:"listen"`       // 如 127.0.0.1:7001;空 = 不启控制台
+		PackageDir  string `yaml:"package_dir"`  // 安装包生成目录
+		AgentBinary string `yaml:"agent_binary"` // zz-agent 路径;空 = 自动查找
 	} `yaml:"console"`
 	Notify struct {
 		Webhook string `yaml:"webhook"` // 企业微信机器人 webhook;空 = 不告警
@@ -54,6 +55,7 @@ const serverUsage = `用法: zz server <子命令> [参数]
     passwd <name> [--password pw]            改密
     add-cloud <id> <display> [--cap 10.0.0.0/8,172.16.0.0/12]
                                              登记云(cap=本云 VPC 网段,出包预填)
+    del-cloud <id>                          清理云(软删;须先删该云全部通道,agent 随云清理)
     add-agent <cloud> <name> <endpoint> <cert_fp>
     add-channel <cloud> <channel_id> <name> <tcp|udp> <target> [--max n] [--idle s]
     del-channel <channel_id>                 软删(通道名永久禁复用)
@@ -217,6 +219,7 @@ func serverRun(args []string) error {
 			Listen:     cfg.Console.Listen,
 			PackageDir: cfg.Console.PackageDir,
 		},
+		AgentBinary: cfg.Console.AgentBinary,
 	})
 	if err != nil {
 		return err
@@ -330,6 +333,20 @@ func serverAdmin(args []string) error {
 			}
 		}
 		fmt.Printf("云 %s(%s) 已登记 cap=%v\n", id, display, capCIDRs)
+	case "del-cloud":
+		id := argAt(rest, 0)
+		if id == "" {
+			return fmt.Errorf("用法: del-cloud <id>")
+		}
+		hadAgent, err := st.SoftDeleteCloud(ctx, id)
+		if err != nil {
+			return err
+		}
+		if hadAgent {
+			fmt.Printf("云 %s 已清理(软删,标识永久占用);该云 agent 登记一并清理(运行中进程的隧道重启后停;控制台清理则立即停)\n", id)
+		} else {
+			fmt.Printf("云 %s 已清理(软删,标识永久占用)\n", id)
+		}
 	case "add-agent":
 		cloud, name, endpoint, fp := argAt(rest, 0), argAt(rest, 1), argAt(rest, 2), argAt(rest, 3)
 		if cloud == "" || name == "" || endpoint == "" || fp == "" {
@@ -464,19 +481,43 @@ func serverAdmin(args []string) error {
 		name := flagString(rest, "--name", "agent-"+cloud)
 		listen := flagString(rest, "--listen", "0.0.0.0:443")
 		out := flagString(rest, "--out", "")
+		endpoint := flagString(rest, "--endpoint", "")
+		agentBin := flagString(rest, "--agent-binary", "")
 		if out == "" {
 			out = cfg.DataDir + "/packages/" + time.Now().Format("20060102-150405") + "-" + cloud
 		}
 		// cap 取自云登记表(ListClouds),预填进包内 cap.yaml
 		var capCIDRs []string
+		account := ""
 		clouds, _ := st.ListClouds(ctx)
 		for i := range clouds {
 			if clouds[i].ID == cloud {
 				capCIDRs = clouds[i].CapCIDRs
+				account = clouds[i].Account
 				break
 			}
 		}
-		pkg, err := sg.BuildAgentPackage(out, cloud, name, listen, capCIDRs)
+		if endpoint == "" {
+			agents, _ := st.ListAgents(ctx)
+			for _, a := range agents {
+				if a.CloudID == cloud && a.Endpoint != "" && a.Endpoint != "0.0.0.0:0" {
+					endpoint = a.Endpoint
+				}
+			}
+		}
+		if endpoint == "" {
+			return fmt.Errorf("缺少 --endpoint:agent 的公网 IP:端口(如 --endpoint 1.2.3.4:443)")
+		}
+		if host, port, e := net.SplitHostPort(endpoint); e != nil || host == "" || port == "0" {
+			return fmt.Errorf("--endpoint 格式应为 公网IP:端口: %q", endpoint)
+		}
+		// 同一云重新出包即作废旧一次性链接,并删除旧归档(私钥随包销毁)。
+		if olds, e := st.DeletePackagesForCloud(ctx, cloud); e == nil {
+			for _, p := range olds {
+				_ = os.Remove(p)
+			}
+		}
+		pkg, err := sg.BuildAgentPackage(out, cloud, name, listen, capCIDRs, agentBin)
 		if err != nil {
 			return err
 		}
@@ -484,15 +525,17 @@ func serverAdmin(args []string) error {
 		if err != nil {
 			return err
 		}
-		agentID, err := st.UpsertAgent(ctx, cloud, name, "0.0.0.0:0", string(pkg.AgentCertFP))
+		agentID, err := st.UpsertAgent(ctx, cloud, name, endpoint, string(pkg.AgentCertFP))
 		if err != nil {
 			return err
 		}
+		_ = st.SetCloudMeta(ctx, cloud, account, endpoint)
 		if err := st.SavePackage(ctx, agentID, tokenHash, pkg.ArchivePath, pkg.ManifestSHA, time.Now().Add(24*time.Hour).Unix()); err != nil {
 			return err
 		}
-		fmt.Printf("安装包目录: %s\nagent 证书指纹(add-agent 时用):\n  %s\n一次性下载 token(只显示一次,24h 内有效):\n  %s\n",
-			pkg.Dir, pkg.AgentCertFP.Colons(), token)
+		fmt.Printf("安装包: %s\nagent_id: %s\nagent 证书指纹(add-agent 时用):\n  %s\n一次性下载 token(只显示一次,24h 内有效):\n  %s\n",
+			pkg.ArchivePath, pkg.AgentID, pkg.AgentCertFP.Colons(), token)
+		fmt.Println("注意: 运行中的 server 不会自动加载本命令修改的 endpoint/指纹;请重启 server,或改用控制台出包。")
 	default:
 		fmt.Fprintf(os.Stderr, "zz server admin: 未知子命令 %q\n\n", cmd)
 		fmt.Fprint(os.Stderr, serverUsage)

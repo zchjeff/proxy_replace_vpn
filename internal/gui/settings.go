@@ -1,0 +1,227 @@
+//go:build cgo
+
+package gui
+
+import (
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/widget"
+
+	"zz/internal/buildinfo"
+	"zz/internal/transport"
+)
+
+func showSettingsDialog(g *gui) {
+	g.mu.Lock()
+	cfg := g.cfg
+	g.mu.Unlock()
+
+	server := widget.NewEntry()
+	server.SetText(cfg.ServerAddr)
+	alt := widget.NewEntry()
+	alt.SetText(cfg.AltServer)
+	pin := widget.NewEntry()
+	pin.SetText(cfg.ServerPin)
+	user := widget.NewEntry()
+	user.SetText(cfg.User)
+	remember := widget.NewCheck("记住账号", nil)
+	remember.SetChecked(cfg.RememberUser)
+	autoStart := widget.NewCheck("开机自启(写入登录项)", nil)
+	autoStart.SetChecked(cfg.AutoStart)
+	autoEnable := widget.NewCheck("登录后自动启用常用通道(高危默认关)", nil)
+	autoEnable.SetChecked(cfg.AutoEnable)
+	refresh := widget.NewSlider(5, 300)
+	refresh.Step = 5
+	refresh.SetValue(float64(maxInt(cfg.RefreshSecs, 5)))
+	refreshLabel := widget.NewLabel(fmt.Sprintf("界面刷新: %ds", maxInt(cfg.RefreshSecs, 5)))
+	refresh.OnChanged = func(v float64) {
+		refreshLabel.SetText(fmt.Sprintf("界面刷新: %ds", int(v)))
+	}
+	portMin := widget.NewEntry()
+	portMin.SetText(strconv.Itoa(cfg.PortMin))
+	portMax := widget.NewEntry()
+	portMax.SetText(strconv.Itoa(cfg.PortMax))
+
+	fpText := deviceFingerprint()
+	fpLabel := widget.NewLabel(fpText)
+	fpLabel.Wrapping = fyne.TextWrapBreak
+	copyFP := widget.NewButton("复制", func() {
+		g.win.Clipboard().SetContent(fpText)
+		g.diag.add("已复制设备指纹")
+	})
+	update := widget.NewButton("检查更新", func() {
+		dialog.ShowInformation("检查更新",
+			"当前版本 "+buildinfo.Version+"。\n内网分发版本由管理员统一更新安装包,客户端不自动下载。", g.win)
+	})
+
+	reissue := widget.NewButton("重新签发", func() {
+		if g.client == nil {
+			dialog.ShowInformation("设备证书", "请先登录。", g.win)
+			return
+		}
+		pass := widget.NewPasswordEntry()
+		d := dialog.NewForm("重新签发设备证书", "签发", "取消", []*widget.FormItem{
+			widget.NewFormItem("登录密码", pass),
+			widget.NewFormItem("", widget.NewLabel("重签会吊销本账号已有的设备证书,再签发一张新的;其它设备需要重新登录。")),
+		}, func(ok bool) {
+			if !ok {
+				return
+			}
+			if strings.TrimSpace(pass.Text) == "" {
+				dialog.ShowInformation("设备证书", "需要输入登录密码。", g.win)
+				return
+			}
+			if err := g.client.ReissueDevice(pass.Text); err != nil {
+				dialog.ShowError(err, g.win)
+				return
+			}
+			g.diag.add("设备证书已重新签发")
+			dialog.ShowInformation("设备证书", "已吊销旧证书并签发新证书。", g.win)
+		}, g.win)
+		d.Resize(fyne.NewSize(520, 260))
+		d.Show()
+	})
+
+	items := []*widget.FormItem{
+		widget.NewFormItem("主服务器", server),
+		widget.NewFormItem("备用服务器", alt),
+		widget.NewFormItem("服务器指纹", pin),
+		widget.NewFormItem("账号", user),
+		widget.NewFormItem("", remember),
+		widget.NewFormItem("", autoStart),
+		widget.NewFormItem("", autoEnable),
+		widget.NewFormItem("刷新", refresh),
+		widget.NewFormItem("", refreshLabel),
+		widget.NewFormItem("本地端口起", portMin),
+		widget.NewFormItem("本地端口止", portMax),
+		widget.NewFormItem("设备证书", widget.NewLabel(certSummary(g))),
+		widget.NewFormItem("", reissue),
+		widget.NewFormItem("设备指纹", container.NewBorder(nil, nil, nil, copyFP, fpLabel)),
+		widget.NewFormItem("版本", container.NewHBox(widget.NewLabel(buildinfo.Version), update)),
+		widget.NewFormItem("日志目录", widget.NewLabel(stateDir()+"(保留 7 天)")),
+		widget.NewFormItem("提示", widget.NewLabel("改服务器/账号后需重新登录生效;换机需管理员吊销旧证书。")),
+	}
+
+	d := dialog.NewForm("设置", "保存", "取消", items, func(ok bool) {
+		if !ok {
+			return
+		}
+		addr := strings.TrimSpace(server.Text)
+		p := strings.TrimSpace(pin.Text)
+		if addr == "" {
+			dialog.ShowInformation("设置", "服务器地址不能为空。", g.win)
+			return
+		}
+		if _, err := transport.ParsePin(p); err != nil {
+			dialog.ShowInformation("设置", "服务器指纹格式不对: "+err.Error(), g.win)
+			return
+		}
+		pmin, err1 := strconv.Atoi(strings.TrimSpace(portMin.Text))
+		pmax, err2 := strconv.Atoi(strings.TrimSpace(portMax.Text))
+		if err1 != nil || err2 != nil || pmin <= 0 || pmax < pmin || pmax > 65535 {
+			dialog.ShowInformation("设置", "端口范围不合法(应为 1..65535 且起 ≤ 止)。", g.win)
+			return
+		}
+		next := ClientConfig{
+			ServerAddr: addr, ServerPin: p, User: strings.TrimSpace(user.Text),
+			RememberUser: remember.Checked, AutoStart: autoStart.Checked, AutoEnable: autoEnable.Checked,
+			RefreshSecs: int(refresh.Value), PortMin: pmin, PortMax: pmax, AltServer: strings.TrimSpace(alt.Text),
+		}
+		if err := saveClientConfig(next); err != nil {
+			dialog.ShowError(err, g.win)
+			return
+		}
+		if err := autoStartFn(next.AutoStart); err != nil {
+			dialog.ShowInformation("开机自启", "设置失败: "+err.Error(), g.win)
+		}
+		g.mu.Lock()
+		changedServer := g.cfg.ServerAddr != next.ServerAddr || g.cfg.ServerPin != next.ServerPin || g.cfg.User != next.User
+		g.cfg = next
+		g.mu.Unlock()
+		if g.client != nil {
+			g.client.SetPortRange(pmin, pmax)
+			g.client.SetServers(addr, next.AltServer)
+		}
+		g.diag.add(fmt.Sprintf("设置已保存:刷新 %ds,端口 %d-%d", next.RefreshSecs, pmin, pmax))
+		if changedServer {
+			dialog.ShowInformation("设置", "服务器/账号已保存,请退出登录后重新登录生效。", g.win)
+		}
+	}, g.win)
+	d.Resize(fyne.NewSize(620, 620))
+	d.Show()
+}
+
+func certSummary(g *gui) string {
+	local := deviceCertInfo()
+	if g.client == nil {
+		return local
+	}
+	n, q := g.client.CertInfo()
+	return fmt.Sprintf("账号已用 %d/%d;本机 %s", n, q, local)
+}
+
+func deviceCertInfo() string {
+	b, err := os.ReadFile(filepath.Join(stateDir(), "device.crt"))
+	if err != nil {
+		return "未登记(登录后自动签发)"
+	}
+	block, _ := pem.Decode(b)
+	if block == nil {
+		return "证书文件损坏"
+	}
+	crt, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return "证书解析失败"
+	}
+	return fmt.Sprintf("序列号 %s · 到期 %s", crt.SerialNumber.String(), crt.NotAfter.Format("2006-01-02"))
+}
+
+func deviceFingerprint() string {
+	b, err := os.ReadFile(filepath.Join(stateDir(), "device.crt"))
+	if err != nil {
+		return "未登记"
+	}
+	block, _ := pem.Decode(b)
+	if block == nil {
+		return "-"
+	}
+	sum := sha256.Sum256(block.Bytes)
+	return hex.EncodeToString(sum[:])
+}
+
+// certExpiryWarning 在证书到期前 30 天提醒重新签发。
+func certExpiryWarning() string {
+	b, err := os.ReadFile(filepath.Join(stateDir(), "device.crt"))
+	if err != nil {
+		return ""
+	}
+	block, _ := pem.Decode(b)
+	if block == nil {
+		return ""
+	}
+	crt, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return ""
+	}
+	left := time.Until(crt.NotAfter)
+	switch {
+	case left <= 0:
+		return "设备证书已过期,请重新签发"
+	case left <= 30*24*time.Hour:
+		return fmt.Sprintf("设备证书 %d 天后到期,请重新签发", int(left.Hours()/24))
+	default:
+		return ""
+	}
+}

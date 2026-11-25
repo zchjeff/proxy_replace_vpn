@@ -13,8 +13,8 @@ import (
 
 // CheckResult 是 selfcheck 单项结果。
 type CheckResult struct {
-	Name string
-	OK   bool
+	Name   string
+	OK     bool
 	Detail string
 }
 
