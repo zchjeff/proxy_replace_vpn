@@ -194,8 +194,8 @@ DISPLAY=:99 xdotool search --name "ZZ 客户端" windowactivate
 | 干净安装 | 干净 VM/新用户目录安装 | 首次启动、登录、设备登记成功 |
 | 升级安装 | 覆盖安装到同一路径 | 保留 `client.yaml`、`device.crt/key`；不新增设备证书 |
 | 卸载重装 | 卸载后保留/删除 state 两种 | 保留可直接登录；删除后可重新登记（注意每账号 2 张配额） |
-| 单实例 | 连续启动两次 | 只出现一个窗口，第二次聚焦已有实例（当前待实现） |
-| 自启 | 开关后重启 | macOS LaunchAgent 生效；Windows/Linux 待实现 |
+| 单实例 | 连续启动两次 | 只出现一个窗口；第二次打印“已在运行”并退出 |
+| 自启 | 开关后重启 | macOS LaunchAgent；Linux XDG autostart；Windows HKCU Run |
 | 版本 | `--version` / 关于页 | 打印/显示 `buildinfo.Version`（已修 `--version`） |
 | 错误提示 | E1001/E1002/E1003/E1004 | 界面有明确原因，不崩溃 |
 | 断线 | 停 server | 显示重连倒计时；恢复后继续转发 |
@@ -208,28 +208,31 @@ make fyne-tool
 make build-gui                 # 当前平台
 # macOS: dist/zz.app；Windows: dist/zz-gui.exe；Linux: dist/zz-gui + dist/zz.tar.gz（Fyne 产物）
 
-make package-linux             # 仅 Linux：dist/zz-gui_<ver>_<arch>.deb + dist/zz-gui-<ver>-linux-<arch>.tar.gz
+make package-linux             # 仅 Linux：deb + rpm + tar.gz
 make package-windows           # 仅 Windows：dist/zz-setup-<ver>.exe（Inno Setup 6）
+make package-macos             # 仅 macOS：dist/zz-<ver>.dmg + dist/zz-<ver>.pkg
 ```
 
-Linux 安装包内容：`/usr/bin/zz-gui`、`/usr/share/applications/io.zz.desktop.desktop`、`/usr/share/icons/hicolor/512x512/apps/io.zz.desktop.png`；依赖 `libc6 libgl1 libx11-6 libxrandr2 libxinerama1 libxcursor1 libxi6 libxkbcommon0`。构建脚本：`scripts/packaging/linux/build-deb.sh`。
+Linux 安装包内容：`/usr/bin/zz-gui`、`/usr/share/applications/io.zz.desktop.desktop`、`/usr/share/icons/hicolor/512x512/apps/io.zz.desktop.png`；deb 依赖 `libc6 libgl1 libx11-6 libxrandr2 libxinerama1 libxcursor1 libxi6 libxkbcommon0 libxxf86vm1 libxkbcommon-x11-0`。构建脚本：`scripts/packaging/linux/build-deb.sh`、`build-rpm.sh`。
 
-Windows 安装包由 `scripts/packaging/windows/build.ps1` 调用 Inno Setup 6 生成，安装 `zz-gui.exe`、开始菜单/可选桌面快捷方式，卸载项带应用图标。构建脚本：`scripts/packaging/windows/zz-gui.iss`。
+Windows 安装包由 `scripts/packaging/windows/build.ps1` 调用 Inno Setup 6 生成，安装 `zz-gui.exe`、开始菜单/可选桌面快捷方式，卸载项带应用图标。构建脚本：`scripts/packaging/windows/zz-gui.iss`。CI 在有 `WINDOWS_CERT_PFX_BASE64` / `WINDOWS_CERT_PASSWORD` secrets 时对 exe 和 setup 做 Authenticode 签名。
+
+macOS 由 `scripts/packaging/macos/build-dmg.sh` 生成 DMG（含 Applications 快捷方式）与 PKG（安装到 `/Applications`）；尚未接入 Developer ID 签名与公证。
 
 产物边界：
 
-- macOS `.app` 仍是应用包，DMG/PKG + codesign/notarize 尚未接入；当前可直接分发 `.app` 做内部测试。
-- Windows 已有 Inno Setup 安装器；Authenticode 签名尚未接入，SmartScreen 可能提示。
-- Linux 已有 `.deb` 与 tar.gz；`.rpm` 尚未接入。`.desktop` 使用 `StartupWMClass=zz-gui`。
+- macOS 已有 `.app`、DMG、PKG；Developer ID 签名/公证仍需证书与 Apple 账号。
+- Windows 已有 Inno Setup 安装器；Authenticode 签名是可选 CI 步骤，没有证书时 SmartScreen 仍可能提示。
+- Linux 已有 `.deb`、`.rpm` 与 tar.gz。`.desktop` 使用 `StartupWMClass=zz-gui`。
 
 已补：`cmd/zz-gui/FyneApp.toml`（Name/ID/Version/Build）、`Icon.png`/`Icon.ico`、`--version` 输出、Makefile/CI 改用 `fyne.io/tools/cmd/fyne@latest`、Go 版本跟随 `go.mod`。
 
 ## 6. CI 接入
 
 - `test` job：`CGO_ENABLED=0 go test ./...` + `go vet` + 三种构建标签；不依赖 X11/GL。
-- `gui-macos`：`go test ./internal/gui -race` + Fyne 打包，上传 `dist/ZZ.app`。
-- `gui-linux`：apt 安装 `libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev xvfb dpkg-dev`；`xvfb-run -a go test ./internal/gui -race`；`make build-gui GUI_OS=linux` + `build-deb.sh`；上传 `.deb`/`.tar.gz`。
-- `gui-windows`：运行 GUI 测试；安装 MinGW 与 Inno Setup 6；`scripts/packaging/windows/build.ps1` 产出 `dist/zz-setup-<ver>.exe` 与 `dist/zz-gui.exe`；上传两者。
+- `gui-macos`：`go test ./internal/gui -race`；`make build-gui GUI_OS=darwin` + `build-dmg.sh`；上传 `.app`/`.dmg`/`.pkg`。
+- `gui-linux`：apt 安装 `libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev xvfb dpkg-dev rpm`；`xvfb-run -a go test ./internal/gui -race`；`make build-gui GUI_OS=linux` + `build-deb.sh` + `build-rpm.sh`；安装 deb → `zz-gui --version` → 覆盖安装 → 卸载；上传 `.deb`/`.rpm`/`.tar.gz`。
+- `gui-windows`：运行 GUI 测试；安装 MinGW 与 Inno Setup 6；`build.ps1` 产出 setup/exe；有签名 secrets 时执行 Authenticode；静默安装两次（覆盖）→ `--version` → 静默卸载并检查残留；上传两者。
 - Docker 联合测试可放独立 job（Linux runner 原生支持 Compose；macOS runner 的 Docker Desktop UDP 行为不作为门槛）。
 
 ## 7. 环境坑与处理
@@ -363,14 +366,14 @@ UI 自动化截图/视频放 `test-results/<date>/ui-<platform>/`，与 `docs/zz
 
 | ID | 级别 | 构造/步骤 | 期望 | 状态 |
 | --- | --- | --- | --- | --- |
-| INS-001 | P0 | 干净 macOS/Windows/Linux 安装 | 首次启动、登录、设备登记、通道连接成功 | M（Win/Linux 安装包已由 CI 产出，真机安装待跑） |
-| INS-002 | P0 | 同路径覆盖升级 | `client.yaml`、`device.crt/key` 保留；设备证书数不增加 | M（安装器已具备覆盖安装路径，真机升级待跑） |
+| INS-001 | P0 | 干净 macOS/Windows/Linux 安装 | 首次启动、登录、设备登记、通道连接成功 | A（CI 安装/启动冒烟；业务登录待真机） |
+| INS-002 | P0 | 同路径覆盖升级 | `client.yaml`、`device.crt/key` 保留；设备证书数不增加 | A（CI 覆盖安装冒烟；业务 state 保留待真机） |
 | INS-003 | P1 | 卸载保留 state 后重装 | 直接登录，无需重新登记 | M |
 | INS-004 | P1 | 卸载删除 state 后重装 | 重新登记；受每账号 2 张配额限制 | M |
-| INS-005 | P1 | 连续启动两次 | 只出现一个窗口；第二次聚焦已有实例 | R（无单实例锁） |
-| INS-006 | P1 | 开关自启后重启系统 | macOS LaunchAgent 生效；Windows/Linux 待实现 | R（Win/Linux 空实现） |
+| INS-005 | P1 | 连续启动两次 | 只出现一个窗口；第二次提示“已在运行”并退出 | A（文件锁 + 单测） |
+| INS-006 | P1 | 开关自启后重启系统 | macOS LaunchAgent；Linux XDG autostart；Windows HKCU Run | A（实现 + Linux 单测；Windows CI 编译） |
 | INS-007 | P0 | `--version` / 关于页 | 输出/显示 `buildinfo.Version`，与安装包版本一致 | A |
-| INS-008 | P0 | 未签名/已签名分发 | 未签名 Gatekeeper/SmartScreen 有提示；签名+公证后无警告 | M |
+| INS-008 | P0 | 未签名/已签名分发 | 未签名 Gatekeeper/SmartScreen 有提示；签名+公证后无警告 | M（Windows CI 已留 Authenticode 入口；macOS 签名/公证待证书） |
 | INS-009 | P1 | 同一账号在两台设备登记 | 第 3 台被拒；重签/吊销流程可用 | M |
 | INS-010 | P2 | 首次运行防火墙提示 | 允许后 7000 可连；拒绝时有明确提示 | M |
 
@@ -416,4 +419,4 @@ UI 自动化截图/视频放 `test-results/<date>/ui-<platform>/`，与 `docs/zz
 
 当前运行栈：server `127.0.0.1:17000`（TCP+UDP）、控制台 `127.0.0.1:17001`、agent-a `18443`、agent-b `18444`；两条隧道均 QUIC，配置版本 2 已 ACK。
 
-负向脚本已覆盖：AUTH-001/002/005/006/007(控制台)/009/010、CFG-002/004、FLT-001、FLT-004。仍需脚本化的矩阵：AUTH-003/004/008/011~013、CFG-001/003/005~013、FLT-002/003/005~009。已知红项：GUI-006（强制下线）、GUI-007（通道列表推送/周期刷新）、INS-005（单实例）、INS-006（Windows/Linux 自启）、FLT-009 的 E4001 分支；FLT-001 首连可能先得到本地 reset，脚本已用 3 次重试；AUTH-008 删除通道尚未脚本化。
+负向脚本已覆盖：AUTH-001/002/005/006/007(控制台)/009/010、CFG-002/004、FLT-001、FLT-004。仍需脚本化的矩阵：AUTH-003/004/008/011~013、CFG-001/003/005~013、FLT-002/003/005~009。已知红项：GUI-006（强制下线）、GUI-007（通道列表推送/周期刷新）、FLT-009 的 E4001 分支；FLT-001 首连可能先得到本地 reset，脚本已用 3 次重试；AUTH-008 删除通道尚未脚本化。

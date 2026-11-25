@@ -92,6 +92,15 @@ type cardView struct {
 
 // Run 启动 GUI。
 func Run() error {
+	release, ok, err := acquireInstance()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrAlreadyRunning
+	}
+	defer release()
+
 	a := app.NewWithID("io.zz.desktop")
 	g := &gui{
 		app: a, cfg: loadClientConfig(), diag: newDiagLog(),

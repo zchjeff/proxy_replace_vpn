@@ -32,16 +32,18 @@ jobs:
           cache: true
       - name: GUI 自动化 UI 测试(Fyne test driver)
         run: go test ./internal/gui -race -count=1
-      - name: 打包 macOS .app
+      - name: 打包 macOS .app + DMG + PKG
         run: |
-          mkdir -p dist
-          cd dist
-          go run fyne.io/tools/cmd/fyne@latest package \
-            -src ../cmd/zz-gui -name ZZ -appVersion 0.1.0 -os darwin
+          make build-gui GUI_OS=darwin GUI_VERSION=0.1.0
+          sh scripts/packaging/macos/build-dmg.sh 0.1.0
+          ./dist/zz.app/Contents/MacOS/zz-gui --version
       - uses: actions/upload-artifact@v4
         with:
           name: zz-gui-macos
-          path: dist/ZZ.app
+          path: |
+            dist/zz.app
+            dist/zz-0.1.0.dmg
+            dist/zz-0.1.0.pkg
           if-no-files-found: error
 
   gui-linux:
@@ -55,24 +57,38 @@ jobs:
       - name: 安装 Fyne 构建/运行依赖
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev xvfb dpkg-dev
+          sudo apt-get install -y libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev xvfb dpkg-dev rpm
       - name: GUI 自动化 UI 测试(Fyne test driver, Xvfb)
         run: xvfb-run -a go test ./internal/gui -race -count=1
       - name: 构建 Linux GUI 与安装包
         run: |
           make build-gui GUI_OS=linux GUI_VERSION=0.1.0
           sh scripts/packaging/linux/build-deb.sh 0.1.0 "$(dpkg --print-architecture)"
+          sh scripts/packaging/linux/build-rpm.sh 0.1.0 "$(uname -m)"
           ./dist/zz-gui --version
+      - name: 安装/覆盖/卸载冒烟
+        run: |
+          DEB=$(ls dist/zz-gui_*.deb | head -1)
+          sudo apt-get install -y "$(pwd)/$DEB"
+          zz-gui --version
+          dpkg -s zz-gui >/dev/null
+          sudo apt-get install -y "$(pwd)/$DEB"
+          sudo apt-get remove -y zz-gui
+          test ! -e /usr/bin/zz-gui
       - uses: actions/upload-artifact@v4
         with:
           name: zz-gui-linux
           path: |
             dist/zz-gui_*_*.deb
             dist/zz-gui-*-linux-*.tar.gz
+            dist/zz-gui-*.rpm
           if-no-files-found: error
 
   gui-windows:
     runs-on: windows-latest
+    env:
+      WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -95,6 +111,44 @@ jobs:
         shell: pwsh
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version 0.1.0
+      - name: 可选 Authenticode 签名
+        if: ${{ env.WINDOWS_CERT_PFX_BASE64 != '' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pfx = Join-Path $env:RUNNER_TEMP 'zz-codesign.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName | Select-Object -Last 1
+            if (-not $signtool) { throw '未找到 signtool.exe' }
+            $files = @((Join-Path $PWD 'dist\zz-gui.exe')) + @(Get-ChildItem 'dist\zz-setup-*.exe' | ForEach-Object FullName)
+            foreach ($f in $files) {
+              & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD `
+                /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $f
+              if ($LASTEXITCODE -ne 0) { throw "签名失败: $f" }
+            }
+          } finally {
+            Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+          }
+      - name: 安装/覆盖/卸载冒烟
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist\zz-setup-*.exe | Select-Object -First 1
+          if (-not $setup) { throw '未找到 setup' }
+          foreach ($round in 1..2) {
+            $p = Start-Process -FilePath $setup.FullName `
+              -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "安装失败 round=$round exit=$($p.ExitCode)" }
+            if (-not (Test-Path "${env:ProgramFiles}\ZZ\zz-gui.exe")) { throw '安装后缺少 zz-gui.exe' }
+          }
+          $v = Start-Process -FilePath "${env:ProgramFiles}\ZZ\zz-gui.exe" -ArgumentList '--version' -Wait -PassThru
+          if ($v.ExitCode -ne 0) { throw "zz-gui --version 退出码 $($v.ExitCode)" }
+          $un = "${env:ProgramFiles}\ZZ\unins000.exe"
+          $p = Start-Process -FilePath $un -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "卸载失败 exit=$($p.ExitCode)" }
+          Start-Sleep -Seconds 3
+          if (Test-Path "${env:ProgramFiles}\ZZ\zz-gui.exe") { throw '卸载后仍存在 zz-gui.exe' }
       - uses: actions/upload-artifact@v4
         with:
           name: zz-gui-windows

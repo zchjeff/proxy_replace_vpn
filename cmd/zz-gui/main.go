@@ -4,6 +4,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -17,6 +18,10 @@ func main() {
 		return
 	}
 	if err := gui.Run(); err != nil {
+		if errors.Is(err, gui.ErrAlreadyRunning) {
+			fmt.Fprintln(os.Stderr, "zz-gui: 客户端已在运行")
+			return
+		}
 		os.Stderr.WriteString("zz-gui: " + err.Error() + "\n")
 		os.Exit(1)
 	}

@@ -10,7 +10,7 @@ DOCKER_GOARCH ?= $(or $(shell docker info --format '{{.Architecture}}' 2>/dev/nu
 LDFLAGS := -s -w -X zz/internal/buildinfo.Version=$(VERSION)
 
 .PHONY: build-server build-agent build-client build-gui test test-gui test-e2e lint fyne-tool clean \
-	package-linux package-windows \
+	package-linux package-windows package-macos \
 	docker-build docker-up docker-down docker-test docker-logs docker-local-bin docker-build-local docker-test-local
 
 # ZZ 服务端全量产物(含签发私钥加载、控制台;部署在办公室 KVM)
@@ -46,11 +46,18 @@ package-linux:
 	@case "$$(uname -s)" in Linux) ;; *) echo "package-linux 需在 Linux 上运行" >&2; exit 1;; esac
 	$(MAKE) build-gui GUI_OS=linux
 	sh scripts/packaging/linux/build-deb.sh "$(GUI_VERSION)" "$$(dpkg --print-architecture)"
+	sh scripts/packaging/linux/build-rpm.sh "$(GUI_VERSION)" "$$(uname -m)"
 
 # Windows 安装包：需在 Windows 上原生构建（Fyne/cgo + Inno Setup 6）。
 package-windows:
 	@case "$$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *) echo "package-windows 需在 Windows 上运行" >&2; exit 1;; esac
 	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version "$(GUI_VERSION)"
+
+# macOS 分发：DMG + PKG；签名/公证需 Developer ID。
+package-macos:
+	@case "$$(uname -s)" in Darwin) ;; *) echo "package-macos 需在 macOS 上运行" >&2; exit 1;; esac
+	$(MAKE) build-gui GUI_OS=darwin
+	sh scripts/packaging/macos/build-dmg.sh "$(GUI_VERSION)"
 
 test:
 	CGO_ENABLED=0 $(GO) test ./...
