@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ZZ 客户端
+Name[en]=ZZ Client
+Comment=ZZ 安全通道客户端
+Comment[en]=ZZ secure channel client
+Exec=zz-gui
+Icon=io.zz.desktop
+Terminal=false
+Categories=Network;Utility;
+StartupNotify=true
+StartupWMClass=zz-gui

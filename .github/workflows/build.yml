@@ -21,7 +21,7 @@ jobs:
       - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags agent ./...
       - run: CGO_ENABLED=0 go build -tags client ./...
 
-  # GUI 双平台原生构建(Fyne 依赖 OpenGL,不做交叉编译)
+  # GUI 原生构建(Fyne 依赖 OpenGL,不做交叉编译)
   gui-macos:
     runs-on: macos-latest
     steps:
@@ -44,6 +44,33 @@ jobs:
           path: dist/ZZ.app
           if-no-files-found: error
 
+  gui-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: 安装 Fyne 构建/运行依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev xvfb dpkg-dev
+      - name: GUI 自动化 UI 测试(Fyne test driver, Xvfb)
+        run: xvfb-run -a go test ./internal/gui -race -count=1
+      - name: 构建 Linux GUI 与安装包
+        run: |
+          make build-gui GUI_OS=linux GUI_VERSION=0.1.0
+          sh scripts/packaging/linux/build-deb.sh 0.1.0 "$(dpkg --print-architecture)"
+          ./dist/zz-gui --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zz-gui-linux
+          path: |
+            dist/zz-gui_*_*.deb
+            dist/zz-gui-*-linux-*.tar.gz
+          if-no-files-found: error
+
   gui-windows:
     runs-on: windows-latest
     steps:
@@ -52,16 +79,26 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: 安装 MinGW 与 Inno Setup 6
+        shell: pwsh
+        run: |
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            choco install mingw -y --no-progress
+          }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
       - name: GUI 自动化 UI 测试(Fyne test driver)
         run: go test ./internal/gui -race -count=1
-      - name: 打包 Windows exe
+      - name: 构建 Windows GUI 与安装包
+        shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Set-Location dist
-          go run fyne.io/tools/cmd/fyne@latest package `
-            -src ../cmd/zz-gui -name ZZ -appVersion 0.1.0 -os windows
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version 0.1.0
       - uses: actions/upload-artifact@v4
         with:
           name: zz-gui-windows
-          path: dist/ZZ.zip
+          path: |
+            dist/zz-setup-*.exe
+            dist/zz-gui.exe
           if-no-files-found: error

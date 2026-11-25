@@ -10,6 +10,7 @@ DOCKER_GOARCH ?= $(or $(shell docker info --format '{{.Architecture}}' 2>/dev/nu
 LDFLAGS := -s -w -X zz/internal/buildinfo.Version=$(VERSION)
 
 .PHONY: build-server build-agent build-client build-gui test test-gui test-e2e lint fyne-tool clean \
+	package-linux package-windows \
 	docker-build docker-up docker-down docker-test docker-logs docker-local-bin docker-build-local docker-test-local
 
 # ZZ 服务端全量产物(含签发私钥加载、控制台;部署在办公室 KVM)
@@ -40,6 +41,17 @@ build-gui:
 fyne-tool:
 	$(GO) install fyne.io/tools/cmd/fyne@latest
 
+# Linux 安装包：需在 Linux 上原生构建（Fyne/cgo 不能从 macOS 交叉编译）。
+package-linux:
+	@case "$$(uname -s)" in Linux) ;; *) echo "package-linux 需在 Linux 上运行" >&2; exit 1;; esac
+	$(MAKE) build-gui GUI_OS=linux
+	sh scripts/packaging/linux/build-deb.sh "$(GUI_VERSION)" "$$(dpkg --print-architecture)"
+
+# Windows 安装包：需在 Windows 上原生构建（Fyne/cgo + Inno Setup 6）。
+package-windows:
+	@case "$$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *) echo "package-windows 需在 Windows 上运行" >&2; exit 1;; esac
+	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version "$(GUI_VERSION)"
+
 test:
 	CGO_ENABLED=0 $(GO) test ./...
 
@@ -59,8 +71,8 @@ docker-down:
 
 docker-test:
 	$(DOCKER_COMPOSE) up -d --build --wait
-	$(DOCKER_COMPOSE) run --rm client-a
-	$(DOCKER_COMPOSE) run --rm client-b
+	$(DOCKER_COMPOSE) run --rm --no-deps client-a
+	$(DOCKER_COMPOSE) run --rm --no-deps client-b
 
 test-e2e: docker-test
 
@@ -81,8 +93,8 @@ docker-build-local: docker-local-bin
 
 docker-test-local: docker-local-bin
 	ZZ_DOCKERFILE=Dockerfile.local $(DOCKER_COMPOSE) up -d --build --wait
-	$(DOCKER_COMPOSE) run --rm client-a
-	$(DOCKER_COMPOSE) run --rm client-b
+	$(DOCKER_COMPOSE) run --rm --no-deps client-a
+	$(DOCKER_COMPOSE) run --rm --no-deps client-b
 
 docker-logs:
 	$(DOCKER_COMPOSE) logs -f server agent-a agent-b

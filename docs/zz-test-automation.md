@@ -206,22 +206,30 @@ DISPLAY=:99 xdotool search --name "ZZ 客户端" windowactivate
 ```bash
 make fyne-tool
 make build-gui                 # 当前平台
-# macOS: dist/zz.app；Windows: dist/zz.zip；Linux: dist/zz.tar.gz
+# macOS: dist/zz.app；Windows: dist/zz-gui.exe；Linux: dist/zz-gui + dist/zz.tar.gz（Fyne 产物）
+
+make package-linux             # 仅 Linux：dist/zz-gui_<ver>_<arch>.deb + dist/zz-gui-<ver>-linux-<arch>.tar.gz
+make package-windows           # 仅 Windows：dist/zz-setup-<ver>.exe（Inno Setup 6）
 ```
 
-产物不是安装器：
+Linux 安装包内容：`/usr/bin/zz-gui`、`/usr/share/applications/io.zz.desktop.desktop`、`/usr/share/icons/hicolor/512x512/apps/io.zz.desktop.png`；依赖 `libc6 libgl1 libx11-6 libxrandr2 libxinerama1 libxcursor1 libxi6 libxkbcommon0`。构建脚本：`scripts/packaging/linux/build-deb.sh`。
 
-- macOS：`.app` → 用 `hdiutil`/`create-dmg` 做 DMG，或 `pkgbuild` 做 PKG；分发前 `codesign --options runtime` + `notarytool` + `stapler`。
-- Windows：`.exe` → Inno Setup / WiX MSIX；Authenticode 签名，避免 SmartScreen。
-- Linux：tar.gz → `.deb`/`.rpm`（nfpm 或 dpkg-deb）；安装 `.desktop`、图标和运行库依赖（libgl1/libx11 等）。
+Windows 安装包由 `scripts/packaging/windows/build.ps1` 调用 Inno Setup 6 生成，安装 `zz-gui.exe`、开始菜单/可选桌面快捷方式，卸载项带应用图标。构建脚本：`scripts/packaging/windows/zz-gui.iss`。
 
-已补：`cmd/zz-gui/FyneApp.toml`（Name/ID/Version/Build）、`--version` 输出、Makefile/CI 改用 `fyne.io/tools/cmd/fyne@latest`、Go 版本跟随 `go.mod`。
+产物边界：
+
+- macOS `.app` 仍是应用包，DMG/PKG + codesign/notarize 尚未接入；当前可直接分发 `.app` 做内部测试。
+- Windows 已有 Inno Setup 安装器；Authenticode 签名尚未接入，SmartScreen 可能提示。
+- Linux 已有 `.deb` 与 tar.gz；`.rpm` 尚未接入。`.desktop` 使用 `StartupWMClass=zz-gui`。
+
+已补：`cmd/zz-gui/FyneApp.toml`（Name/ID/Version/Build）、`Icon.png`/`Icon.ico`、`--version` 输出、Makefile/CI 改用 `fyne.io/tools/cmd/fyne@latest`、Go 版本跟随 `go.mod`。
 
 ## 6. CI 接入
 
 - `test` job：`CGO_ENABLED=0 go test ./...` + `go vet` + 三种构建标签；不依赖 X11/GL。
-- `gui-macos` / `gui-windows`：`go test ./internal/gui -race` + `go run fyne.io/tools/cmd/fyne@latest package`，上传 `dist/ZZ.app` / `dist/ZZ.zip`。
-- 后续可加 `gui-linux`（apt 安装 `libgl1-mesa-dev xorg-dev`，Fyne 打包 + Xvfb 冒烟）。
+- `gui-macos`：`go test ./internal/gui -race` + Fyne 打包，上传 `dist/ZZ.app`。
+- `gui-linux`：apt 安装 `libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev xvfb dpkg-dev`；`xvfb-run -a go test ./internal/gui -race`；`make build-gui GUI_OS=linux` + `build-deb.sh`；上传 `.deb`/`.tar.gz`。
+- `gui-windows`：运行 GUI 测试；安装 MinGW 与 Inno Setup 6；`scripts/packaging/windows/build.ps1` 产出 `dist/zz-setup-<ver>.exe` 与 `dist/zz-gui.exe`；上传两者。
 - Docker 联合测试可放独立 job（Linux runner 原生支持 Compose；macOS runner 的 Docker Desktop UDP 行为不作为门槛）。
 
 ## 7. 环境坑与处理
@@ -248,3 +256,164 @@ docker compose run --rm client-b 2>&1 | tee test-results/$(date +%F)/client-b.lo
 ```
 
 UI 自动化截图/视频放 `test-results/<date>/ui-<platform>/`，与 `docs/zz-console-ui-test/report.md` 的格式保持一致。
+
+## 9. 具体测试用例目录
+
+标记说明：
+
+- **A**：已有自动化覆盖；
+- **M**：手工/脚本可执行，当前未纳入一键目标；
+- **R**：预计红，属于实现缺口，修复后转 A/M；
+- **P0/P1/P2**：发布门槛优先级。
+
+### 9.1 基础链路
+
+| ID | 级别 | 构造/步骤 | 期望 | 状态 |
+| --- | --- | --- | --- | --- |
+| E2E-001 | P0 | `make docker-test-local` 后看 `docker compose logs server agent-a agent-b` | 两条隧道 `transport=quic`；配置版本 ACK；无 E 码 | A |
+| E2E-002 | P0 | `docker compose run --rm client-a` | `PASS login`、`PASS tcp echo via local port`、`SELFTEST-CLIENT-OK` | A |
+| E2E-003 | P0 | 同上，检查 `ch-a-02` | UDP 回声一致，`SELFTEST-CLIENT-OK` | A |
+| E2E-004 | P0 | `docker compose run --rm client-b` | `ch-b-01/02` TCP/UDP 回声均通过 | A |
+| E2E-005 | P1 | 同时启动 `client-a`、`client-b` | 两云互不影响，均通过；server 两条隧道同时在线 | M |
+| E2E-006 | P1 | 同一客户端连续 `ConnectChannel` 两个通道 | 两个本地端口都在 `13000–13999` 或自动顺延；互不覆盖 | A |
+| E2E-007 | P1 | `docker compose restart server` 后客户端继续收发 | 客户端进入重连倒计时，恢复后本地端口仍可转发 | M |
+| E2E-008 | P1 | `docker compose restart agent-a` | 隧道自动恢复；新配置重新 ACK；存量连接按设计断开 | M |
+| E2E-009 | P1 | 阻断 17000/UDP（或宿主机关 UDP），只留 TCP | QUIC 失败后回退 TCP/TLS，业务仍可通 | M |
+| E2E-010 | P1 | `zz probe 127.0.0.1:18443` | 输出“可达但被拒（认证层拦截，预期）”，指纹与 manifest 一致 | M |
+
+### 9.2 认证与授权
+
+| ID | 级别 | 构造/步骤 | 期望 | 状态 |
+| --- | --- | --- | --- | --- |
+| AUTH-001 | P0 | `zzselftest ... alice wrong-pw ch-a-01 ch-a-02` | 登录失败，错误码 **E1001**，不进入主界面 | A（e2e-negative.sh） |
+| AUTH-002 | P1 | 对同一账号连续错误密码（超过阈值） | **E1002** 限速/锁定；正确密码在锁定期内也拒绝 | A（e2e-negative.sh） |
+| AUTH-003 | P1 | token 过期后继续开通道（缩短 TTL 或等待） | **E1003**；客户端提示重新登录 | M |
+| AUTH-004 | P1 | 把客户端 `device.crt` 替换为损坏内容 | **E1004**；提示设备证书无效，可重新登记 | M |
+| AUTH-005 | P0 | 新建 `carol`，不入组；`carol` 连 `ch-a-01` | 登录成功；开通道 **E2001**，本地不监听 | A（e2e-negative.sh） |
+| AUTH-006 | P0 | 客户端 `ConnectChannel("ch-a-x")` 未知通道 | **E2001**，不发起隧道请求 | A（e2e-negative.sh） |
+| AUTH-007 | P0 | 停用 `ch-a-01` 后连接；保持连接再停用 | 新连接 **E2002**；存量连接被控制台踢断（CLI `disable-channel` 不踢） | A（控制台路径）/M（CLI 缺口） |
+| AUTH-008 | P1 | `del-channel ch-a-01` 后连接 | **E2002**；通道名永久占用，不能复用 | M |
+| AUTH-009 | P0 | `ch-a-01` max2，保持 2 条连接后再开第 3 条 | 第 3 条 **E2003**；前两条不中断 | A（`-mode max`） |
+| AUTH-010 | P1 | 给通道设置时间段，在窗口外连接 | **E2004**；窗口内恢复 | A（e2e-negative.sh，控制台编辑窗口） |
+| AUTH-011 | P1 | 控制台撤销 alice 对 `ch-a-01` 的授权 | 数据会话断开；客户端不再显示可用；再次连接 **E2001** | R（服务端不发强制刷新） |
+| AUTH-012 | P1 | 控制台禁用 alice | 数据会话断开；客户端回登录页/提示禁用 | R（服务端不发 FORCE_LOGOUT） |
+| AUTH-013 | P1 | 控制台吊销 alice 的设备证书 | 当前设备连接断开；重新连接 **E1004** | R（同上） |
+
+### 9.3 配置、白名单与签名
+
+| ID | 级别 | 构造/步骤 | 期望 | 状态 |
+| --- | --- | --- | --- | --- |
+| CFG-001 | P0 | agent 有 policy，但 server 未给该云 `rebuild` | agent 监听正常；业务流 **E2010** | M |
+| CFG-002 | P0 | 新增通道 target `localhost:9001`（allowed 只有 `172.31.11.0/24`） | 配置可下发；连接时解析到 `127.0.0.1` 越界，**E3002**，agent 告警 | A（e2e-negative.sh） |
+| CFG-003 | P0 | target 用 IP 字面量且不在 allowed | 配置验签/应用阶段整包拒绝；agent 保留旧配置 | A（config/policy 单测） |
+| CFG-004 | P0 | 停 backend 后连接（等价无监听） | **E3003**；恢复后端后可用 | A（停 backend 模拟） |
+| CFG-005 | P1 | target 端口不在 `allowed_ports` | 配置构建/应用拒绝；或预检提示提升端口 | A（policy/console 单测） |
+| CFG-006 | P1 | `allowed_cidrs` 超出 `cap_cidrs` | agent 整包拒绝并告警 | A（config 单测） |
+| CFG-007 | P1 | 签名配置加未知字段 | 严格解码失败，整包拒绝 | A（config 单测） |
+| CFG-008 | P1 | 签名配置注入 `cap_cidrs` | 整包拒绝 | A（config 单测） |
+| CFG-009 | P1 | 重放旧 `version` | 拒绝（version 必须严格递增） | A（config 单测） |
+| CFG-010 | P1 | 篡改签名/换错私钥 | 验签失败，保留旧配置 | A（config 单测） |
+| CFG-011 | P1 | 保持一条长连接，同时启用/改端口并下发新配置 | 存量流不迁移；新流使用新配置 | M（需 hold 客户端） |
+| CFG-012 | P1 | 删除通道后保持存量连接 | agent 关闭该通道存量会话；新连接 **E2002** | M（需 hold 客户端） |
+| CFG-013 | P1 | 重新出包并安装新证书 | server 登记新指纹；旧指纹隧道被拒；重启 server 后生效 | M |
+
+### 9.4 故障注入、限额与 UDP
+
+| ID | 级别 | 构造/步骤 | 期望 | 状态 |
+| --- | --- | --- | --- | --- |
+| FLT-001 | P0 | `docker compose stop agent-a`，等 `tunnel down` 后开通道 | **E3001**（隧道断开）；恢复后可用 | A（e2e-negative.sh，3 次重试应对首连竞态） |
+| FLT-002 | P1 | `docker compose kill -s KILL agent-a` | 同上；容器重启策略/手动 start 后恢复 | M |
+| FLT-003 | P1 | `docker compose pause backend-a` 后连接 | 超时/连接失败 → **E3003**；unpause 恢复 | M |
+| FLT-004 | P1 | 用错 pin 连接（客户端/`zz probe`） | 指纹不匹配，连接被拒 | A（e2e-negative.sh，错误 pin） |
+| FLT-005 | P1 | UDP 发送 1B、1200B、64KB 边界报文 | 报文边界保留；超限有明确错误，不崩溃 | M |
+| FLT-006 | P1 | UDP 会话空闲超过 60s 再发 | 旧会话回收；新报文建新会话，不串包 | M |
+| FLT-007 | P2 | UDP 会话数超过 `max_sessions` | **E3004**；已有会话不受影响 | M |
+| FLT-008 | P0 | TCP 并发超过 max（配合 hold 客户端） | **E2003**；计数随连接关闭回落 | M |
+| FLT-009 | P2 | 本地 `13000–13999` 全被占 | 自动顺延；全占则退回 `127.0.0.1:0`；E4001 仅极端 listen 失败 | M/R |
+
+### 9.5 控制台与审计
+
+| ID | 级别 | 构造/步骤 | 期望 | 状态 |
+| --- | --- | --- | --- | --- |
+| OPS-001 | P0 | `/login` + 首次 `/totp/setup` + `totpcode` 登录 | 登录成功；15 分钟空闲失效 | A（console 单测）/M |
+| OPS-002 | P0 | 新建/编辑/停用/删除通道，预检三分支 | 已放行可保存；端口可一键提升；IP 超 cap 明确提示上机改 | A（console 单测） |
+| OPS-003 | P1 | 云登记、agent 探测、详情页 | 15s 内显示在线/版本/指纹；离线有原因 | M |
+| OPS-004 | P1 | 控制台出包并下载 `/package/{token}` | 24h 一次性 token；第二次访问失败；包内 8 件齐全 | A/M |
+| OPS-005 | P1 | 连接/审计页 | 每次 ConnStart/ConnEnd 有记录；按用户/通道/结果可查 | M |
+| OPS-006 | P1 | 控制台踢会话/踢通道 | 存量连接立即断开；新连接按规则拒绝 | M/R（客户端推送缺口） |
+
+### 9.6 员工端 GUI
+
+| ID | 级别 | 构造/步骤 | 期望 | 状态 |
+| --- | --- | --- | --- | --- |
+| GUI-001 | P0 | Fyne test driver 登录成功 | 进入主窗，用户/状态/通道卡正确 | A |
+| GUI-002 | P0 | 错误密码/错误服务器/错误 pin | 登录窗内明确错误；不崩溃、不卡死 | A |
+| GUI-003 | P0 | 通道卡启用/停止/全部启用/全部停止 | 本地端口开关正确；状态与字节计数刷新 | A |
+| GUI-004 | P1 | 端口冲突 | 自动顺延；设置页显示实际端口 | A |
+| GUI-005 | P1 | 停 server/恢复 | 显示重连倒计时；恢复后转发恢复；断链时本地端口立即 RST | A/M |
+| GUI-006 | P1 | 强制下线事件 | 停监听、回登录页、显示原因 | R（服务端不发 FORCE_LOGOUT） |
+| GUI-007 | P1 | 服务端通道列表变化 | 卡片自动增删/状态更新 | R（无 CHANNELS_CHANGED/周期刷新） |
+| GUI-008 | P1 | 诊断导出 | 生成包含版本/服务器/通道/最近日志的包，脱敏 | A |
+| GUI-009 | P1 | 关闭窗口/托盘 | 关闭隐藏到托盘；托盘退出真正退出 | A |
+| GUI-010 | P1 | 设置持久化 | 服务器/pin/用户名/端口范围/刷新间隔重启后保留 | A |
+| GUI-011 | P0 | 打包后启动 `.app`/`.exe` | 应用启动、登录、设备登记、通道连接 | M（L3） |
+| GUI-012 | P1 | 打包后升级/重启 | 保留 state，不重复登记设备 | M（L3） |
+
+### 9.7 安装、升级、卸载
+
+| ID | 级别 | 构造/步骤 | 期望 | 状态 |
+| --- | --- | --- | --- | --- |
+| INS-001 | P0 | 干净 macOS/Windows/Linux 安装 | 首次启动、登录、设备登记、通道连接成功 | M（Win/Linux 安装包已由 CI 产出，真机安装待跑） |
+| INS-002 | P0 | 同路径覆盖升级 | `client.yaml`、`device.crt/key` 保留；设备证书数不增加 | M（安装器已具备覆盖安装路径，真机升级待跑） |
+| INS-003 | P1 | 卸载保留 state 后重装 | 直接登录，无需重新登记 | M |
+| INS-004 | P1 | 卸载删除 state 后重装 | 重新登记；受每账号 2 张配额限制 | M |
+| INS-005 | P1 | 连续启动两次 | 只出现一个窗口；第二次聚焦已有实例 | R（无单实例锁） |
+| INS-006 | P1 | 开关自启后重启系统 | macOS LaunchAgent 生效；Windows/Linux 待实现 | R（Win/Linux 空实现） |
+| INS-007 | P0 | `--version` / 关于页 | 输出/显示 `buildinfo.Version`，与安装包版本一致 | A |
+| INS-008 | P0 | 未签名/已签名分发 | 未签名 Gatekeeper/SmartScreen 有提示；签名+公证后无警告 | M |
+| INS-009 | P1 | 同一账号在两台设备登记 | 第 3 台被拒；重签/吊销流程可用 | M |
+| INS-010 | P2 | 首次运行防火墙提示 | 允许后 7000 可连；拒绝时有明确提示 | M |
+
+### 9.8 性能与浸泡
+
+| ID | 级别 | 构造/步骤 | 期望 | 状态 |
+| --- | --- | --- | --- | --- |
+| PERF-001 | P2 | 30 个客户端 × 1–3 通道，持续 30 分钟 | 无崩溃/泄漏；连接成功率 ≥99%；断线可恢复 | M |
+| PERF-002 | P2 | 单通道 10MB/100MB 传输 | 吞吐/RTT 在基线范围；UDP 不串包 | M |
+| PERF-003 | P2 | 观察 server/agent fd、goroutine、RSS | 浸泡后回落到基线附近；无持续增长 | M |
+
+### 9.9 执行顺序与门槛
+
+1. **每次提交**：`make test`、`go vet ./...`。
+2. **每次合并/PR**：`make test-gui` + `make docker-test-local`，作为 P0 冒烟。
+3. **发版前**：在干净栈上跑 9.2–9.5 的 P0/P1；每轮记录 `test-results/<date>/`。
+4. **安装包发版前**：跑 9.7 的 INS-001/002/007/008；Windows/Linux 在对应原生 runner 或 VM 跑。
+5. **上线前**：L4 真实 Linux + 安全组 + 真实 VPC；至少验证 QUIC、TCP fallback、时间窗和源 IP 白名单。
+
+通过标准：
+
+- 所有 P0 通过；
+- P1 未通过项必须有 issue、负责人和规避方案；
+- R 项单独列“已知缺口”，不能当作环境失败；
+- 不出现明文私钥/密码进入日志或截图。
+
+## 10. 本机实测记录（2026-11-25）
+
+环境：macOS arm64，Go 1.27.4，Docker 29.8.2，Compose v5.5.0。由于 Docker Hub 不可达，Docker 联合环境使用 `Dockerfile.local` + 本机交叉编译的 linux/arm64 二进制。
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 内核测试 | `make test` | 通过 |
+| GUI 进程内 | `make test-gui` | 通过（Fyne test driver + fake client） |
+| 静态检查 | `go vet ./...` | 通过 |
+| Linux 构建 | `make build-server build-agent build-client` | 通过 |
+| GUI 打包 | `FYNE=/Users/zhangchanghong/go/bin/fyne make build-gui` | 通过；`dist/zz.app/Contents/MacOS/zz-gui --version` 输出 `zz-gui e4a34c7-dirty` |
+| 双云正向 | `make docker-test-local` | 通过；client-a/b 均 TCP/UDP `SELFTEST-CLIENT-OK` |
+| AUTH-001 错密码 | `docker compose run --rm --entrypoint sh -e TMPDIR=/tmp/wrong client-a -c 'mkdir -p /tmp/wrong; . /run/zz/test.env; zzselftest server:7000 "$ZZ_PIN" alice wrong-pw ch-a-01 ch-a-02'` | 预期失败：`login: E1001:` |
+| AUTH-005 无授权 | 先建 carol，再用其连接 `ch-a-01` | 预期失败：`connect tcp channel: E2001:`；登录本身成功 |
+| 负向脚本 | `scripts/e2e-negative.sh` | **12 passed, 0 failed**；AUTH-001/002/005/006/007(控制台)/009/010、CFG-002/004、FLT-001、FLT-004 全部复现预期结果 |
+| 存量断流 | AUTH-007 hold 路径 | 控制台停用通道后客户端立即 `HOLD_CLOSED ... connection reset`；CLI `disable-channel` 不踢存量（已知缺口） |
+
+当前运行栈：server `127.0.0.1:17000`（TCP+UDP）、控制台 `127.0.0.1:17001`、agent-a `18443`、agent-b `18444`；两条隧道均 QUIC，配置版本 2 已 ACK。
+
+负向脚本已覆盖：AUTH-001/002/005/006/007(控制台)/009/010、CFG-002/004、FLT-001、FLT-004。仍需脚本化的矩阵：AUTH-003/004/008/011~013、CFG-001/003/005~013、FLT-002/003/005~009。已知红项：GUI-006（强制下线）、GUI-007（通道列表推送/周期刷新）、INS-005（单实例）、INS-006（Windows/Linux 自启）、FLT-009 的 E4001 分支；FLT-001 首连可能先得到本地 reset，脚本已用 3 次重试；AUTH-008 删除通道尚未脚本化。

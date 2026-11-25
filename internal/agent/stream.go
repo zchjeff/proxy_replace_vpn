@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -103,8 +104,13 @@ func (a *Agent) serveData(ctx context.Context, tun *tunnel, s transport.Stream) 
 	}
 	if !isIPLiteral(host) {
 		if err := resolveAndCheck(host, allowed); err != nil {
-			proto.WriteDataErr(s, proto.E3002, "")
-			go tun.sendAlarm(a.logger, proto.E3002, "channel "+ch.id+" resolved target rejected: "+err.Error())
+			if errors.Is(err, errTargetOutsideAllowed) {
+				proto.WriteDataErr(s, proto.E3002, "")
+				go tun.sendAlarm(a.logger, proto.E3002, "channel "+ch.id+" resolved target rejected: "+err.Error())
+			} else {
+				// 解析失败属于后端不可达,不是白名单越界。
+				proto.WriteDataErr(s, proto.E3003, "")
+			}
 			return
 		}
 	}
@@ -215,6 +221,9 @@ func isIPLiteral(host string) bool {
 	return ip != nil
 }
 
+// errTargetOutsideAllowed 区分“解析成功但 IP 不在白名单”与“根本解析不到”。
+var errTargetOutsideAllowed = errors.New("target outside allowed cidrs")
+
 func resolveAndCheck(host string, allowed *policy.Set) error {
 	ips, err := net.LookupIP(host)
 	if err != nil {
@@ -222,7 +231,7 @@ func resolveAndCheck(host string, allowed *policy.Set) error {
 	}
 	for _, ip := range ips {
 		if !allowed.ContainsIP(ip) {
-			return errors.New(ip.String() + " not in allowed cidrs")
+			return fmt.Errorf("%s not in allowed cidrs: %w", ip, errTargetOutsideAllowed)
 		}
 	}
 	return nil

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -84,8 +85,13 @@ func (a *Agent) handleUDPOpen(tun *tunnel, s transport.Stream, env *proto.Envelo
 	}
 	if !isIPLiteral(host) {
 		if err := resolveAndCheck(host, allowed); err != nil {
-			fail(proto.E3002, "")
-			go tun.sendAlarm(a.logger, proto.E3002, "channel "+ch.id+" resolved target rejected: "+err.Error())
+			if errors.Is(err, errTargetOutsideAllowed) {
+				fail(proto.E3002, "")
+				go tun.sendAlarm(a.logger, proto.E3002, "channel "+ch.id+" resolved target rejected: "+err.Error())
+			} else {
+				// 解析失败属于后端不可达,不是白名单越界。
+				fail(proto.E3003, "")
+			}
 			return
 		}
 	}
