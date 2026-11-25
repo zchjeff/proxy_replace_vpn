@@ -27,6 +27,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"zz/internal/config"
@@ -185,7 +186,8 @@ type AgentPackage struct {
 
 // BuildAgentPackage 为云上 agent 生成一次性安装包:agent 证书对只在包
 // 内出现,ZZ 侧构建后即删私钥文件。listen 形如 "0.0.0.0:443"。
-func (s *Signer) BuildAgentPackage(outDir, cloudID, agentName, listen string) (*AgentPackage, error) {
+// capCIDRs 来自云登记表,预填进包内 cap.yaml(装机后只能上机改)。
+func (s *Signer) BuildAgentPackage(outDir, cloudID, agentName, listen string, capCIDRs []string) (*AgentPackage, error) {
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -220,9 +222,18 @@ cap: /etc/zz/cap.yaml
 		return nil, err
 	}
 
-	// cap 模板:agent 端必须 `zz agent cap set` 后才能启动
-	if err := writeFileStr(filepath.Join(outDir, "cap.yaml.example"),
-		"# 先改成实际内网段,再执行:\n#   zz agent cap set 10.0.0.0/8,172.16.0.0/12\ncap_cidrs:\n  - 10.0.0.0/8\n", 0o644); err != nil {
+	// cap.yaml:按云登记表预填(0600;装机后只能上机改 zz agent cap set)
+	capYAML := &strings.Builder{}
+	capYAML.WriteString("# 本云 VPC 网段 cap(来自 ZZ 云登记表,装机后只能上机改)\n")
+	capYAML.WriteString("# 调整: zz agent cap set 10.0.0.0/8,172.16.0.0/12\n")
+	capYAML.WriteString("cap_cidrs:\n")
+	for _, cidr := range capCIDRs {
+		capYAML.WriteString("  - " + cidr + "\n")
+	}
+	if len(capCIDRs) == 0 {
+		capYAML.WriteString("  - 10.0.0.0/8\n")
+	}
+	if err := writeFileStr(filepath.Join(outDir, "cap.yaml"), capYAML.String(), 0o600); err != nil {
 		return nil, err
 	}
 	// systemd 单元 + 安装脚本

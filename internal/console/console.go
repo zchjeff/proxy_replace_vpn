@@ -1,8 +1,9 @@
 //go:build !agent && !client
 
 // Package console:ZZ 控制台(SSR,单二进制内嵌模板)。页面:S1 登录、
-// S2 总览(云+agent 状态)、S3 agent 详情/安装包、S4 通道、S5 授权组、
-// S6 用户、S10 连接日志、S11 操作留痕、下载页。
+// S2 总览(云+agent 状态)、S3 agent 详情/安装包、S4 通道(新增/编辑/
+// 预检)、S5 通道详情(会话/配置验签/留痕)、S6 删除、S7 授权组、
+// S8 用户、S9 连接日志、S10 操作留痕、S11 云登记表、下载页。
 package console
 
 import (
@@ -14,9 +15,12 @@ import (
 	"html/template"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +28,7 @@ import (
 
 	"zz/internal/authn"
 	"zz/internal/notify"
+	"zz/internal/policy"
 	"zz/internal/signer"
 	"zz/internal/store"
 )
@@ -77,9 +82,10 @@ func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, p
 		"fmtDur":   fmtDuration,
 		"fmtBytes": fmtBytes,
 		"add":      func(a, b int) int { return a + b },
+		"fmtSecs":  func(secs int64) string { return fmt.Sprintf("%dm%02ds", secs/60, secs%60) },
 	}
 	c.tpl = make(map[string]*template.Template)
-	for _, page := range []string{"login", "dashboard", "channels", "grants", "users", "conns", "audit", "agent", "download"} {
+	for _, page := range []string{"login", "dashboard", "channels", "channeledit", "channeldetail", "clouds", "grants", "users", "conns", "audit", "agent", "download"} {
 		t, err := template.New("layout").Funcs(funcs).ParseFS(tmplFS, "templates/layout.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, err
@@ -98,9 +104,14 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", c.auth(c.pageDashboard))
 	mux.HandleFunc("GET /channels", c.auth(c.pageChannels))
 	mux.HandleFunc("POST /channels/new", c.auth(c.doChannelNew))
+	mux.HandleFunc("GET /channels/edit", c.auth(c.pageChannelEdit))
+	mux.HandleFunc("POST /channels/edit", c.auth(c.doChannelEdit))
+	mux.HandleFunc("GET /channel/{cid}", c.auth(c.pageChannelDetail))
 	mux.HandleFunc("POST /channels/toggle", c.auth(c.doChannelToggle))
 	mux.HandleFunc("POST /channels/del", c.auth(c.doChannelDel))
 	mux.HandleFunc("POST /policy", c.auth(c.doPolicy))
+	mux.HandleFunc("GET /clouds", c.auth(c.pageClouds))
+	mux.HandleFunc("POST /clouds/new", c.auth(c.doCloudNew))
 	mux.HandleFunc("GET /grants", c.auth(c.pageGrants))
 	mux.HandleFunc("POST /grants/new-group", c.auth(c.doGroupNew))
 	mux.HandleFunc("POST /grants/grant", c.auth(c.doGrant))
@@ -176,7 +187,11 @@ func (c *Console) render(w http.ResponseWriter, page string, data map[string]any
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := t.ExecuteTemplate(w, "layout", data); err != nil {
-		c.log.Error("render", "page", page, "err", err)
+		if c.log != nil {
+			c.log.Error("render", "page", page, "err", err)
+		} else {
+			fmt.Printf("console render %s: %v\n", page, err)
+		}
 	}
 }
 
@@ -322,13 +337,30 @@ func (c *Console) doChannelNew(w http.ResponseWriter, r *http.Request, user stri
 	if idle <= 0 {
 		idle = 1800
 	}
+	channels, _ := c.st.ListChannels(ctx)
+	if cid == "" {
+		cid = nextChannelID(channels, cloud) // 建议由系统分配,不手填
+	}
+	if msg := channelPrefixErr(cloud, cid, name); msg != "" {
+		c.flash(w, msg)
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	// S4 预检三分支:已放行保存 / 一键提升后保存 / 超出 cap 只能上机改
+	notes, deny := c.precheckTarget(ctx, cloud, target, formValue(r, "elevate") != "")
+	if deny != "" {
+		c.flash(w, deny)
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
 	ch := &store.Channel{ChannelID: cid, CloudID: cloud, Name: name, Proto: proto,
 		Target: target, MaxSessions: maxS, IdleTimeoutS: idle, Enabled: true}
 	if err := c.st.UpsertChannel(ctx, ch); err != nil {
 		c.flash(w, "创建通道失败: "+err.Error())
 	} else {
 		_ = c.st.Log(ctx, user, "channel.add", cid, target)
-		c.flash(w, "通道 "+cid+" 已创建(记得 rebuild 下发)")
+		msgs := append([]string{"通道 " + cid + " 已创建(记得 rebuild 下发)"}, notes...)
+		c.flash(w, strings.Join(msgs, "\n"))
 	}
 	http.Redirect(w, r, "/channels", http.StatusSeeOther)
 }
@@ -368,7 +400,267 @@ func (c *Console) doChannelDel(w http.ResponseWriter, r *http.Request, user stri
 	http.Redirect(w, r, "/channels", http.StatusSeeOther)
 }
 
-// doPolicy 设置云级 allowed 白名单。
+// ---- S11 云登记表 ----
+
+var cloudIDRe = regexp.MustCompile(`^[a-z][a-z0-9]{0,7}$`)
+
+func (c *Console) pageClouds(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	clouds, _ := c.st.ListClouds(ctx)
+	agents, _ := c.st.ListAgents(ctx)
+	agentByCloud := map[string]store.Agent{}
+	for _, a := range agents {
+		agentByCloud[a.CloudID] = a
+	}
+	channels, _ := c.st.ListChannels(ctx)
+	chCount := map[string]int{}
+	for _, ch := range channels {
+		if ch.Enabled {
+			chCount[ch.CloudID]++
+		}
+	}
+	c.render(w, "clouds", map[string]any{
+		"User": user, "Flash": c.readFlash(r), "Clouds": clouds,
+		"AgentByCloud": agentByCloud, "ChCount": chCount,
+	})
+}
+
+func (c *Console) doCloudNew(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	id := formValue(r, "id")
+	display := formValue(r, "display")
+	capRaw := formValue(r, "cap")
+	if !cloudIDRe.MatchString(id) {
+		c.flash(w, "云标识必须小写字母开头、1-8 位字母数字(如 a、b、c1)")
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	if display == "" {
+		display = id
+	}
+	var caps []string
+	for _, s := range strings.Split(capRaw, ",") {
+		if s = strings.TrimSpace(s); s == "" {
+			continue
+		}
+		if _, _, err := net.ParseCIDR(s); err != nil {
+			c.flash(w, "cap 网段不是合法 CIDR: "+s)
+			http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+			return
+		}
+		caps = append(caps, s)
+	}
+	if len(caps) == 0 {
+		c.flash(w, "请填本云 VPC 网段 cap(如 192.168.0.0/16);allowed 白名单只能是它的子集")
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	if err := c.st.UpsertCloud(ctx, id, display); err != nil {
+		c.flash(w, "登记失败: "+err.Error())
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	if err := c.st.SetCloudCap(ctx, id, caps); err != nil {
+		c.flash(w, "写 cap 失败: "+err.Error())
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	_ = c.st.Log(ctx, user, "cloud.add", id, fmt.Sprintf("display=%q cap=%v", display, caps))
+	c.flash(w, "云 "+id+"("+display+")已登记。下一步:到该云页面生成安装包,装机后自动上线;通道名前缀 "+id+"-、channel_id 前缀 ch-"+id+"-")
+	http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+}
+
+// ---- S4 预检(三分支)与编辑 ----
+
+// channelPrefixErr 校验通道名前缀 = 云标识、channel_id 前缀 = ch-<cloud>-(PROJECT 校验规则)。
+func channelPrefixErr(cloudID, cid, name string) string {
+	if !strings.HasPrefix(cid, "ch-"+cloudID+"-") {
+		return fmt.Sprintf("channel_id 必须以 ch-%s- 开头(留空可自动分配)", cloudID)
+	}
+	if !strings.HasPrefix(name, cloudID+"-") {
+		return fmt.Sprintf("通道名必须以云标识 %s- 为前缀,且全局唯一(跨云同名是连错事故的根源)", cloudID)
+	}
+	return ""
+}
+
+// nextChannelID 为某云分配下一个 ch-<cloud>-NN。
+func nextChannelID(channels []store.Channel, cloudID string) string {
+	max := 0
+	for _, ch := range channels {
+		if ch.CloudID != cloudID {
+			continue
+		}
+		var n int
+		if _, err := fmt.Sscanf(ch.ChannelID, "ch-"+cloudID+"-%d", &n); err == nil && n > max {
+			max = n
+		}
+	}
+	return fmt.Sprintf("ch-%s-%02d", cloudID, max+1)
+}
+
+// precheckTarget 落实 S4 预检三分支:
+// ① 已放行 → 直接保存
+// ② 端口不在 allowed_ports / IP 不在 allowed_cidrs 但在 cap 内 → 勾选「一键提升」后保存
+// ③ IP 超出云登记表 cap → 只能上机改(zz agent cap set),拒绝
+// 域名 target 跳过 IP 检查(agent 拨号时校验解析 IP)。返回 (提示列表, 拒绝原因)。
+func (c *Console) precheckTarget(ctx context.Context, cloudID, target string, elevate bool) (notes []string, deny string) {
+	host, port, err := policy.ParseTarget(target)
+	if err != nil {
+		return nil, "target 格式不对(应为 host:port): " + err.Error()
+	}
+	var cloud *store.Cloud
+	clouds, _ := c.st.ListClouds(ctx)
+	for i := range clouds {
+		if clouds[i].ID == cloudID {
+			cloud = &clouds[i]
+			break
+		}
+	}
+	if cloud == nil {
+		return nil, "所属云不存在(先在云登记表登记)"
+	}
+	pol, _ := c.st.GetCloudPolicy(ctx, cloudID)
+	allowed, _ := policy.New(pol.AllowedCIDRs, pol.AllowedPorts)
+	capSet, _ := policy.New(cloud.CapCIDRs, nil)
+
+	if ip := net.ParseIP(host); ip != nil {
+		if !capSet.Empty() && !capSet.ContainsIP(ip) {
+			return nil, fmt.Sprintf("target IP %s 超出云 %s 的 cap 网段 %v:cap 只能在 agent 机器上改(zz agent cap set),控制台无法提升", host, cloudID, cloud.CapCIDRs)
+		}
+		if !allowed.ContainsIP(ip) {
+			if !elevate {
+				return nil, fmt.Sprintf("target IP %s 不在 allowed_cidrs 内:勾选「一键提升白名单」将把 %s/32 加入该云白名单后保存", host, host)
+			}
+			pol.AllowedCIDRs = append(pol.AllowedCIDRs, host+"/32")
+			notes = append(notes, "已把 "+host+"/32 加入 allowed_cidrs(记得 rebuild 下发)")
+		}
+	}
+	if !allowed.ContainsPort(port) {
+		if !elevate {
+			return nil, fmt.Sprintf("端口 %d 不在 allowed_ports 内:勾选「一键提升白名单」将把端口加入该云白名单后保存", port)
+		}
+		pol.AllowedPorts = append(pol.AllowedPorts, port)
+		notes = append(notes, fmt.Sprintf("已把端口 %d 加入 allowed_ports(新后端还需在安全组出方向逐条放行该 IP:端口)", port))
+	}
+	if len(notes) > 0 {
+		if err := c.st.SetCloudPolicy(ctx, cloudID, pol); err != nil {
+			return nil, "提升白名单失败: " + err.Error()
+		}
+		_ = c.st.Log(ctx, "console", "policy.elevate", cloudID, strings.Join(notes, ";"))
+	}
+	return notes, ""
+}
+
+func (c *Console) pageChannelEdit(w http.ResponseWriter, r *http.Request, user string) {
+	ch, err := c.st.GetChannel(r.Context(), r.URL.Query().Get("cid"))
+	if err != nil || ch == nil {
+		c.flash(w, "通道不存在")
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	c.render(w, "channeledit", map[string]any{"User": user, "Flash": c.readFlash(r), "Ch": ch})
+}
+
+func (c *Console) doChannelEdit(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	cid := formValue(r, "channel_id")
+	ch, err := c.st.GetChannel(ctx, cid)
+	if err != nil || ch == nil {
+		c.flash(w, "通道不存在: "+cid)
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	name := formValue(r, "name")
+	target := formValue(r, "target")
+	maxS, _ := strconv.Atoi(formValue(r, "max_sessions"))
+	idle, _ := strconv.Atoi(formValue(r, "idle_timeout_s"))
+	if maxS <= 0 {
+		maxS = ch.MaxSessions
+	}
+	if idle <= 0 {
+		idle = ch.IdleTimeoutS
+	}
+	if msg := channelPrefixErr(ch.CloudID, cid, name); msg != "" {
+		c.flash(w, msg)
+		http.Redirect(w, r, "/channels/edit?cid="+url.QueryEscape(cid), http.StatusSeeOther)
+		return
+	}
+	var msgs []string
+	if target != ch.Target {
+		notes, deny := c.precheckTarget(ctx, ch.CloudID, target, formValue(r, "elevate") != "")
+		if deny != "" {
+			c.flash(w, deny)
+			http.Redirect(w, r, "/channels/edit?cid="+url.QueryEscape(cid), http.StatusSeeOther)
+			return
+		}
+		msgs = append(msgs, notes...)
+		msgs = append(msgs, "target 已改:新连接将指向新目标,存量连接不受影响;记得 rebuild 下发")
+	}
+	ch.Name, ch.Target, ch.MaxSessions, ch.IdleTimeoutS = name, target, maxS, idle
+	if err := c.st.UpsertChannel(ctx, ch); err != nil {
+		c.flash(w, "保存失败: "+err.Error())
+	} else {
+		detail := fmt.Sprintf("target=%s max=%d idle=%ds", target, maxS, idle)
+		_ = c.st.Log(ctx, user, "channel.edit", cid, detail)
+		msgs = append(msgs, "通道 "+cid+" 已保存(记得 rebuild 下发)")
+		c.flash(w, strings.Join(msgs, "\n"))
+	}
+	http.Redirect(w, r, "/channels", http.StatusSeeOther)
+}
+
+// ---- S5 通道详情 ----
+
+func (c *Console) pageChannelDetail(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	cid := r.PathValue("cid")
+	ch, err := c.st.GetChannel(ctx, cid)
+	if err != nil || ch == nil {
+		c.flash(w, "通道不存在: "+cid)
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	var cloud *store.Cloud
+	clouds, _ := c.st.ListClouds(ctx)
+	for i := range clouds {
+		if clouds[i].ID == ch.CloudID {
+			cloud = &clouds[i]
+			break
+		}
+	}
+	var agent *store.Agent
+	agents, _ := c.st.ListAgents(ctx)
+	for i := range agents {
+		if agents[i].CloudID == ch.CloudID {
+			agent = &agents[i]
+			break
+		}
+	}
+	// 期望版本 = 最新已保存的签名配置;实际 = agent 已应用(验签通过并回 ACK)的版本
+	_, _, expVer, expSha, _ := c.st.LatestConfig(ctx, ch.CloudID)
+	conns, _ := c.st.ListConnLogsByChannel(ctx, cid, 50)
+	changes, _ := c.st.ListChangeLogsByTarget(ctx, cid, 50)
+	synced := agent != nil && agent.AppliedVersion == expVer && expVer > 0
+	var syncNote string
+	switch {
+	case agent == nil && expVer == 0:
+		syncNote = "尚无已签名配置(先 rebuild)"
+	case agent == nil:
+		syncNote = "未同步:尚无 agent 接入(装机后自动拉取)"
+	case expVer == 0:
+		syncNote = "尚无已签名配置(先 rebuild)"
+	case synced:
+		syncNote = "已同步"
+	default:
+		syncNote = fmt.Sprintf("未同步:期望 v%d > 实际 v%d(等 agent ACK 或先 rebuild 推送)", expVer, agent.AppliedVersion)
+	}
+	c.render(w, "channeldetail", map[string]any{
+		"User": user, "Flash": c.readFlash(r), "Ch": ch, "Cloud": cloud,
+		"Agent": agent, "ExpVer": expVer, "ExpSha": expSha, "Synced": synced, "SyncNote": syncNote,
+		"Conns": conns, "Changes": changes,
+	})
+}
+
+// doPolicy 设置云级 allowed 白名单(allowed ⊆ 云登记表 cap,S4 提升入口)。
 func (c *Console) doPolicy(w http.ResponseWriter, r *http.Request, user string) {
 	ctx := r.Context()
 	cloud := formValue(r, "cloud")
@@ -385,6 +677,27 @@ func (c *Console) doPolicy(w http.ResponseWriter, r *http.Request, user string) 
 		}
 		if n, err := strconv.ParseUint(s, 10, 16); err == nil {
 			ports = append(ports, uint16(n))
+		}
+	}
+	// allowed ⊆ cap(登记表网段;agent 侧落盘时还会再校验本地 cap)
+	var cloudRow *store.Cloud
+	clouds, _ := c.st.ListClouds(ctx)
+	for i := range clouds {
+		if clouds[i].ID == cloud {
+			cloudRow = &clouds[i]
+			break
+		}
+	}
+	if cloudRow == nil {
+		c.flash(w, "云不存在: "+cloud)
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	if capSet, err := policy.New(cloudRow.CapCIDRs, nil); err == nil && !capSet.Empty() {
+		if allowed, err := policy.New(cidrs, ports); err == nil && !policy.CIDRSubset(allowed, capSet) {
+			c.flash(w, "allowed_cidrs 超出云 "+cloud+" 的 cap 网段 "+strings.Join(cloudRow.CapCIDRs, ",")+":allowed 只能是 cap 的子集(cap 只能上机改)")
+			http.Redirect(w, r, "/channels", http.StatusSeeOther)
+			return
 		}
 	}
 	if err := c.st.SetCloudPolicy(ctx, cloud, store.CloudPolicy{AllowedCIDRs: cidrs, AllowedPorts: ports}); err != nil {
@@ -628,6 +941,7 @@ func (c *Console) pageAgent(w http.ResponseWriter, r *http.Request, user string)
 	ctx := r.Context()
 	cloud := r.PathValue("cloud")
 	agents, _ := c.st.ListAgents(ctx)
+	clouds, _ := c.st.ListClouds(ctx)
 	var ag *store.Agent
 	for i := range agents {
 		if agents[i].CloudID == cloud {
@@ -637,6 +951,7 @@ func (c *Console) pageAgent(w http.ResponseWriter, r *http.Request, user string)
 	}
 	c.render(w, "agent", map[string]any{
 		"User": user, "Flash": c.readFlash(r), "Cloud": cloud, "Agent": ag,
+		"Clouds": clouds,
 	})
 }
 

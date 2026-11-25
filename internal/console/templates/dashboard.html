@@ -2,7 +2,7 @@
 <h1>总览</h1>
 <div class="card">
   <h2>云与隧道</h2>
-  {{if not .Rows}}<p class="muted">还没有登记任何云。先用 CLI 引导:<code>zz server admin add-cloud a "A 云"</code></p>{{end}}
+  {{if not .Rows}}<p class="muted">还没有登记任何云。<a href="/clouds">到云登记表登记第一朵云 →</a></p>{{end}}
   <table>
     <tr><th>云</th><th>agent</th><th>endpoint</th><th>隧道</th><th>配置版本</th><th>最近心跳</th><th></th></tr>
     {{range .Rows}}
@@ -19,6 +19,7 @@
     </tr>
     {{end}}
   </table>
+  <p class="row"><a href="/clouds">+ 新增云(云登记表)→</a></p>
 </div>
 <div class="card">
   <h2>接入信息(装 agent 时使用)</h2>

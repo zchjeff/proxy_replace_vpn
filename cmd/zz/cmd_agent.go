@@ -46,7 +46,12 @@ func cmdAgent(args []string) error {
 	case "show-cap":
 		err = agentShowCap(args[1:])
 	case "cap":
-		err = agentCapSet(args[1:])
+		if len(args) >= 2 && args[1] == "set" {
+			err = agentCapSet(args[2:])
+		} else {
+			fmt.Fprintln(os.Stderr, "用法: zz agent cap set <cidr,cidr,...> [--config path]")
+			os.Exit(2)
+		}
 	default:
 		fmt.Fprintf(os.Stderr, "zz agent: 未知子命令 %q\n\n", args[0])
 		fmt.Fprint(os.Stderr, agentUsage)

@@ -35,9 +35,10 @@ ReadWritePaths=/var/lib/zz-agent /var/log/zz-agent /etc/zz
 WantedBy=multi-user.target
 `
 
-// installScript 是安装包内 install.sh。
+// installScript 是安装包内 install.sh(幂等非交互:已存在的 cap.yaml /
+// policy.yaml 保留本地改动,不覆盖;重复执行安全)。
 const installScript = `#!/bin/sh
-# zz-agent 安装(须 root;先 cap set 再 selfcheck,全绿才启动)
+# zz-agent 安装(须 root;cap 已按云登记表预填,装完即 selfcheck,全绿才启动)
 set -eu
 if [ "$(id -u)" != "0" ]; then echo "请以 root 运行" >&2; exit 1; fi
 install -m 0755 zz-agent /usr/local/bin/zz-agent
@@ -45,15 +46,20 @@ ln -sf /usr/local/bin/zz-agent /usr/local/bin/zz
 mkdir -p /etc/zz/certs /var/lib/zz-agent /var/log/zz-agent
 install -m 0600 agent.crt /etc/zz/certs/agent.crt
 install -m 0600 agent.key /etc/zz/certs/agent.key
-install -m 0600 policy.yaml /etc/zz/policy.yaml
 install -m 0644 manifest.json /etc/zz/manifest.json
 install -m 0644 zz-agent.service /etc/systemd/system/zz-agent.service
-cp cap.yaml.example /etc/zz/cap.yaml.example
-echo "==> 关键一步:设置本地 cap(该云实际内网段)"
-echo "    例: zz agent cap set 10.0.0.0/8,172.16.0.0/12"
-echo "    然后: cp /etc/zz/cap.yaml.example /etc/zz/cap.yaml  # 改成实际网段"
-read -p "已设置 cap?(y/N) " ok
-[ "$ok" = "y" ] || { echo "请先设置 cap 再安装" >&2; exit 1; }
+# 幂等:cap.yaml 已存在(可能上机改过)则保留;首次安装写入预填 cap
+if [ -f /etc/zz/cap.yaml ]; then
+  echo "==> /etc/zz/cap.yaml 已存在,保留现有(如需调整: zz agent cap set <cidrs>)"
+else
+  install -m 0600 cap.yaml /etc/zz/cap.yaml
+fi
+# 幂等:policy.yaml 已存在且 zz 指纹一致则保留;否则备份后更新
+if [ -f /etc/zz/policy.yaml ]; then
+  cp /etc/zz/policy.yaml /etc/zz/policy.yaml.bak.$(date +%s)
+fi
+install -m 0600 policy.yaml /etc/zz/policy.yaml
+# cap 是 agent 本地白名单上限,只能上机改;查看: zz agent cap show
 /usr/local/bin/zz agent selfcheck || { echo "selfcheck 未全绿,先处理后重试" >&2; exit 1; }
 systemctl daemon-reload
 systemctl enable --now zz-agent

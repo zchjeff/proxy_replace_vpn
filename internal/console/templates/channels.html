@@ -10,6 +10,8 @@
       <td><code>{{.Target}}</code></td><td>{{.MaxSessions}}</td><td>{{.IdleTimeoutS}}s</td>
       <td>{{if .Enabled}}<span class="badge on">启用</span>{{else}}<span class="badge off">停用</span>{{end}}</td>
       <td class="row">
+        <a href="/channel/{{.ChannelID}}">详情</a>
+        <a href="/channels/edit?cid={{.ChannelID}}">编辑</a>
         <form class="inline" method="post" action="/channels/toggle"><input type="hidden" name="channel_id" value="{{.ChannelID}}"><button class="ghost">{{if .Enabled}}停用{{else}}启用{{end}}</button></form>
         <form class="inline" method="post" action="/channels/del"><input type="hidden" name="channel_id" value="{{.ChannelID}}"><button class="danger">删除</button></form>
       </td>
@@ -24,14 +26,18 @@
   <h2>新建通道</h2>
   <form method="post" action="/channels/new" class="row">
     <select name="cloud">{{range .Clouds}}<option value="{{.ID}}">{{.Display}}</option>{{end}}</select>
-    <input name="channel_id" placeholder="ch-a-01" required>
-    <input name="name" placeholder="名称,如 A 云 MySQL" required>
+    <input name="channel_id" placeholder="留空自动分配 ch-<云>-NN" style="width:200px">
+    <input name="name" placeholder="名称,前缀须=云标识,如 a-prod-mysql" required style="width:220px">
     <select name="proto"><option value="tcp">tcp</option><option value="udp">udp</option></select>
     <input name="target" placeholder="10.0.0.5:3306" required style="flex:1">
     <input name="max_sessions" type="number" value="4" style="width:70px" title="并发上限">
     <input name="idle_timeout_s" type="number" value="1800" style="width:90px" title="空闲超时(秒)">
+    <label class="row" style="gap:4px"><input type="checkbox" name="elevate" value="1"> 一键提升白名单</label>
     <button>创建</button>
   </form>
+  <p class="muted">所属云只能从<a href="/clouds">云登记表</a>下拉选;target 预检三分支:已放行直接保存 /
+  端口或 IP 不在 allowed 时勾选「一键提升白名单」后保存(新后端还需安全组出方向放行)/
+  IP 超出该云 cap 只能上机改。<a href="/clouds">新增云 →</a></p>
 </div>
 <div class="card">
   <h2>云级 allowed 白名单(签名配置的内容)</h2>

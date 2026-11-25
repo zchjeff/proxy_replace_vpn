@@ -190,6 +190,8 @@ CREATE TABLE IF NOT EXISTS packages (
 `,
 	// v2:控制台管理员标记
 	`ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0;`,
+	// v3:S11 云登记表:网段 cap(出包时写进 agent 本地 cap_cidrs)
+	`ALTER TABLE clouds ADD COLUMN cap_cidrs TEXT NOT NULL DEFAULT '[]';`,
 }
 
 func (s *Store) migrate() error {
@@ -224,6 +226,9 @@ func now() int64 { return time.Now().Unix() }
 type Cloud struct {
 	ID      string `json:"id"`
 	Display string `json:"display"`
+	// CapCIDRs 是本云 VPC 网段 cap(S11 云登记表录入;出包时写进
+	// agent 本地 cap.yaml,装机后只能上机改)。
+	CapCIDRs []string `json:"cap_cidrs"`
 }
 
 type Agent struct {
@@ -273,8 +278,24 @@ func (s *Store) UpsertCloud(ctx context.Context, id, display string) error {
 	return err
 }
 
+// SetCloudCap 写云登记表的网段 cap(S11)。
+func (s *Store) SetCloudCap(ctx context.Context, id string, capCIDRs []string) error {
+	b, err := json.Marshal(capCIDRs)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE clouds SET cap_cidrs=? WHERE id=?`, string(b), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("store: cloud %s not found", id)
+	}
+	return nil
+}
+
 func (s *Store) ListClouds(ctx context.Context) ([]Cloud, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, display FROM clouds ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, display, cap_cidrs FROM clouds ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -282,9 +303,11 @@ func (s *Store) ListClouds(ctx context.Context) ([]Cloud, error) {
 	var out []Cloud
 	for rows.Next() {
 		var c Cloud
-		if err := rows.Scan(&c.ID, &c.Display); err != nil {
+		var capRaw string
+		if err := rows.Scan(&c.ID, &c.Display, &capRaw); err != nil {
 			return nil, err
 		}
+		_ = json.Unmarshal([]byte(capRaw), &c.CapCIDRs)
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -792,6 +815,46 @@ type ChangeLog struct {
 func (s *Store) ListChangeLogs(ctx context.Context, limit int) ([]ChangeLog, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, actor, action, target, detail, created_at FROM change_logs ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ChangeLog
+	for rows.Next() {
+		var l ChangeLog
+		if err := rows.Scan(&l.ID, &l.Actor, &l.Action, &l.Target, &l.Detail, &l.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// ListConnLogsByChannel 某通道最近 limit 条连接留痕(S5 通道详情)。
+func (s *Store) ListConnLogsByChannel(ctx context.Context, channelID string, limit int) ([]ConnLog, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT l.id, COALESCE(u.name,'?'), l.channel_id, l.cloud_id, l.started_at, COALESCE(l.ended_at,0), l.bytes_in, l.bytes_out
+		FROM conn_logs l LEFT JOIN users u ON u.id = l.user_id
+		WHERE l.channel_id=? ORDER BY l.id DESC LIMIT ?`, channelID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ConnLog
+	for rows.Next() {
+		var l ConnLog
+		if err := rows.Scan(&l.ID, &l.UserName, &l.ChannelID, &l.CloudID, &l.StartedAt, &l.EndedAt, &l.BytesIn, &l.BytesOut); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// ListChangeLogsByTarget 某对象(通道 id 等)最近 limit 条操作留痕(S5 通道详情)。
+func (s *Store) ListChangeLogsByTarget(ctx context.Context, target string, limit int) ([]ChangeLog, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, actor, action, target, detail, created_at FROM change_logs WHERE target=? ORDER BY id DESC LIMIT ?`, target, limit)
 	if err != nil {
 		return nil, err
 	}

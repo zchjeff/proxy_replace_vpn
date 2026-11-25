@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -52,7 +51,8 @@ const serverUsage = `用法: zz server <子命令> [参数]
   admin <子命令>       数据面引导(控制台上线前的最小运维面):
     add-user <name> [--password pw]          建用户(不传密码则生成并打印)
     passwd <name> [--password pw]            改密
-    add-cloud <id> <display>                 登记云
+    add-cloud <id> <display> [--cap 10.0.0.0/8,172.16.0.0/12]
+                                             登记云(cap=本云 VPC 网段,出包预填)
     add-agent <cloud> <name> <endpoint> <cert_fp>
     add-channel <cloud> <channel_id> <name> <tcp|udp> <target> [--max n] [--idle s]
     del-channel <channel_id>                 软删(通道名永久禁复用)
@@ -117,13 +117,16 @@ func serverInit(args []string) error {
 	cfgPath := serverConfigPath(fs)
 	adminUser := fs.String("admin-user", "admin", "初始管理员用户名")
 	adminPass := fs.String("admin-password", "", "初始密码(不传则生成并打印一次)")
+	keysDir := fs.String("keys-dir", "/etc/zz/keys", "密钥目录(测试可指向临时目录)")
+	dataDir := fs.String("data-dir", "/var/lib/zz", "数据目录(测试可指向临时目录)")
+	listen := fs.String("listen", "0.0.0.0:7000", "客户端接入监听地址")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if _, err := os.Stat(*cfgPath); err == nil {
 		return fmt.Errorf("server 配置已存在: %s", *cfgPath)
 	}
-	cfg := &ServerConfig{Listen: "0.0.0.0:7000", KeysDir: "/etc/zz/keys", DataDir: "/var/lib/zz"}
+	cfg := &ServerConfig{Listen: *listen, KeysDir: *keysDir, DataDir: *dataDir}
 	cfg.Log.Level = "info"
 	b, _ := yaml.Marshal(cfg)
 	if err := os.WriteFile(*cfgPath, b, 0o600); err != nil {
@@ -268,7 +271,14 @@ func serverAdmin(args []string) error {
 	}
 	defer st.Close()
 	ctx := context.Background()
-	cmd, rest := args[0], args[1:]
+	// fs.Args() 已剥离 --config 等全局旗标;子命令自身旗标由
+	// flagString/argAt 在 rest 里手工扫描,顺序不限。
+	rest := fs.Args()
+	if len(rest) == 0 {
+		fmt.Fprint(os.Stderr, serverUsage)
+		os.Exit(2)
+	}
+	cmd, rest := rest[0], rest[1:]
 
 	switch cmd {
 	case "add-user", "passwd":
@@ -295,12 +305,27 @@ func serverAdmin(args []string) error {
 	case "add-cloud":
 		id, display := argAt(rest, 0), argAt(rest, 1)
 		if id == "" || display == "" {
-			return fmt.Errorf("用法: add-cloud <id> <display>")
+			return fmt.Errorf("用法: add-cloud <id> <display> [--cap cidrs]")
+		}
+		capStr := flagString(rest, "--cap", "")
+		var capCIDRs []string
+		for _, c := range strings.Split(capStr, ",") {
+			if c = strings.TrimSpace(c); c != "" {
+				if _, _, err := net.ParseCIDR(c); err != nil {
+					return fmt.Errorf("cap 网段 %q 不是合法 CIDR(如 10.0.0.0/8)", c)
+				}
+				capCIDRs = append(capCIDRs, c)
+			}
 		}
 		if err := st.UpsertCloud(ctx, id, display); err != nil {
 			return err
 		}
-		fmt.Printf("云 %s(%s) 已登记\n", id, display)
+		if len(capCIDRs) > 0 {
+			if err := st.SetCloudCap(ctx, id, capCIDRs); err != nil {
+				return err
+			}
+		}
+		fmt.Printf("云 %s(%s) 已登记 cap=%v\n", id, display, capCIDRs)
 	case "add-agent":
 		cloud, name, endpoint, fp := argAt(rest, 0), argAt(rest, 1), argAt(rest, 2), argAt(rest, 3)
 		if cloud == "" || name == "" || endpoint == "" || fp == "" {
@@ -320,10 +345,17 @@ func serverAdmin(args []string) error {
 	case "add-channel":
 		cloud, cid, name, proto, target := argAt(rest, 0), argAt(rest, 1), argAt(rest, 2), argAt(rest, 3), argAt(rest, 4)
 		if cloud == "" || cid == "" || name == "" || proto == "" || target == "" {
-			return fmt.Errorf("用法: add-channel <cloud> <channel_id> <name> <tcp|udp> <target>")
+			return fmt.Errorf("用法: add-channel <cloud> <channel_id> <name> <tcp|udp> <target> [--max n] [--idle s]")
 		}
 		if proto != "tcp" && proto != "udp" {
 			return fmt.Errorf("proto 必须是 tcp 或 udp")
+		}
+		// 与控制台同规:channel_id 须 ch-<cloud>- 前缀,通道名须 <cloud>- 前缀
+		if !strings.HasPrefix(cid, "ch-"+cloud+"-") {
+			return fmt.Errorf("channel_id 须以 ch-%s- 开头(如 ch-%s-01)", cloud, cloud)
+		}
+		if !strings.HasPrefix(name, cloud+"-") {
+			return fmt.Errorf("通道名须以 %s- 开头(如 %s-rds)", cloud, cloud)
 		}
 		maxS := flagInt(rest, "--max", 4)
 		idle := flagInt(rest, "--idle", 1800)
@@ -431,7 +463,16 @@ func serverAdmin(args []string) error {
 		if out == "" {
 			out = cfg.DataDir + "/packages/" + time.Now().Format("20060102-150405") + "-" + cloud
 		}
-		pkg, err := sg.BuildAgentPackage(out, cloud, name, listen)
+		// cap 取自云登记表(ListClouds),预填进包内 cap.yaml
+		var capCIDRs []string
+		clouds, _ := st.ListClouds(ctx)
+		for i := range clouds {
+			if clouds[i].ID == cloud {
+				capCIDRs = clouds[i].CapCIDRs
+				break
+			}
+		}
+		pkg, err := sg.BuildAgentPackage(out, cloud, name, listen, capCIDRs)
 		if err != nil {
 			return err
 		}
@@ -439,12 +480,13 @@ func serverAdmin(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := st.SavePackage(ctx, 1, tokenHash, pkg.ArchivePath, pkg.ManifestSHA, time.Now().Add(24*time.Hour).Unix()); err != nil {
+		agentID, err := st.UpsertAgent(ctx, cloud, name, "0.0.0.0:0", string(pkg.AgentCertFP))
+		if err != nil {
 			return err
 		}
-		agentID, _ := st.UpsertAgent(ctx, cloud, name, "0.0.0.0:0", string(pkg.AgentCertFP))
-		_ = agentID
-		_ = json.Marshal // 保留 json import 便于扩展
+		if err := st.SavePackage(ctx, agentID, tokenHash, pkg.ArchivePath, pkg.ManifestSHA, time.Now().Add(24*time.Hour).Unix()); err != nil {
+			return err
+		}
 		fmt.Printf("安装包目录: %s\nagent 证书指纹(add-agent 时用):\n  %s\n一次性下载 token(只显示一次,24h 内有效):\n  %s\n",
 			pkg.Dir, pkg.AgentCertFP.Colons(), token)
 	default:

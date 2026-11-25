@@ -5,8 +5,10 @@ package console
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -44,7 +46,7 @@ func newTestConsole(t *testing.T) (*Console, *store.Store, string, string) {
 		t.Fatal(err)
 	}
 	if err := st.UpsertChannel(context.Background(), &store.Channel{
-		ChannelID: "ch-a-01", CloudID: "a", Name: "RDS", Proto: "tcp",
+		ChannelID: "ch-a-01", CloudID: "a", Name: "a-RDS", Proto: "tcp",
 		Target: "10.0.0.5:3306", MaxSessions: 4, IdleTimeoutS: 1800, Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -142,5 +144,205 @@ func TestConsoleTOTPRequired(t *testing.T) {
 	// 不带 code → 不发会话
 	if sess := login(t, ts, user, pass); sess != nil {
 		t.Fatal("login without TOTP code must fail when secret is set")
+	}
+}
+
+// ---- S11 云登记表 / S5 通道详情 / S4 编辑+预检 ----
+
+func getWith(t *testing.T, ts *httptest.Server, sess *http.Cookie, path string) (int, string) {
+	t.Helper()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, _ := http.NewRequest("GET", ts.URL+path, nil)
+	req.AddCookie(sess)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func postWith(t *testing.T, ts *httptest.Server, sess *http.Cookie, path string, form map[string][]string) *http.Response {
+	t.Helper()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, _ := http.NewRequest("POST", ts.URL+path, strings.NewReader(url.Values(form).Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sess)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp
+}
+
+func TestConsoleCloudsPage(t *testing.T) {
+	c, _, user, pass := newTestConsole(t)
+	ts := httptest.NewServer(c.Handler())
+	defer ts.Close()
+	sess := login(t, ts, user, pass)
+
+	// S11 页面渲染:列表 + 新增表单
+	code, body := getWith(t, ts, sess, "/clouds")
+	if code != 200 || !strings.Contains(body, "云登记") {
+		t.Fatalf("/clouds: want 200 云登记, got %d", code)
+	}
+
+	// 页面新增一朵云(数据不是枚举)
+	postWith(t, ts, sess, "/clouds/new", map[string][]string{
+		"id": {"b"}, "display": {"上海-B"}, "cap": {"192.168.0.0/16,10.1.0.0/16"},
+	})
+	_, body = getWith(t, ts, sess, "/clouds")
+	if !strings.Contains(body, "上海-B") || !strings.Contains(body, "192.168.0.0/16") {
+		t.Fatalf("新增云未出现在云登记表: %s", body)
+	}
+
+	// 非法标识被拒(大写/太短)
+	postWith(t, ts, sess, "/clouds/new", map[string][]string{
+		"id": {"Bad"}, "display": {"x"}, "cap": {"192.168.0.0/16"},
+	})
+	// 非法 cap 被拒
+	postWith(t, ts, sess, "/clouds/new", map[string][]string{
+		"id": {"c2"}, "display": {"x"}, "cap": {"not-a-cidr"},
+	})
+	_, body = getWith(t, ts, sess, "/clouds")
+	if strings.Contains(body, "not-a-cidr") {
+		t.Fatal("非法 cap 不应入表")
+	}
+}
+
+func TestConsoleChannelPrefixAndPrecheck(t *testing.T) {
+	c, st, user, pass := newTestConsole(t)
+	// 云 a 的 cap 与 allowed
+	if err := st.SetCloudCap(context.Background(), "a", []string{"10.0.0.0/8"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetCloudPolicy(context.Background(), "a", store.CloudPolicy{
+		AllowedCIDRs: []string{"10.0.0.0/8"}, AllowedPorts: []uint16{3306},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(c.Handler())
+	defer ts.Close()
+	sess := login(t, ts, user, pass)
+
+	// 前缀违规:cid 无 ch-a- 前缀 → 拒
+	postWith(t, ts, sess, "/channels/new", map[string][]string{
+		"cloud": {"a"}, "channel_id": {"ch-b-01"}, "name": {"a-rds"}, "proto": {"tcp"},
+		"target": {"10.0.0.5:3306"}, "max_sessions": {"4"}, "idle_timeout_s": {"1800"},
+	})
+	if ch, _ := st.GetChannel(context.Background(), "ch-b-01"); ch != nil {
+		t.Fatal("cid 前缀违规仍被创建")
+	}
+	// 前缀违规:通道名无 a- 前缀 → 拒
+	postWith(t, ts, sess, "/channels/new", map[string][]string{
+		"cloud": {"a"}, "channel_id": {}, "name": {"rds"}, "proto": {"tcp"},
+		"target": {"10.0.0.5:3306"}, "max_sessions": {"4"}, "idle_timeout_s": {"1800"},
+	})
+
+	// 分支③:IP 超出 cap(11.x)→ 即便勾 elevate 也拒
+	postWith(t, ts, sess, "/channels/new", map[string][]string{
+		"cloud": {"a"}, "channel_id": {}, "name": {"a-rds2"}, "proto": {"tcp"},
+		"target": {"11.0.0.5:3306"}, "max_sessions": {"4"}, "idle_timeout_s": {"1800"}, "elevate": {"1"},
+	})
+	if ch, _ := st.GetChannel(context.Background(), "ch-a-02"); ch != nil {
+		t.Fatal("IP 超出 cap 仍被创建")
+	}
+
+	// 分支①:IP+端口都在 allowed → 直接创建,cid 自动分配
+	postWith(t, ts, sess, "/channels/new", map[string][]string{
+		"cloud": {"a"}, "channel_id": {}, "name": {"a-rds2"}, "proto": {"tcp"},
+		"target": {"10.0.0.5:3306"}, "max_sessions": {"4"}, "idle_timeout_s": {"1800"},
+	})
+	ch, _ := st.GetChannel(context.Background(), "ch-a-02")
+	if ch == nil {
+		t.Fatal("合法通道未自动分配 ch-a-02")
+	}
+
+	// 分支②:端口不在 allowed(6379)→ 不勾 elevate 拒;勾了 → 创建且端口入 allowed
+	postWith(t, ts, sess, "/channels/new", map[string][]string{
+		"cloud": {"a"}, "channel_id": {}, "name": {"a-redis"}, "proto": {"tcp"},
+		"target": {"10.0.0.6:6379"}, "max_sessions": {"4"}, "idle_timeout_s": {"1800"},
+	})
+	if ch, _ := st.GetChannel(context.Background(), "ch-a-03"); ch != nil {
+		t.Fatal("未勾 elevate 仍创建了超范围端口通道")
+	}
+	postWith(t, ts, sess, "/channels/new", map[string][]string{
+		"cloud": {"a"}, "channel_id": {}, "name": {"a-redis"}, "proto": {"tcp"},
+		"target": {"10.0.0.6:6379"}, "max_sessions": {"4"}, "idle_timeout_s": {"1800"}, "elevate": {"1"},
+	})
+	ch, _ = st.GetChannel(context.Background(), "ch-a-03")
+	if ch == nil {
+		t.Fatal("勾选 elevate 后未创建通道")
+	}
+	pol, _ := st.GetCloudPolicy(context.Background(), "a")
+	found := false
+	for _, p := range pol.AllowedPorts {
+		if p == 6379 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("elevate 未把端口加入 allowed_ports")
+	}
+}
+
+func TestConsoleChannelDetailAndEdit(t *testing.T) {
+	c, st, user, pass := newTestConsole(t)
+	ts := httptest.NewServer(c.Handler())
+	defer ts.Close()
+	sess := login(t, ts, user, pass)
+
+	// S5 详情页:基本信息 + 期望/实际 + 同步判定
+	code, body := getWith(t, ts, sess, "/channel/ch-a-01")
+	if code != 200 || !strings.Contains(body, "ch-a-01") || !strings.Contains(body, "RDS") {
+		t.Fatalf("/channel/ch-a-01: got %d", code)
+	}
+	if !strings.Contains(body, "尚无已签名配置") && !strings.Contains(body, "已同步") && !strings.Contains(body, "未同步") {
+		t.Fatal("详情页缺同步判定")
+	}
+	// 不存在的通道 → 303
+	if code, _ = getWith(t, ts, sess, "/channel/ch-none"); code != http.StatusSeeOther {
+		t.Fatalf("未知通道应 303, got %d", code)
+	}
+
+	// S4 编辑:改 target 到未放行端口 + elevate → 端口入 allowed,提示存量连接不受影响
+	if err := st.SetCloudCap(context.Background(), "a", []string{"10.0.0.0/8"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetCloudPolicy(context.Background(), "a", store.CloudPolicy{
+		AllowedCIDRs: []string{"10.0.0.0/8"}, AllowedPorts: []uint16{3306},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	postWith(t, ts, sess, "/channels/edit", map[string][]string{
+		"channel_id": {"ch-a-01"}, "name": {"a-RDS2"}, "target": {"10.0.0.7:6380"},
+		"max_sessions": {"8"}, "idle_timeout_s": {"900"}, "elevate": {"1"},
+	})
+	ch, _ := st.GetChannel(context.Background(), "ch-a-01")
+	if ch == nil || ch.Target != "10.0.0.7:6380" || ch.MaxSessions != 8 {
+		t.Fatalf("编辑未生效: %+v", ch)
+	}
+	pol, _ := st.GetCloudPolicy(context.Background(), "a")
+	found := false
+	for _, p := range pol.AllowedPorts {
+		if p == 6380 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("编辑预检未把新端口加入 allowed_ports")
+	}
+	// 留痕:channel.edit
+	logs, _ := st.ListChangeLogs(context.Background(), 20)
+	found = false
+	for _, l := range logs {
+		if l.Action == "channel.edit" && l.Target == "ch-a-01" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("编辑未留痕 channel.edit")
 	}
 }

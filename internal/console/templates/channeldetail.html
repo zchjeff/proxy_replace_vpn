@@ -1,0 +1,48 @@
+{{define "page"}}
+<h1>通道详情 {{.Ch.Name}} <span class="muted">({{.Ch.ChannelID}})</span></h1>
+<div class="card">
+  <h2>基本信息</h2>
+  <table>
+    <tr><th>channel_id</th><td><code>{{.Ch.ChannelID}}</code></td></tr>
+    <tr><th>所属云</th><td>{{if .Cloud}}{{.Cloud.Display}} <span class="muted">({{.Cloud.ID}})</span>{{else}}{{.Ch.CloudID}}{{end}}</td></tr>
+    <tr><th>协议</th><td>{{.Ch.Proto}}{{if eq .Ch.Proto "udp"}} <span class="muted">(不重传,丢包由业务层处理)</span>{{end}}</td></tr>
+    <tr><th>目标</th><td><code>{{.Ch.Target}}</code></td></tr>
+    <tr><th>并发上限 / 空闲超时</th><td>{{.Ch.MaxSessions}} / {{.Ch.IdleTimeoutS}}s</td></tr>
+    <tr><th>状态</th><td>{{if .Ch.Enabled}}<span class="badge on">启用</span>{{else}}<span class="badge off">停用</span>{{end}}</td></tr>
+  </table>
+  <p class="row"><a href="/channels/edit?cid={{.Ch.ChannelID}}">编辑</a> · <a href="/channels">返回列表</a></p>
+</div>
+<div class="card">
+  <h2>配置与验签(期望 vs agent 实际)</h2>
+  <table>
+    <tr><th>期望版本(rebuild 已签名保存)</th><td>v{{.ExpVer}} {{if .ExpSha}}<span class="muted">sha256 {{printf "%.16s" .ExpSha}}…</span>{{end}}</td></tr>
+    <tr><th>agent 实际版本(验签通过并 ACK)</th><td>{{if .Agent}}v{{.Agent.AppliedVersion}} {{if .Agent.AppliedSha256}}<span class="muted">sha256 {{printf "%.16s" .Agent.AppliedSha256}}…</span>{{end}}{{else}}-{{end}}</td></tr>
+    <tr><th>一致性</th><td>{{if .Synced}}<span class="badge on">已同步</span>{{else if eq .SyncNote "尚无已签名配置(先 rebuild)"}}<span class="badge pending">{{.SyncNote}}</span>{{else}}<span class="badge degraded">{{.SyncNote}}</span>{{end}}</td></tr>
+    <tr><th>agent 状态</th><td>{{if .Agent}}{{.Agent.Status}}{{else}}未生成/未上线{{end}}</td></tr>
+  </table>
+</div>
+<div class="card">
+  <h2>最近会话(连接留痕)</h2>
+  <table>
+    <tr><th>时间</th><th>用户</th><th>云</th><th>时长</th><th>下行</th><th>上行</th><th>状态</th></tr>
+    {{range .Conns}}
+    <tr><td>{{fmtTime .StartedAt}}</td><td>{{.UserName}}</td><td>{{.CloudID}}</td>
+      <td>{{if .EndedAt}}{{fmtSecs (add .EndedAt .StartedAt)}}{{else}}进行中{{end}}</td>
+      <td>{{fmtBytes .BytesIn}}</td><td>{{fmtBytes .BytesOut}}</td><td>{{if .EndedAt}}结束{{else}}活跃{{end}}</td></tr>
+    {{else}}
+    <tr><td colspan="7" class="muted">暂无连接记录</td></tr>
+    {{end}}
+  </table>
+</div>
+<div class="card">
+  <h2>变更留痕</h2>
+  <table>
+    <tr><th>时间</th><th>操作人</th><th>动作</th><th>详情</th></tr>
+    {{range .Changes}}
+    <tr><td>{{fmtTime .CreatedAt}}</td><td>{{.Actor}}</td><td><code>{{.Action}}</code></td><td>{{.Detail}}</td></tr>
+    {{else}}
+    <tr><td colspan="4" class="muted">暂无变更记录</td></tr>
+    {{end}}
+  </table>
+</div>
+{{end}}

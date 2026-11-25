@@ -154,9 +154,18 @@ func (srv *Server) Run(ctx context.Context) error {
 }
 
 // BuildAgentPackage 生成某云 agent 安装包(控制台/CLI 共用)。
+// cap 网段取自云登记表(ListClouds),预填进包内 cap.yaml。
 func (srv *Server) BuildAgentPackage(cloudID, name, listen string) (token, archivePath, manifestSHA string, err error) {
 	outDir := filepath.Join(srv.cfg.Console.PackageDir, time.Now().Format("20060102-150405")+"-"+cloudID)
-	pkg, err := srv.cfg.Signer.BuildAgentPackage(outDir, cloudID, name, listen)
+	var capCIDRs []string
+	clouds, _ := srv.st.ListClouds(context.Background())
+	for i := range clouds {
+		if clouds[i].ID == cloudID {
+			capCIDRs = clouds[i].CapCIDRs
+			break
+		}
+	}
+	pkg, err := srv.cfg.Signer.BuildAgentPackage(outDir, cloudID, name, listen, capCIDRs)
 	if err != nil {
 		return "", "", "", err
 	}
