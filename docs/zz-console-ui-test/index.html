@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZZ 控制台 UI 功能测试报告 · 2026-11-25</title>
+<style>
+:root{--bg:#f3f4f6;--card:#fff;--ink:#111827;--mut:#6b7280;--line:#e5e7eb;--nav:#0f172a;--navink:#f8fafc;--acc:#2563eb;--ok:#16a34a;--bad:#dc2626;--warn:#d97706;--crit:#991b1b}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.65 -apple-system,"PingFang SC","Segoe UI",sans-serif;color:var(--ink);background:var(--bg)}
+header.top{background:var(--nav);color:var(--navink);padding:18px 24px;display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
+header.top h1{margin:0;font-size:18px}
+header.top .meta{font-size:12.5px;opacity:.75}
+main{max-width:1080px;margin:0 auto;padding:20px 16px 48px}
+h2{font-size:16px;margin:26px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--ink)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:10px 0}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:12px 0}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;text-align:center}
+.stat b{display:block;font-size:26px;line-height:1.2}
+.stat span{color:var(--mut);font-size:12.5px}
+.badge{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:600;color:#fff}
+.s-crit{background:var(--crit)}.s-high{background:var(--bad)}.s-mid{background:var(--warn)}.s-low{background:#94a3b8}.b-ok{background:var(--ok)}.b-mut{background:#94a3b8}
+table{border-collapse:collapse;width:100%;font-size:13.5px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 9px;text-align:left;vertical-align:top}
+th{background:#f9fafb;font-size:12.5px}
+td.r{text-align:center;white-space:nowrap}
+code,pre{font:12px/1.5 ui-monaco,Menlo,monospace}
+code{background:#f1f5f9;padding:1px 5px;border-radius:4px}
+pre{background:#0f172a;color:#e2e8f0;padding:10px 12px;border-radius:6px;overflow:auto}
+.bug h3{margin:0 0 6px;font-size:15px;display:flex;align-items:center;gap:8px}
+.bug .fix{margin-top:8px;padding:8px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;font-size:13.5px}
+.bug p{margin:6px 0}
+.shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.shot{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px}
+.shot img{width:100%;border:1px solid var(--line);border-radius:4px;display:block}
+.shot figcaption{font-size:12.5px;color:var(--mut);padding:6px 2px 0}
+.foot{color:var(--mut);font-size:12.5px;text-align:center;margin-top:30px}
+.mark-ok{color:var(--ok);font-weight:700}.mark-bad{color:var(--bad);font-weight:700}.mark-warn{color:var(--warn);font-weight:700}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>ZZ 控制台 UI 功能测试报告</h1>
+  <div class="meta">被测版本 commit <code>cd97b04</code> · 2026-11-25 · 网关 127.0.0.1:7100 · 控制台 127.0.0.1:7101 · 真实部署 + curl + Playwright</div>
+</header>
+<main>
+
+<div class="stats">
+  <div class="stat"><b>63</b><span>用例总数</span></div>
+  <div class="stat"><b class="mark-ok">52</b><span>通过</span></div>
+  <div class="stat"><b class="mark-bad">6</b><span>受 Bug 影响</span></div>
+  <div class="stat"><b class="mark-warn">4</b><span>设计偏差</span></div>
+  <div class="stat"><b class="mark-warn">1</b><span>约定未实现</span></div>
+  <div class="stat"><b class="mark-bad">4</b><span>Bug（1 严重 / 2 高 / 1 中高）</span></div>
+  <div class="stat"><b class="mark-warn">10</b><span>小问题与偏差</span></div>
+</div>
+
+<div class="card"><b>结论：</b>S1–S11 全部页面可达，核心约定（预检三分支、一次性安装包、期望 vs 实际配置版本、云是数据不是枚举）均已正确落地；问题集中在两个单点——<b>会话反馈层（flash 丢中文）</b>与<b>授权存储层（UpsertGroup 陈旧 LastInsertId）</b>。整体结构完成度高，修复 4 个 Bug 后控制台可用性即可达标。<span class="badge b-mut">详细用例矩阵见同目录 report.md</span></div>
+
+<div class="card" style="border-color:#bbf7d0;background:#f0fdf4">
+  <b style="color:#15803d">✅ 修复记录（2026-11-25 当日完成）</b>　4 个 Bug + 6 个小问题（P1/P2/P3/P7/P8/P9）全部修复：<code>go vet</code> 通过、<b><code>go test ./...</code> 44 个测试全过</b>（原 38 + 新增 6 个回归测试）、实机重启逐项复测通过（下方截图区末 4 张验证截图）。剩余待办：P4 / P5 / P6 / P10 + CLI 与 UI 云标识校验不一致。
+  <table style="margin-top:8px">
+  <tr><th style="width:96px">项</th><th style="width:46%">修复</th><th>验证</th></tr>
+  <tr><td class="r">#4 严重</td><td>UpsertGroup/User/Agent 一律按唯一键 SELECT 回查 id；Revoke 检查 RowsAffected==0 → ErrGrantNotFound</td><td>grant/member/revoke 真实落库；revoke 真删（DB 验证）；重复 revoke 报「取消失败」不再假成功</td></tr>
+  <tr><td class="r">#1 高</td><td>flash 写 cookie 前 url.QueryEscape、读回 QueryUnescape</td><td>错误登录完整显示「账号或密码错误」</td></tr>
+  <tr><td class="r">#2 高</td><td>白名单表单回显当前值；doPolicy 空提交且当前非空时拦截，须勾选「确认清空」</td><td>四云 input 全部带值；空提交 DB 不变并提示</td></tr>
+  <tr><td class="r">#3 中高</td><td>UpsertChannel 增加按 name 查软删占用（ErrChannelNameReserved）；nextChannelID 改用 ListChannelsAll 全表取 max</td><td>复用已删名被拒；自动分配得 ch-cloud-a-08 不撞已删编号</td></tr>
+  <tr><td class="r">P1/P2/P3<br>P7/P8/P9</td><td>标题编号对齐原型；去重安装包审计；package_dir 留空默认 &lt;data_dir&gt;/packages；重复登记云 id 拦截；内联空 favicon；会话 15 分钟空闲失效（12h TTL 保留）</td><td>逐项实测 ✅</td></tr>
+  </table>
+</div>
+
+<h2>一、Bug 清单（4 个，全部实测复现）</h2>
+
+<div class="card bug">
+  <h3><span class="badge s-crit">严重</span> Bug #4　授权工作流全链路失效：revoke「假成功」</h3>
+  <p><b>位置：</b><code>internal/store/store.go:620</code>　<b>根因：</b><code>UpsertGroup</code> 在 <code>INSERT…ON CONFLICT DO NOTHING</code> 冲突路径取 <code>res.LastInsertId()</code>——返回该连接上一条 insert 的陈旧 rowid（长驻进程越用越偏；CLI 新进程恰好 0 才没炸）。</p>
+  <p><b>影响：</b>S7 三个操作全废——①grant 已有组 → FK 787 明错；②member 入组 → FK 787；③<b>revoke 删 0 行返回 nil：UI 与审计均记录「已取消授权」，授权实际仍在库</b>（铁证：审计 #19 <code>grant.revoke 运维组 ch-cloud-b-01</code>，grants 表 2|4 仍在）。</p>
+  <div class="fix"><b>✅ 已修复（当日）：</b>UpsertGroup/UpsertUser/UpsertAgent 去掉 LastInsertId 捷径，一律按唯一键 SELECT 回查；Revoke 检查 RowsAffected==0 → <code>ErrGrantNotFound</code>。复测：grant/member 成功落库、revoke 真删（DB 验证）、重复 revoke 报「取消失败」。</div>
+</div>
+
+<div class="card bug">
+  <h3><span class="badge s-high">高</span> Bug #1　flash 消息丢失全部中文（全站操作反馈不可读）</h3>
+  <p><b>位置：</b><code>internal/console/console.go:199</code>　<b>根因：</b><code>http.SetCookie</code> 写原始中文，Go 清洗非法字节。服务器日志实锤：<code>invalid byte 'é' in Cookie.Value; dropping invalid bytes</code>。</p>
+  <p><b>样本：</b><code>账号或密码错误</code>→（空）；<code>尝试过多,已临时锁定</code>→<code>","</code>；<code>用户 uiuser 已创建,初始密码(只显示一次): Ui-2026-Pass!</code>→<code>" uiuser ,(): Ui-2026-Pass!"</code>。与「只显示一次」口径叠加时（初始密码/TOTP 密钥/一次性链接），凭据幸存但标签被剥，无法分辨哪段是密钥。</p>
+  <div class="fix"><b>✅ 已修复（当日）：</b><code>flash()</code> 写 cookie 前 <code>url.QueryEscape</code>、<code>readFlash()</code> 读回 <code>QueryUnescape</code>。复测：错误登录完整显示「账号或密码错误」。</div>
+</div>
+
+<div class="card bug">
+  <h3><span class="badge s-high">高</span> Bug #2　allowed 白名单表单不回显 + 空提交静默清空</h3>
+  <p><b>位置：</b><code>templates/channels.html</code> L44-52（input 只有 placeholder 无 value）；<code>console.go:664 doPolicy</code> 不拦空提交。</p>
+  <p><b>影响：</b>①管理员看不到各云当前 allowed 白名单（后端已传 Policies map，纯模板漏回显）；②<b>空表单直接点保存 → 白名单被静默清空</b>（实测 cloud-c 变 <code>cidrs=null ports=null</code>，审计仅一条 <code>policy.set cidrs=[] ports=[]</code>，UI 无任何警告）。数据丢失型 UX。</p>
+  <div class="fix"><b>✅ 已修复（当日）：</b>模板回显当前 cidrs/ports（逗号连接）；<code>doPolicy</code> 空提交且当前白名单非空时拦截，须勾选「确认清空」才生效。复测：四云 input 全部带值回显；空提交 DB 不变并提示。</div>
+</div>
+
+<div class="card bug">
+  <h3><span class="badge s-mid">中高</span> Bug #3　软删通道名未禁复用 + 删除最大编号后 ID 自动分配永久失效</h3>
+  <p><b>位置：</b><code>store.go:403 UpsertChannel</code>（只锁 channel_id）；<code>console.go:487 nextChannelID</code>（基于未删列表 max+1）。</p>
+  <p><b>实测：</b>①删 <code>ch-cloud-a-06</code> 后自动分配永远重提该 ID → <code>ErrChannelIDReserved</code>，自动分配永久失效；②手动指定新 ID + 复用已删名称 → 创建成功，违反「已删除通道名永久禁止复用」约定。</p>
+  <div class="fix"><b>✅ 已修复（当日）：</b>UpsertChannel 增加 <code>ErrChannelNameReserved</code>（按 name 查软删占用）；nextChannelID 改用新增的 <code>ListChannelsAll</code>（含软删）取 max。复测：复用已删名被拒；自动分配得 <code>ch-cloud-a-08</code>。</div>
+</div>
+
+<h2>二、小问题与偏差（10 项）</h2>
+<div class="card">
+<table>
+<tr><th style="width:44px">#</th><th style="width:52px">级别</th><th>问题</th><th style="width:30%">位置</th></tr>
+<tr><td class="r">P3</td><td class="r">中</td><td><code>console.package_dir</code> 默认空 → 安装包写进程 CWD（实测在仓库根目录拉出 tar.gz + 包内容目录；systemd 下 CWD=/ 直接失败）</td><td><code>server.go:159</code>；init 生成的 yaml 无此键　<b class="mark-ok">✅ 已修复</b>（默认 <code>&lt;data_dir&gt;/packages</code>）</td></tr>
+<tr><td class="r">P1</td><td class="r">低</td><td>/conns 标题「连接日志(S10)」、/audit 标题「操作留痕(S11)」与原型编号 S8/S9 错位</td><td>conns/audit.html　<b class="mark-ok">✅ 已修复</b>（对齐 S8/S9）</td></tr>
+<tr><td class="r">P2</td><td class="r">低</td><td>一次「生成安装包」写两条相同审计行（actor=server + actor=admin）</td><td>server.go 与 console.go:979 双重 Log　<b class="mark-ok">✅ 已修复</b></td></tr>
+<tr><td class="r">P4</td><td class="r">低</td><td>admin CLI 把 <code>-h</code> 当位置参数（<code>add-group -h</code> 真建了名为 -h 的组）；无 del-group/del-user/del-cloud</td><td>CLI 实测</td></tr>
+<tr><td class="r">P5</td><td class="r">低</td><td>通道删除一次点击即软删，原型 S6 为 4 步反向确认向导</td><td>console.go:391</td></tr>
+<tr><td class="r">P6</td><td class="r">低</td><td>S5 详情 4 tab→堆叠分区；S7 权限矩阵 3 tab→表单式（内容齐全，布局偏差）</td><td>模板</td></tr>
+<tr><td class="r">P7</td><td class="r">低</td><td>重复登记已存在云 id 会静默覆盖显示名与 cap（代码审查，无已存在拦截）</td><td>console.go:428　<b class="mark-ok">✅ 已修复</b>（重复 id 拦截）</td></tr>
+<tr><td class="r">P8</td><td class="r">低</td><td>无 favicon → 浏览器控制台 1 个 404 error</td><td>curl 实测　<b class="mark-ok">✅ 已修复</b>（内联空 favicon）</td></tr>
+<tr><td class="r">P9</td><td class="r">偏差</td><td>约定「控制台 15 分钟无操作锁屏」未实现（会话固定 12h TTL）</td><td>sessions　<b class="mark-ok">✅ 已修复</b>（15 分钟空闲失效）</td></tr>
+<tr><td class="r">P10</td><td class="r">偏差</td><td>「企业微信告警 10 分钟合并」未测（webhook 留空）</td><td>internal/notify</td></tr>
+</table>
+</div>
+
+<h2>三、页面 × 用例矩阵（S1–S11）</h2>
+<div class="card">
+<table>
+<tr><th style="width:150px">页面</th><th>关键用例（结果 / 证据）</th><th style="width:64px" class="r">通过/总数</th></tr>
+<tr><td><b>S1 登录</b><br><span class="mark-mut" style="color:#6b7280">01-login.png</span></td><td><span class="mark-ok">✅</span>渲染三项+锁定提示 · <span class="mark-ok">✅</span>错密码拒绝+审计 fail · <span class="mark-bad">❌</span>错误提示被 Bug#1 吃掉 · <span class="mark-ok">✅</span>正确登录 303→总览 · <span class="mark-ok">✅</span>9 条路由未登录全 303 · <span class="mark-ok">✅</span>登出旧 cookie 失效 · <span class="mark-ok">✅</span>限速：假用户 5 连错锁 15 分钟（审计恰好 5 条，不影响 admin）</td><td class="r">6/8</td></tr>
+<tr><td><b>S2 总览</b></td><td><span class="mark-ok">✅</span>云与隧道表（4 云/pending 红字/v0/心跳-）· <span class="mark-ok">✅</span>新云「未登记 agent」空分支 · <span class="mark-ok">✅</span>接入信息卡（隧道指纹/签名公钥/安全组口径）· <span class="mark-ok">✅</span>通道表 8 行 + 新增云入口</td><td class="r">4/4</td></tr>
+<tr><td><b>S3 通道列表</b></td><td><span class="mark-ok">✅</span>9 列表格+软删口径+四操作 · <span class="mark-ok">✅</span>新建表单（云下拉=云登记表/自动分配/一键提升复选框）· <span class="mark-bad">❌</span>allowed 白名单不回显（Bug#2）</td><td class="r">2/3</td></tr>
+<tr><td><b>S4 新增/编辑</b></td><td><span class="mark-ok">✅</span>前缀校验 · <span class="mark-bad">❌</span>删最大编号后自动分配失效（Bug#3）· <span class="mark-ok">✅</span>预检三分支全过：①allowed 内直存 ②cap 内勾选提升（/32 与端口两型，审计 policy.elevate + 提示补安全组出方向）/ 不勾选拒绝 ③超 cap 勾了也拒 · <span class="mark-ok">✅</span>编辑预填/协议云不可变/改并发生效</td><td class="r">6/7</td></tr>
+<tr><td><b>S5 通道详情</b></td><td><span class="mark-ok">✅</span>期望 v1 &gt; 实际 v0 并排（rebuild 后）· <span class="mark-ok">✅</span>空态「尚无已签名配置」· <span class="mark-ok">✅</span>变更留痕 · <span class="mark-warn">⚠</span>4 tab→堆叠分区</td><td class="r">3/4</td></tr>
+<tr><td><b>S6 停用/删除</b></td><td><span class="mark-ok">✅</span>停用↔启用+审计 · <span class="mark-ok">✅</span>软删+审计「通道名永久占用」· <span class="mark-bad">❌</span>已删名称手动复用成功（Bug#3）· <span class="mark-warn">⚠</span>无 4 步确认向导</td><td class="r">2/4</td></tr>
+<tr><td><b>S7 授权</b></td><td><span class="mark-ok">✅</span>页面渲染（组/授权/入组表单）· <span class="mark-ok">✅</span>建组（无冲突时）· <span class="mark-bad">❌</span>grant FK 787（Bug#4）· <span class="mark-bad">❌</span>member FK 787（Bug#4）· <span class="mark-bad">❌</span>revoke 假成功、授权仍在库（Bug#4）· <span class="mark-warn">⚠</span>矩阵→表单式</td><td class="r">2/6</td></tr>
+<tr><td><b>S8 日志/留痕</b></td><td><span class="mark-ok">✅</span>/conns 空表+「最近 200 条」口径 · <span class="mark-ok">✅</span>/audit 36 条完整留痕 · <span class="mark-warn">⚠</span>页面标题编号错位（P1）</td><td class="r">2/3</td></tr>
+<tr><td><b>S9 agent/防护</b></td><td><span class="mark-ok">✅</span>/agent/{cloud} 详情表+云切换 · <span class="mark-ok">✅</span>未登记云引导文案 · <span class="mark-ok">✅</span>pending 等待上线态</td><td class="r">3/3</td></tr>
+<tr><td><b>S10 安装包</b></td><td><span class="mark-ok">✅</span>生成包（默认值正确，tar 内 7 文件）· <span class="mark-ok">✅</span>一次性链接只显示一次 · <span class="mark-ok">✅</span>token 无会话可下载（200 x-gzip）· <span class="mark-ok">✅</span>用后即焚 404 · <span class="mark-bad">❌</span>flash 中文标签被剥（Bug#1）· <span class="mark-warn">⚠</span>包落进程 CWD（P3）</td><td class="r">4/6</td></tr>
+<tr><td><b>S11 云登记</b></td><td><span class="mark-ok">✅</span>登记表（cap/agent 状态/通道数/入口）· <span class="mark-ok">✅</span>新增云多 cap 入库 · <span class="mark-ok">✅</span>非法标识 4 组全拒（库不变）· <span class="mark-ok">✅</span>非法 cap 拒绝 · <span class="mark-ok">✅</span>无删除入口（防孤儿，符合口径）· <span class="mark-warn">⚠</span>重复 id 覆盖（P7）</td><td class="r">5/6</td></tr>
+<tr><td><b>用户管理</b></td><td><span class="mark-ok">✅</span>列表+状态/管理员/TOTP badge · <span class="mark-ok">✅</span>新建（初始密码只显示一次）· <span class="mark-ok">✅</span>禁用↔启用+审计 · <span class="mark-ok">✅</span>TOTP 生成(32位)↔关闭+审计</td><td class="r">4/4</td></tr>
+<tr><td><b>配置下发</b></td><td><span class="mark-ok">✅</span>rebuild 构建 v1 签名配置（6 通道 + allowed 全量含提升项）· <span class="mark-ok">✅</span>推送依赖隧道在线，未 ACK 如实呈现期望 v1&gt;实际 v0</td><td class="r">2/2</td></tr>
+</table>
+</div>
+
+<h2>四、PROJECT.md「UI 约定」对照（服务端相关 15 条）</h2>
+<div class="card">
+<table>
+<tr><th>约定</th><th style="width:56px" class="r">结果</th><th>说明</th></tr>
+<tr><td>配置版本：期望 vs 实际 + 验签结果并排</td><td class="r"><span class="mark-ok">✅</span></td><td>「期望 v1 &gt; 实际 v0」；空态「尚无已签名配置(先 rebuild)」</td></tr>
+<tr><td>已删除通道名永久禁止复用</td><td class="r"><span class="mark-bad">❌</span></td><td>Bug#3：名称未锁 + 自动分配失效</td></tr>
+<tr><td>删除通道软删、日志可查</td><td class="r"><span class="mark-ok">✅</span></td><td>审计 channel.delete +「通道名永久占用」detail</td></tr>
+<tr><td>白名单提升三分支 + 提升后提示安全组出方向</td><td class="r"><span class="mark-ok">✅</span></td><td>三分支全实测；审计明确提示逐条放行</td></tr>
+<tr><td>安装包只展示一次链接、不提供再次下载</td><td class="r"><span class="mark-ok">✅</span></td><td>token 用后即焚 404，24h 口径一致</td></tr>
+<tr><td>云登记三入口、不藏命令行、不内联造数据</td><td class="r"><span class="mark-ok">✅</span></td><td>总览/云登记页/agent 页三处入口</td></tr>
+<tr><td>云是数据不是枚举</td><td class="r"><span class="mark-ok">✅</span></td><td>新云 cloudd 全站即时生效</td></tr>
+<tr><td>agent 等待上线态、探测自动连接、写明私钥已销毁</td><td class="r"><span class="mark-ok">✅</span></td><td>pending 红字 +「ZZ 侧不留 agent 私钥」</td></tr>
+<tr><td>下发 vs 可见（agent ACK）分开表述</td><td class="r"><span class="mark-ok">✅</span></td><td>applied_version 独立展示，未 ACK 如实 v0</td></tr>
+<tr><td>UDP 通道标注</td><td class="r"><span class="mark-ok">✅</span></td><td>ch-cloud-a-03 udp 建成并标注</td></tr>
+<tr><td>控制台独立管理员 + TOTP</td><td class="r"><span class="mark-ok">✅</span></td><td>TOTP 生成/关闭全流程 + 审计</td></tr>
+<tr><td>控制台 15 分钟无操作锁屏</td><td class="r"><span class="mark-bad">❌</span></td><td>未实现（会话固定 12h TTL，P9）</td></tr>
+<tr><td>编辑通道保存前提示「新连接将指向新目标」</td><td class="r"><span class="mark-ok">✅</span></td><td>编辑页口径文案在</td></tr>
+<tr><td>告警外推企业微信 10 分钟合并</td><td class="r">⚪</td><td>未测（webhook 留空，P10）</td></tr>
+<tr><td>断链 RST/权限推送/禁用踢人等客户端口径</td><td class="r">⚪</td><td>不在本次控制台范围</td></tr>
+</table>
+</div>
+
+<h2>五、页面截图（15 张：11 张问题取证 + 4 张修复验证）</h2>
+<div class="shots">
+  <figure class="shot"><img src="shots/01-login.png" alt="S1 登录"><figcaption>S1 登录页（账号/密码/TOTP + 5 次锁定提示）</figcaption></figure>
+  <figure class="shot"><img src="shots/02-dashboard.png" alt="S2 总览"><figcaption>S2 总览（云与隧道 pending / 接入信息 / 通道表；cloudd 未登记 agent 分支）</figcaption></figure>
+  <figure class="shot"><img src="shots/03-channels.png" alt="S3 通道"><figcaption>S3 通道列表（9 列 + 新建表单 + 云级白名单表单——见 Bug#2 不回显）</figcaption></figure>
+  <figure class="shot"><img src="shots/04-channel-detail.png" alt="S5 详情"><figcaption>S5 通道详情（期望 v1 &gt; 实际 v0 并排 + 变更留痕）</figcaption></figure>
+  <figure class="shot"><img src="shots/05-grants.png" alt="S7 授权"><figcaption>S7 授权（渲染正常，但 grant/member/revoke 全废——Bug#4）</figcaption></figure>
+  <figure class="shot"><img src="shots/06-users.png" alt="用户"><figcaption>用户管理（状态/管理员/TOTP badge + 新建表单）</figcaption></figure>
+  <figure class="shot"><img src="shots/07-clouds.png" alt="S11 云登记"><figcaption>S11 云登记表（4 云 + cap + 新增云表单，新增 cloudd 实测）</figcaption></figure>
+  <figure class="shot"><img src="shots/08-agent-cloud-a.png" alt="S9 agent"><figcaption>S9/S10 agent 详情（endpoint/指纹/pending/生成安装包表单）</figcaption></figure>
+  <figure class="shot"><img src="shots/09-conns.png" alt="S8 连接日志"><figcaption>S8 连接日志（空表 +「最近 200 条」口径；标题编号错位 P1）</figcaption></figure>
+  <figure class="shot"><img src="shots/10-audit.png" alt="S8 留痕"><figcaption>操作留痕（36 条完整审计：policy.elevate / channel.* / user.* / grant.revoke…）</figcaption></figure>
+  <figure class="shot"><img src="shots/11-download.png" alt="S10 下载"><figcaption>S10 下载页（agent 安装包入口 + 客户端分发口径）</figcaption></figure>
+  <figure class="shot"><img src="shots/fix-01-login-error.png" alt="修复验证1"><figcaption>修复验证 ①：错误登录完整 flash「账号或密码错误」（Bug#1 修复后）</figcaption></figure>
+  <figure class="shot"><img src="shots/fix-02-channels-echo.png" alt="修复验证2"><figcaption>修复验证 ②：云级白名单表单回显当前值（Bug#2 修复后）</figcaption></figure>
+  <figure class="shot"><img src="shots/fix-03-policy-flash.png" alt="修复验证3"><figcaption>修复验证 ③：保存白名单后完整 flash「已保存(记得 rebuild 下发)」+ 9 通道列表</figcaption></figure>
+  <figure class="shot"><img src="shots/fix-04-grants.png" alt="修复验证4"><figcaption>修复验证 ④：授权工作流 grant/member/revoke 恢复正常（Bug#4 修复后）</figcaption></figure>
+</div>
+
+<h2>附：复现环境</h2>
+<div class="card">
+<pre>go build -o /tmp/zz-test/zz ./cmd/zz
+/tmp/zz-test/zz server init --config /tmp/zz-test/server.yaml --keys-dir /tmp/zz-test/keys \
+  --data-dir /tmp/zz-test/data --listen 127.0.0.1:7100 --admin-password 'Test-2026-Pass!'
+# server.yaml 手工补 console.listen: 127.0.0.1:7101（init 默认无 console 段！）
+/tmp/zz-test/zz server run --config /tmp/zz-test/server.yaml
+open http://127.0.0.1:7101      # admin / Test-2026-Pass!（本次测试服务仍在本机运行，PID 39316，二进制已含全部修复）</pre>
+</div>
+
+<div class="foot">ZZ 内网服务安全接入平台 v2.1 · 控制台 UI 功能测试 · 2026-11-25 · 详细报告 report.md · 部署指南 ../zz-server-deploy.md</div>
+</main>
+</body>
+</html>

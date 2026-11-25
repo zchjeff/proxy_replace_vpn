@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -197,6 +198,12 @@ func serverRun(args []string) error {
 			time.Sleep(12 * time.Hour)
 		}
 	}()
+	// package_dir 留空会让安装包写到进程 CWD(手工跑会污染仓库,
+	// systemd 下 CWD=/ 直接失败):默认放数据目录下,须在 server.New 之前定好。
+	if cfg.Console.PackageDir == "" {
+		cfg.Console.PackageDir = filepath.Join(cfg.DataDir, "packages")
+	}
+	_ = os.MkdirAll(cfg.Console.PackageDir, 0o700)
 	srv, err := server.New(server.Config{
 		Listen:     cfg.Listen,
 		TunnelCert: sg.TunnelCert,
@@ -213,9 +220,6 @@ func serverRun(args []string) error {
 	})
 	if err != nil {
 		return err
-	}
-	if cfg.Console.PackageDir != "" {
-		_ = os.MkdirAll(cfg.Console.PackageDir, 0o700)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

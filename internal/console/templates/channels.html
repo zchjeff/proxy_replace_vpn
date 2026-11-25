@@ -42,11 +42,13 @@
 <div class="card">
   <h2>云级 allowed 白名单(签名配置的内容)</h2>
   {{range .Clouds}}
+  {{$pol := index $.Policies .ID}}
   <form method="post" action="/policy" class="row" style="margin-bottom:6px">
     <b style="width:120px">{{.Display}}</b>
     <input type="hidden" name="cloud" value="{{.ID}}">
-    <input name="cidrs" placeholder="10.0.0.0/8,172.16.0.0/12" style="flex:1">
-    <input name="ports" placeholder="3306,6379,22" style="width:180px">
+    <input name="cidrs" value="{{range $i, $c := $pol.AllowedCIDRs}}{{if $i}},{{end}}{{$c}}{{end}}" placeholder="10.0.0.0/8,172.16.0.0/12" style="flex:1">
+    <input name="ports" value="{{range $i, $n := $pol.AllowedPorts}}{{if $i}},{{end}}{{$n}}{{end}}" placeholder="3306,6379,22" style="width:180px">
+    <label class="row" style="gap:4px" title="仅当要把非空白名单清成空时需要勾选,防误清空"><input type="checkbox" name="confirm_clear" value="1"> 确认清空</label>
     <button class="ghost">保存</button>
   </form>
   {{end}}

@@ -1,9 +1,9 @@
 //go:build !agent && !client
 
-// Package console:ZZ 控制台(SSR,单二进制内嵌模板)。页面:S1 登录、
-// S2 总览(云+agent 状态)、S3 agent 详情/安装包、S4 通道(新增/编辑/
-// 预检)、S5 通道详情(会话/配置验签/留痕)、S6 删除、S7 授权组、
-// S8 用户、S9 连接日志、S10 操作留痕、S11 云登记表、下载页。
+// Package console:ZZ 控制台(SSR,单二进制内嵌模板)。页面编号同 ui/prototype.html:
+// S1 登录、S2 总览(云+agent 状态)、S3 通道列表、S4 新增/编辑通道(预检三分支)、
+// S5 通道详情(会话/配置验签/留痕)、S6 删除、S7 授权组、S8 连接日志与操作留痕、
+// S9 agent 详情与四层防护(生成安装包)、S10 下载、S11 云登记表、另有用户管理页。
 package console
 
 import (
@@ -64,9 +64,14 @@ type Console struct {
 type session struct {
 	user      string
 	expiresAt time.Time
+	lastSeen  time.Time
 }
 
-const sessionTTL = 12 * time.Hour
+const (
+	sessionTTL = 12 * time.Hour
+	// idleTTL:PROJECT 约定「控制台 15 分钟无操作锁屏」,超时后需重新登录。
+	idleTTL = 15 * time.Minute
+)
 
 // New 构造控制台。
 func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, pkgDir string, logger *slog.Logger) (*Console, error) {
@@ -140,7 +145,7 @@ func (c *Console) newSession(user string) (string, error) {
 	}
 	tok := base64.RawURLEncoding.EncodeToString(b)
 	c.mu.Lock()
-	c.sessions[tok] = &session{user: user, expiresAt: time.Now().Add(sessionTTL)}
+	c.sessions[tok] = &session{user: user, expiresAt: time.Now().Add(sessionTTL), lastSeen: time.Now()}
 	// 顺手清理过期
 	for k, s := range c.sessions {
 		if time.Now().After(s.expiresAt) {
@@ -158,7 +163,13 @@ func (c *Console) sessionUser(r *http.Request) (string, bool) {
 	}
 	c.mu.Lock()
 	s, ok := c.sessions[ck.Value]
-	valid := ok && time.Now().Before(s.expiresAt)
+	now := time.Now()
+	valid := ok && now.Before(s.expiresAt) && now.Sub(s.lastSeen) < idleTTL
+	if valid {
+		s.lastSeen = now
+	} else if ok {
+		delete(c.sessions, ck.Value) // 绝对过期或空闲超时,立即作废
+	}
 	c.mu.Unlock()
 	if !valid {
 		return "", false
@@ -196,13 +207,18 @@ func (c *Console) render(w http.ResponseWriter, page string, data map[string]any
 }
 
 func (c *Console) flash(w http.ResponseWriter, msg string) {
-	http.SetCookie(w, &http.Cookie{Name: "zzflash", Value: msg, Path: "/", MaxAge: 30})
+	// cookie value 只允许 ASCII,Go 会把中文等非 ASCII 字节整个剥掉导致消息残缺;
+	// 写入前 QueryEscape,读回时还原。
+	http.SetCookie(w, &http.Cookie{Name: "zzflash", Value: url.QueryEscape(msg), Path: "/", MaxAge: 30})
 }
 
 func (c *Console) readFlash(r *http.Request) string {
 	ck, err := r.Cookie("zzflash")
 	if err != nil {
 		return ""
+	}
+	if v, err := url.QueryUnescape(ck.Value); err == nil {
+		return v
 	}
 	return ck.Value
 }
@@ -337,9 +353,9 @@ func (c *Console) doChannelNew(w http.ResponseWriter, r *http.Request, user stri
 	if idle <= 0 {
 		idle = 1800
 	}
-	channels, _ := c.st.ListChannels(ctx)
+	channels, _ := c.st.ListChannelsAll(ctx)
 	if cid == "" {
-		cid = nextChannelID(channels, cloud) // 建议由系统分配,不手填
+		cid = nextChannelID(channels, cloud) // 建议由系统分配,不手填;含已删通道,避免分配出被软删占用的 ID
 	}
 	if msg := channelPrefixErr(cloud, cid, name); msg != "" {
 		c.flash(w, msg)
@@ -434,6 +450,16 @@ func (c *Console) doCloudNew(w http.ResponseWriter, r *http.Request, user string
 		c.flash(w, "云标识必须小写字母开头、1-8 位字母数字(如 a、b、c1)")
 		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
 		return
+	}
+	// 拦截重复登记:否则同 id 再登记会静默覆盖已有显示名与 cap 网段。
+	if clouds, cerr := c.st.ListClouds(ctx); cerr == nil {
+		for _, cl := range clouds {
+			if cl.ID == id {
+				c.flash(w, "云 "+id+" 已登记,拒绝重复登记(重复会覆盖显示名与 cap);如需变更请先用 CLI 确认影响")
+				http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+				return
+			}
+		}
 	}
 	if display == "" {
 		display = id
@@ -692,6 +718,14 @@ func (c *Console) doPolicy(w http.ResponseWriter, r *http.Request, user string) 
 		c.flash(w, "云不存在: "+cloud)
 		http.Redirect(w, r, "/channels", http.StatusSeeOther)
 		return
+	}
+	// 防误清空:非空白名单被空表单静默清空是数据丢失事故,必须显式勾选「确认清空」。
+	if len(cidrs) == 0 && len(ports) == 0 && formValue(r, "confirm_clear") == "" {
+		if cur, err := c.st.GetCloudPolicy(ctx, cloud); err == nil && (len(cur.AllowedCIDRs) > 0 || len(cur.AllowedPorts) > 0) {
+			c.flash(w, "检测到空提交且当前白名单非空:为防误清空未保存;确认要清空请勾选「确认清空」后再保存")
+			http.Redirect(w, r, "/channels", http.StatusSeeOther)
+			return
+		}
 	}
 	if capSet, err := policy.New(cloudRow.CapCIDRs, nil); err == nil && !capSet.Empty() {
 		if allowed, err := policy.New(cidrs, ports); err == nil && !policy.CIDRSubset(allowed, capSet) {

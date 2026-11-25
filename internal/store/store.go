@@ -349,19 +349,18 @@ func (s *Store) SetCloudPolicy(ctx context.Context, cloudID string, p CloudPolic
 // ---- agent ----
 
 func (s *Store) UpsertAgent(ctx context.Context, cloudID, name, endpoint, certFP string) (int64, error) {
-	res, err := s.db.ExecContext(ctx,
+	if _, err := s.db.ExecContext(ctx,
 		`INSERT INTO agents (cloud_id, name, endpoint, cert_fp, created_at) VALUES (?,?,?,?,?)
 		 ON CONFLICT(cloud_id) DO UPDATE SET name=excluded.name, endpoint=excluded.endpoint, cert_fp=excluded.cert_fp`,
-		cloudID, name, endpoint, certFP, now())
-	if err != nil {
+		cloudID, name, endpoint, certFP, now()); err != nil {
 		return 0, err
 	}
-	if id, err := res.LastInsertId(); err == nil && id > 0 {
-		return id, nil
-	}
+	// 同 UpsertGroup:DO UPDATE 不保证 LastInsertId 有效,一律按 cloud_id 回查。
 	var id int64
-	err = s.db.QueryRowContext(ctx, `SELECT id FROM agents WHERE cloud_id=?`, cloudID).Scan(&id)
-	return id, err
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM agents WHERE cloud_id=?`, cloudID).Scan(&id); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
@@ -397,15 +396,25 @@ func (s *Store) UpdateAgentConfigState(ctx context.Context, agentID int64, appli
 
 // ---- 通道 ----
 
-// ErrChannelIDReserved:软删后的通道名永久禁复用。
-var ErrChannelIDReserved = errors.New("store: channel_id 已被删除通道占用,永久不可复用")
+// ErrChannelIDReserved / ErrChannelNameReserved:软删后的通道 ID 与通道名都永久禁复用。
+var (
+	ErrChannelIDReserved   = errors.New("store: channel_id 已被删除通道占用,永久不可复用")
+	ErrChannelNameReserved = errors.New("store: 通道名已被删除通道占用,永久不可复用")
+)
 
 func (s *Store) UpsertChannel(ctx context.Context, ch *Channel) error {
-	// 软删通道占名
+	// 软删通道占名:channel_id 与名称都永久占用
 	var deleted sql.NullInt64
 	err := s.db.QueryRowContext(ctx, `SELECT deleted_at FROM channels WHERE channel_id=?`, ch.ChannelID).Scan(&deleted)
 	if err == nil && deleted.Valid {
 		return ErrChannelIDReserved
+	}
+	if !errors.Is(err, sql.ErrNoRows) && err != nil {
+		return err
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT deleted_at FROM channels WHERE name=?`, ch.Name).Scan(&deleted)
+	if err == nil && deleted.Valid {
+		return ErrChannelNameReserved
 	}
 	if !errors.Is(err, sql.ErrNoRows) && err != nil {
 		return err
@@ -446,6 +455,26 @@ const channelCols = `id, channel_id, cloud_id, name, proto, target, max_sessions
 func (s *Store) ListChannels(ctx context.Context) ([]Channel, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+channelCols+` FROM channels WHERE deleted_at IS NULL ORDER BY channel_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Channel
+	for rows.Next() {
+		ch, err := scanChannel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *ch)
+	}
+	return out, rows.Err()
+}
+
+// ListChannelsAll 含软删通道,供 channel_id 自动分配求最大编号,
+// 保证自动分配永远避开被软删占用的 ID。
+func (s *Store) ListChannelsAll(ctx context.Context) ([]Channel, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+channelCols+` FROM channels ORDER BY channel_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -529,19 +558,18 @@ func (s *Store) ListChannelsForCloud(ctx context.Context, cloudID string) ([]Cha
 // ---- 用户 / 组 / 授权 ----
 
 func (s *Store) UpsertUser(ctx context.Context, name, passwordHash string) (int64, error) {
-	res, err := s.db.ExecContext(ctx,
+	if _, err := s.db.ExecContext(ctx,
 		`INSERT INTO users (name, password_hash, created_at) VALUES (?,?,?)
 		 ON CONFLICT(name) DO UPDATE SET password_hash=excluded.password_hash, status='active'`,
-		name, passwordHash, now())
-	if err != nil {
+		name, passwordHash, now()); err != nil {
 		return 0, err
 	}
-	if id, _ := res.LastInsertId(); id > 0 {
-		return id, nil
-	}
+	// 同 UpsertGroup:DO UPDATE 不保证 LastInsertId 有效,一律按 name 回查。
 	var id int64
-	err = s.db.QueryRowContext(ctx, `SELECT id FROM users WHERE name=?`, name).Scan(&id)
-	return id, err
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM users WHERE name=?`, name).Scan(&id); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 func (s *Store) UserByName(ctx context.Context, name string) (*User, error) {
@@ -618,17 +646,17 @@ func (s *Store) SetTOTP(ctx context.Context, userID int64, secret string) error 
 }
 
 func (s *Store) UpsertGroup(ctx context.Context, name string) (int64, error) {
-	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO groups (name) VALUES (?) ON CONFLICT(name) DO NOTHING`, name)
-	if err != nil {
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO groups (name) VALUES (?) ON CONFLICT(name) DO NOTHING`, name); err != nil {
 		return 0, err
 	}
-	if id, _ := res.LastInsertId(); id > 0 {
-		return id, nil
-	}
+	// ON CONFLICT DO NOTHING 命中冲突时不产生新 rowid,LastInsertId 会返回本连接
+	// 上一条 INSERT 的陈旧值(长驻进程必然拿到错的 id):一律按 name 回查。
 	var id int64
-	err = s.db.QueryRowContext(ctx, `SELECT id FROM groups WHERE name=?`, name).Scan(&id)
-	return id, err
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM groups WHERE name=?`, name).Scan(&id); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 func (s *Store) AddUserToGroup(ctx context.Context, userID, groupID int64) error {
@@ -643,10 +671,20 @@ func (s *Store) Grant(ctx context.Context, groupID int64, channelRowID int64) er
 	return err
 }
 
+// ErrGrantNotFound:取消授权时该组并没有这条授权(可能已被取消过)。
+var ErrGrantNotFound = errors.New("store: 该组没有此通道授权(可能已取消)")
+
 func (s *Store) Revoke(ctx context.Context, groupID int64, channelRowID int64) error {
-	_, err := s.db.ExecContext(ctx,
+	res, err := s.db.ExecContext(ctx,
 		`DELETE FROM grants WHERE group_id=? AND channel_id=?`, groupID, channelRowID)
-	return err
+	if err != nil {
+		return err
+	}
+	// 删 0 行也返回 nil 会让 UI 在授权仍在时假报「已取消」,必须显式报错。
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrGrantNotFound
+	}
+	return nil
 }
 
 // Group 是授权组。

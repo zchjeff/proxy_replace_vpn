@@ -190,7 +190,8 @@ func (srv *Server) BuildAgentPackage(cloudID, name, listen string) (token, archi
 	if err := srv.st.SavePackage(context.Background(), agentID, tokenHash, pkg.ArchivePath, pkg.ManifestSHA, time.Now().Add(24*time.Hour).Unix()); err != nil {
 		return "", "", "", err
 	}
-	_ = srv.st.Log(context.Background(), "server", "agent.package", cloudID, filepath.Base(pkg.ArchivePath))
+	// 审计只由调用方记(控制台记 actor=管理员,CLI 记自己的),这里不重复写,
+	// 否则一次生成安装包会出现两条审计行。
 	srv.cfg.Notify.Info("package", "为云 "+cloudID+" 生成了 agent 安装包")
 	return token, pkg.ArchivePath, pkg.ManifestSHA, nil
 }
