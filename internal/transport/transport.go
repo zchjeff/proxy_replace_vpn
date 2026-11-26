@@ -98,6 +98,22 @@ func (p Pin) Colons() string {
 
 func (p Pin) String() string { return string(p) }
 
+// VerifyPeerPins 是证书轮换期使用的双指纹校验:新旧任一匹配即放行。
+func VerifyPeerPins(pins []Pin) func([][]byte, [][]*x509.Certificate) error {
+	return func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+		if len(rawCerts) == 0 {
+			return fmt.Errorf("transport: peer presented no certificate")
+		}
+		got := Fingerprint(rawCerts[0])
+		for _, p := range pins {
+			if p != "" && got == p {
+				return nil
+			}
+		}
+		return fmt.Errorf("transport: peer certificate fingerprint mismatch (got %s)", got.Colons())
+	}
+}
+
 // VerifyPeerPin 返回 crypto/tls 的 VerifyPeerCertificate 回调:要求对端
 // 叶子证书指纹与 pin 完全一致。配合 RequireAnyClientCert / InsecureSkipVerify
 // 使用——身份完全由指纹决定,不引入 CA 信任。

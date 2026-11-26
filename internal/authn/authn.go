@@ -1,7 +1,7 @@
 //go:build !agent && !client
 
 // Package authn:密码哈希(Argon2id)、opaque token、登录限速锁定、
-// TOTP、设备证书(Ed25519 自建 CA 签发/校验)。
+// 设备证书(Ed25519 自建 CA 签发/校验)。
 package authn
 
 import (
@@ -22,8 +22,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pquerna/otp"
-	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/argon2"
 
 	"zz/internal/store"
@@ -159,25 +157,6 @@ func (l *Limiter) Success(key string) {
 // Reset 解除某账号的失败计数与锁定(S7 管理员解锁)。
 func (l *Limiter) Reset(key string) {
 	l.Success(key)
-}
-
-// ---- TOTP ----
-
-// GenerateTOTP 生成 base32 secret(控制台管理员二次验证)。
-func GenerateTOTP() (string, error) {
-	key, err := totp.Generate(totp.GenerateOpts{Issuer: "zz", AccountName: "console", Period: 30, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1})
-	if err != nil {
-		return "", err
-	}
-	return key.Secret(), nil
-}
-
-// ValidateTOTP 校验一次性验证码(±1 窗口)。
-func ValidateTOTP(secret, code string) bool {
-	if secret == "" || code == "" {
-		return false
-	}
-	return totp.Validate(code, secret)
 }
 
 // ---- 设备证书 CA ----

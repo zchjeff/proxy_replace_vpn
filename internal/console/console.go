@@ -1,6 +1,6 @@
 //go:build !agent && !client
 
-// Package console:控制台 SSR(仅管理员,TOTP 强制,15 分钟空闲锁)。
+// Package console:控制台 SSR(仅管理员,15 分钟空闲锁)。
 package console
 
 import (
@@ -75,6 +75,10 @@ type Hooks struct {
 	KickUserChannel func(userID int64, channelID, reason string) int
 	// KickUser 断开某用户的全部会话(禁用账号时用;可为 nil)。
 	KickUser func(userID int64, reason string) int
+	// NotifyChannelRemoved 推送 channels_changed 并统计停监听确认数(可为 nil)。
+	NotifyChannelRemoved func(channelID string, affected []string, wait time.Duration) (total, confirmed int)
+	// SystemMetrics 返回 ZZ 本体指标(S9;可为 nil)。
+	SystemMetrics func() SystemMetrics
 	// SSHInstall 把已生成的安装包上传到云主机并执行 install.sh(可为 nil)。
 	SSHInstall func(req InstallRequest, archive string) ([]InstallStep, error)
 }
@@ -85,6 +89,7 @@ type LiveSession struct {
 	User      string
 	ChannelID string
 	CloudID   string
+	Source    string
 	StartedAt time.Time
 	Rx, Tx    int64
 }
@@ -104,11 +109,9 @@ type Console struct {
 }
 
 type session struct {
-	user          string
-	expiresAt     time.Time
-	lastSeen      time.Time
-	totpOK        bool
-	pendingSecret string // 首次绑定 TOTP 时本会话的临时密钥
+	user      string
+	expiresAt time.Time
+	lastSeen  time.Time
 }
 
 // New 构造控制台并解析模板。
@@ -143,9 +146,25 @@ func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, p
 			}
 			return a * 100 / b
 		},
+		"statusText": func(s string) string {
+			switch s {
+			case "online":
+				return "在线"
+			case "degraded":
+				return "异常"
+			case "pending":
+				return "等待上线"
+			case "offline":
+				return "离线"
+			case "":
+				return "等待上线"
+			default:
+				return s
+			}
+		},
 	}
-	pages := []string{"login", "totp", "dashboard", "channels", "channelform", "channeldetail",
-		"channeldelete", "clouds", "grants", "users", "useredit", "conns", "agent", "agentinstall", "download"}
+	pages := []string{"login", "dashboard", "channels", "channelform", "channeldetail",
+		"channeldelete", "channelimport", "system", "clouds", "grants", "users", "useredit", "conns", "agent", "agentinstall", "download"}
 	for _, page := range pages {
 		t, err := template.New("layout").Funcs(funcs).ParseFS(templatesFS,
 			"templates/layout.html", "templates/"+page+".html")
@@ -163,18 +182,21 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("GET /login", c.pageLogin)
 	mux.HandleFunc("POST /login", c.doLogin)
 	mux.HandleFunc("POST /logout", c.doLogout)
-	mux.HandleFunc("GET /totp/setup", c.pageTOTPSetup)
-	mux.HandleFunc("POST /totp/setup", c.doTOTPSetup)
-	mux.HandleFunc("GET /totp/verify", c.pageTOTPVerify)
-	mux.HandleFunc("POST /totp/verify", c.doTOTPVerify)
 
 	mux.HandleFunc("GET /{$}", c.auth(c.pageDashboard))
+	mux.HandleFunc("GET /system", c.auth(c.pageSystem))
+	mux.HandleFunc("POST /system/rebuild-all", c.auth(c.doSystemRebuildAll))
+	mux.HandleFunc("POST /system/probe-all", c.auth(c.doSystemProbeAll))
 	mux.HandleFunc("GET /channels", c.auth(c.pageChannels))
+	mux.HandleFunc("GET /channels/import", c.auth(c.pageChannelImport))
+	mux.HandleFunc("POST /channels/import/preview", c.auth(c.doChannelImportPreview))
+	mux.HandleFunc("POST /channels/import/apply", c.auth(c.doChannelImportApply))
 	mux.HandleFunc("GET /channels/new", c.auth(c.pageChannelNew))
 	mux.HandleFunc("POST /channels/new", c.auth(c.doChannelNew))
 	mux.HandleFunc("GET /channels/edit", c.auth(c.pageChannelEdit))
 	mux.HandleFunc("POST /channels/edit", c.auth(c.doChannelEdit))
 	mux.HandleFunc("GET /channel/{cid}", c.auth(c.pageChannelDetail))
+	mux.HandleFunc("GET /channel/{cid}/bundle", c.auth(c.channelConfigBundle))
 	mux.HandleFunc("POST /channels/toggle", c.auth(c.doChannelToggle))
 	mux.HandleFunc("POST /channels/disconnect", c.auth(c.doDisconnect))
 	mux.HandleFunc("GET /channels/delete/{cid}", c.auth(c.pageChannelDelete))
@@ -189,6 +211,7 @@ func (c *Console) Handler() http.Handler {
 
 	mux.HandleFunc("GET /grants", c.auth(c.pageGrants))
 	mux.HandleFunc("POST /grants/matrix", c.auth(c.doGrantMatrix))
+	mux.HandleFunc("POST /grants/toggle", c.auth(c.doGrantToggle))
 	mux.HandleFunc("POST /grants/new-group", c.auth(c.doGroupNew))
 	mux.HandleFunc("POST /grants/grant", c.auth(c.doGrant))
 	mux.HandleFunc("POST /grants/revoke", c.auth(c.doRevoke))
@@ -198,7 +221,6 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("GET /users/edit", c.auth(c.pageUserEdit))
 	mux.HandleFunc("POST /users/new", c.auth(c.doUserNew))
 	mux.HandleFunc("POST /users/toggle", c.auth(c.doUserToggle))
-	mux.HandleFunc("POST /users/totp", c.auth(c.doUserTOTP))
 	mux.HandleFunc("POST /users/unlock", c.auth(c.doUserUnlock))
 	mux.HandleFunc("POST /users/groups", c.auth(c.doUserGroups))
 	mux.HandleFunc("POST /users/grants", c.auth(c.doUserGrants))
@@ -215,6 +237,8 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("GET /agent/{cloud}/install", c.auth(c.pageAgentInstall))
 	mux.HandleFunc("POST /agent/{cloud}/install", c.auth(c.doAgentInstall))
 	mux.HandleFunc("POST /agent/{cloud}/package", c.auth(c.doAgentPackage))
+	mux.HandleFunc("POST /agent/{cloud}/probe", c.auth(c.doAgentProbe))
+	mux.HandleFunc("POST /agent/{cloud}/rotate", c.auth(c.doAgentRotate))
 	mux.HandleFunc("POST /rebuild/{cloud}", c.auth(c.doRebuild))
 	mux.HandleFunc("GET /download", c.auth(c.pageDownload))
 	mux.HandleFunc("GET /package/{token}", c.getPackage)
@@ -223,14 +247,14 @@ func (c *Console) Handler() http.Handler {
 
 // ---- 会话 ----
 
-func (c *Console) newSession(user string, totpOK bool) (string, error) {
+func (c *Console) newSession(user string) (string, error) {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
 	tok := base64.RawURLEncoding.EncodeToString(b)
 	c.mu.Lock()
-	c.sessions[tok] = &session{user: user, expiresAt: time.Now().Add(sessionTTL), lastSeen: time.Now(), totpOK: totpOK}
+	c.sessions[tok] = &session{user: user, expiresAt: time.Now().Add(sessionTTL), lastSeen: time.Now()}
 	for k, s := range c.sessions {
 		if time.Now().After(s.expiresAt) {
 			delete(c.sessions, k)
@@ -261,29 +285,11 @@ func (c *Console) current(r *http.Request) (*session, string, bool) {
 	return s, s.user, true
 }
 
-// sessionUser 兼容旧调用:已通过 TOTP 的会话才算登录。
-func (c *Console) sessionUser(r *http.Request) (string, bool) {
-	s, u, ok := c.current(r)
-	if !ok || !s.totpOK {
-		return "", false
-	}
-	return u, true
-}
-
 func (c *Console) auth(next func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s, user, ok := c.current(r)
+		_, user, ok := c.current(r)
 		if !ok {
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
-			return
-		}
-		if !s.totpOK {
-			u, _ := c.st.UserByName(r.Context(), user)
-			if u == nil || u.TOTPSecret == "" {
-				http.Redirect(w, r, "/totp/setup", http.StatusSeeOther)
-			} else {
-				http.Redirect(w, r, "/totp/verify", http.StatusSeeOther)
-			}
 			return
 		}
 		next(w, r, user)
@@ -325,7 +331,7 @@ func formValue(r *http.Request, key string) string {
 	return strings.TrimSpace(r.FormValue(key))
 }
 
-// ---- 登录 / TOTP ----
+// ---- 登录 ----
 
 func (c *Console) pageLogin(w http.ResponseWriter, r *http.Request) {
 	if _, _, ok := c.current(r); ok {
@@ -359,24 +365,9 @@ func (c *Console) doLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = c.st.SetUserLastLogin(ctx, u.ID)
 	_ = c.st.Log(ctx, u.Name, "console.login", "console", "")
-	code := formValue(r, "totp")
-	switch {
-	case u.TOTPSecret == "":
-		tok, _ := c.newSession(u.Name, false)
-		c.setSessionCookie(w, tok)
-		http.Redirect(w, r, "/totp/setup", http.StatusSeeOther)
-	case authn.ValidateTOTP(u.TOTPSecret, code):
-		tok, _ := c.newSession(u.Name, true)
-		c.setSessionCookie(w, tok)
-		http.Redirect(w, r, "/", http.StatusSeeOther)
-	default:
-		tok, _ := c.newSession(u.Name, false)
-		c.setSessionCookie(w, tok)
-		if code != "" {
-			c.flash(w, "动态码错误")
-		}
-		http.Redirect(w, r, "/totp/verify", http.StatusSeeOther)
-	}
+	tok, _ := c.newSession(u.Name)
+	c.setSessionCookie(w, tok)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (c *Console) setSessionCookie(w http.ResponseWriter, tok string) {
@@ -396,123 +387,6 @@ func (c *Console) doLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: "zzsess", Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
-}
-
-func (c *Console) pageTOTPSetup(w http.ResponseWriter, r *http.Request) {
-	s, user, ok := c.current(r)
-	if !ok {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	}
-	u, _ := c.st.UserByName(r.Context(), user)
-	if u == nil {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	}
-	if u.TOTPSecret != "" {
-		http.Redirect(w, r, "/totp/verify", http.StatusSeeOther)
-		return
-	}
-	if s.pendingSecret == "" {
-		secret, err := authn.GenerateTOTP()
-		if err != nil {
-			http.Error(w, "生成 TOTP 失败", http.StatusInternalServerError)
-			return
-		}
-		c.mu.Lock()
-		s.pendingSecret = secret
-		c.mu.Unlock()
-	}
-	c.mu.Lock()
-	secret := s.pendingSecret
-	c.mu.Unlock()
-	c.render(w, "totp", map[string]any{
-		"User": user, "Mode": "setup", "Secret": secret,
-		"Otpauth": "otpauth://totp/zz:" + user + "?secret=" + secret + "&issuer=zz",
-		"Flash":   c.readFlash(r),
-	})
-}
-
-func (c *Console) doTOTPSetup(w http.ResponseWriter, r *http.Request) {
-	s, user, ok := c.current(r)
-	if !ok {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	}
-	c.mu.Lock()
-	secret := s.pendingSecret
-	c.mu.Unlock()
-	if secret == "" || !authn.ValidateTOTP(secret, formValue(r, "code")) {
-		c.flash(w, "动态码不正确,请用认证器 App 重新输入")
-		http.Redirect(w, r, "/totp/setup", http.StatusSeeOther)
-		return
-	}
-	u, _ := c.st.UserByName(r.Context(), user)
-	if u == nil {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	}
-	if err := c.st.SetTOTP(r.Context(), u.ID, secret); err != nil {
-		c.flash(w, "保存 TOTP 失败: "+err.Error())
-		http.Redirect(w, r, "/totp/setup", http.StatusSeeOther)
-		return
-	}
-	c.mu.Lock()
-	s.totpOK = true
-	s.pendingSecret = ""
-	c.mu.Unlock()
-	_ = c.st.Log(r.Context(), user, "console.totp.setup", "console", "")
-	http.Redirect(w, r, "/", http.StatusSeeOther)
-}
-
-func (c *Console) pageTOTPVerify(w http.ResponseWriter, r *http.Request) {
-	_, user, ok := c.current(r)
-	if !ok {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	}
-	u, _ := c.st.UserByName(r.Context(), user)
-	if u == nil {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	}
-	if u.TOTPSecret == "" {
-		http.Redirect(w, r, "/totp/setup", http.StatusSeeOther)
-		return
-	}
-	c.render(w, "totp", map[string]any{"User": user, "Mode": "verify", "Flash": c.readFlash(r)})
-}
-
-func (c *Console) doTOTPVerify(w http.ResponseWriter, r *http.Request) {
-	s, user, ok := c.current(r)
-	if !ok {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	}
-	u, _ := c.st.UserByName(r.Context(), user)
-	if u == nil || u.TOTPSecret == "" {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	}
-	if !authn.ValidateTOTP(u.TOTPSecret, formValue(r, "code")) {
-		c.flash(w, "动态码不正确")
-		http.Redirect(w, r, "/totp/verify", http.StatusSeeOther)
-		return
-	}
-	c.mu.Lock()
-	s.totpOK = true
-	c.mu.Unlock()
-	_ = c.st.Log(r.Context(), user, "console.totp.verify", "console", "")
-	http.Redirect(w, r, "/", http.StatusSeeOther)
-}
-
-// elevationOK 校验提权白名单所需的 TOTP。
-func (c *Console) elevationOK(r *http.Request, user string) bool {
-	u, _ := c.st.UserByName(r.Context(), user)
-	if u == nil || u.TOTPSecret == "" {
-		return false
-	}
-	return authn.ValidateTOTP(u.TOTPSecret, formValue(r, "totp"))
 }
 
 // ---- 通用辅助 ----
@@ -549,7 +423,7 @@ func nextChannelID(channels []store.Channel, cloudID string) string {
 
 // precheckTarget 落实 S4 预检三分支:
 // ① 已放行 → 直接保存
-// ② 端口/ IP 不在 allowed 但在 cap 内 → 勾选「一键提升」+ TOTP 后保存
+// ② 端口/ IP 不在 allowed 但在 cap 内 → 勾选「一键提升」后保存
 // ③ IP 超出云登记表 cap → 只能上机改(zz agent cap set),拒绝
 func (c *Console) precheckTarget(ctx context.Context, actor, cloudID, target string, elevate bool) (notes []string, deny string) {
 	host, port, err := policy.ParseTarget(target)
@@ -577,7 +451,7 @@ func (c *Console) precheckTarget(ctx context.Context, actor, cloudID, target str
 		}
 		if !allowed.ContainsIP(ip) {
 			if !elevate {
-				return nil, fmt.Sprintf("target IP %s 不在 allowed_cidrs 内:勾选「一键提升白名单」并输入 TOTP 后将把 %s/32 加入该云白名单", host, host)
+				return nil, fmt.Sprintf("target IP %s 不在 allowed_cidrs 内:勾选「一键提升白名单」后将把 %s/32 加入该云白名单", host, host)
 			}
 			pol.AllowedCIDRs = append(pol.AllowedCIDRs, host+"/32")
 			notes = append(notes, "已把 "+host+"/32 加入 allowed_cidrs")
@@ -585,7 +459,7 @@ func (c *Console) precheckTarget(ctx context.Context, actor, cloudID, target str
 	}
 	if !allowed.ContainsPort(port) {
 		if !elevate {
-			return nil, fmt.Sprintf("端口 %d 不在 allowed_ports 内:勾选「一键提升白名单」并输入 TOTP 后将把端口加入该云白名单", port)
+			return nil, fmt.Sprintf("端口 %d 不在 allowed_ports 内:勾选「一键提升白名单」后将把端口加入该云白名单", port)
 		}
 		pol.AllowedPorts = append(pol.AllowedPorts, port)
 		notes = append(notes, fmt.Sprintf("已把端口 %d 加入 allowed_ports(新后端还需在安全组出方向放行该 IP:端口)", port))

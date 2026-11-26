@@ -3,10 +3,17 @@
 <p class="sub">删除是反向收敛:先撤授权,再停监听,断开存量,最后下发删除配置。删除后通道名与 channel_id 永久占用,日志保留。</p>
 
 <div class="stepper">
+  {{if .Done}}
   <div class="step on"><b>1 撤授权</b>组与个人授权</div>
   <div class="step on"><b>2 停监听</b>不再接受新连接</div>
   <div class="step on"><b>3 断存量</b>当前 {{.Live}} 条会话</div>
   <div class="step on"><b>4 下发删除</b>agent 删除配置</div>
+  {{else}}
+  <div class="step on"><b>1 撤授权</b>组与个人授权</div>
+  <div class="step"><b>2 停监听</b>不再接受新连接</div>
+  <div class="step"><b>3 断存量</b>当前 {{.Live}} 条会话</div>
+  <div class="step"><b>4 下发删除</b>agent 删除配置</div>
+  {{end}}
 </div>
 
 <div class="grid side">
@@ -20,16 +27,26 @@
       <div class="k">实时会话</div><div>{{.Live}} 条(删除时全部断开)</div>
     </div>
     {{if .Live}}<div class="danger-box" style="margin-top:14px">当前仍有 {{.Live}} 条会话在传输。删除会立即断开它们,客户端对应监听口会收到 RST。</div>{{end}}
-    <div class="notice">允许带会话删除;未确认的客户端会在下次心跳收到配置并停止监听,不影响删除结果。</div>
+    <div class="notice">允许带会话删除;第 2 步未被确认的客户端列入待跟进,删除流程继续,不因个别客户端卡住。</div>
   </div>
 
   <div>
     {{if .Done}}
     <div class="card">
       <h2>执行结果</h2>
-      {{range .Results}}
-      <div class="check {{if .OK}}ok{{else}}no{{end}}"><span class="dot"></span><div><b>{{.Label}}</b><div class="detail">{{.Detail}}</div></div></div>
-      {{end}}
+      <table>
+        <thead><tr><th>步骤</th><th>动作</th><th>影响面</th><th>结果</th></tr></thead>
+        <tbody>
+        {{range .Results}}
+          <tr>
+            <td><b>{{.Step}}</b></td>
+            <td>{{.Label}}</td>
+            <td class="hint">{{.Impact}}</td>
+            <td><span class="chip {{.Tone}}">{{.Result}}</span></td>
+          </tr>
+        {{end}}
+        </tbody>
+      </table>
       <a class="btn" href="/channels" style="margin-top:12px">返回通道列表</a>
     </div>
     {{else}}

@@ -98,8 +98,8 @@ func VerifyBlob(blob, sig []byte, pub ed25519.PublicKey, prevVersion uint64, cap
 	}
 	if prevVersion == 0 {
 		// 首包无前置版本要求
-	} else if p.Version <= prevVersion {
-		return nil, &VerifyError{Step: "version", Detail: fmt.Sprintf("version %d not greater than current %d (rollback rejected)", p.Version, prevVersion)}
+	} else if p.Version < prevVersion {
+		return nil, &VerifyError{Step: "version", Detail: fmt.Sprintf("version %d older than current %d (rollback rejected)", p.Version, prevVersion)}
 	}
 	if p.Cloud == "" {
 		return nil, &VerifyError{Step: "cloud", Detail: "cloud is empty"}

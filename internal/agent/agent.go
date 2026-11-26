@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"zz/internal/config"
@@ -41,6 +42,9 @@ type Agent struct {
 
 	sessMu  sync.Mutex
 	streams map[*streamSess]struct{} // 存活 TCP 通道会话(通道停用断存量用)
+
+	backendAttempts atomic.Int64
+	backendFailures atomic.Int64
 
 	tunMu   sync.Mutex
 	tunnels map[string]*tunnel
@@ -305,6 +309,21 @@ func (a *Agent) handleConfigPush(tun *tunnel, s transport.Stream, env *proto.Env
 		tun.sendAlarm(a.logger, 0, "config verify failed: "+err.Error())
 		return
 	}
+	// 同版本重推是幂等的(agent 重启/服务端重连都会发生):校验内容一致后
+	// 直接 ACK,不再落盘/热加载,也不上报 alarm。同版本不同内容视为冲突拒绝。
+	if prev != 0 && pkg.Version == prev {
+		sum := config.SumHex(push.Blob)
+		if sum != a.currentSum() {
+			msg := fmt.Sprintf("config version %d reused with different content", pkg.Version)
+			a.logger.Error("config push rejected", "version", push.Version, "err", msg)
+			ack(proto.ConfigAck{OK: false, Msg: msg})
+			tun.sendAlarm(a.logger, 0, msg)
+			return
+		}
+		a.logger.Info("config already applied", "version", pkg.Version)
+		ack(proto.ConfigAck{OK: true, Version: pkg.Version, ConfigSha256: sum})
+		return
+	}
 	if err := a.store.Store(pkg.Version, push.Blob, push.Sig); err != nil {
 		a.logger.Error("config store failed", "version", pkg.Version, "err", err)
 		ack(proto.ConfigAck{OK: false, Msg: "store: " + err.Error()})
@@ -418,6 +437,8 @@ func (a *Agent) stats() proto.Stats {
 	a.tunMu.Unlock()
 	st.Streams = streams
 	st.Backends = streams + udp
+	st.BackendAttempts = a.backendAttempts.Load()
+	st.BackendFailures = a.backendFailures.Load()
 
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)

@@ -88,6 +88,7 @@ type CloudView struct {
 type ListenAck struct {
 	ChannelID string `json:"channel_id"`
 	OK        bool   `json:"ok"`
+	Port      int    `json:"port,omitempty"`
 	Code      uint16 `json:"code,omitempty"`
 	Msg       string `json:"msg,omitempty"`
 }
@@ -122,14 +123,16 @@ type StatsReq struct{}
 
 // Stats agent 上报的状态(PROJECT.md「进程与运维」清单)。
 type Stats struct {
-	FD            int    `json:"fd"`
-	MemKB         int64  `json:"mem_kb"`
-	Streams       int    `json:"streams"`
-	Backends      int    `json:"backends"`
-	RTTms         int64  `json:"rtt_ms,omitempty"`
-	ConfigVersion uint64 `json:"config_version,omitempty"`
-	ConfigSha256  string `json:"config_sha256,omitempty"`
-	UptimeS       int64  `json:"uptime_s"`
+	FD              int    `json:"fd"`
+	MemKB           int64  `json:"mem_kb"`
+	Streams         int    `json:"streams"`
+	Backends        int    `json:"backends"`
+	RTTms           int64  `json:"rtt_ms,omitempty"`
+	ConfigVersion   uint64 `json:"config_version,omitempty"`
+	ConfigSha256    string `json:"config_sha256,omitempty"`
+	UptimeS         int64  `json:"uptime_s"`
+	BackendAttempts int64  `json:"backend_attempts,omitempty"`
+	BackendFailures int64  `json:"backend_failures,omitempty"`
 }
 
 // UDPOpen 在 ZZ↔agent 控制流上建立 UDP 会话(sid 由 ZZ 分配,agent 侧

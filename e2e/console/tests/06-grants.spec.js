@@ -35,9 +35,8 @@ test('新建组并给 dev 勾选 web 通道', async ({ page }) => {
 
   const cell = await matrixCell(page, 'dev', 'cloud1-web');
   await expect(cell).not.toBeChecked();
-  await cell.check();
-  await page.click('button:has-text("应用矩阵变更")');
-  await expectFlash(page, '授权矩阵已更新');
+  await Promise.all([page.waitForNavigation(), cell.check()]);
+  await expectFlash(page, /已授权组 dev → ch-cloud1-web/);
   await page.goto('/grants');
   await expect(await matrixCell(page, 'dev', 'cloud1-web')).toBeChecked();
 });
@@ -52,9 +51,9 @@ test('用户矩阵页与授权页一致', async ({ page }) => {
 test('取消勾选即撤权并留痕', async ({ page }) => {
   await goto(page, '/grants', '授权矩阵');
   const cell = await matrixCell(page, 'dev', 'cloud1-web');
-  await cell.uncheck();
-  await page.click('button:has-text("应用矩阵变更")');
-  await expectFlash(page, '授权矩阵已更新');
+  page.once('dialog', d => d.accept());
+  await Promise.all([page.waitForNavigation(), cell.uncheck()]);
+  await expectFlash(page, /已撤销组 dev → ch-cloud1-web/);
   await page.goto('/conns?tab=audit');
   await expect(page.locator('body')).toContainText('grant.revoke');
 });

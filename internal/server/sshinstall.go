@@ -17,7 +17,7 @@ import (
 
 // SSHInstall 把已生成的安装包上传到云主机并执行 install.sh。
 //
-// 安全边界:只在管理员显式提交、且已通过 TOTP 校验后调用;密码/私钥只在本
+// 安全边界:只在管理员显式提交后调用;密码/私钥只在本
 // 函数内存里存在,不落库、不写日志。安装完成后 22 端口即可关闭——agent 的
 // 数据面只依赖 443(ZZ 主动拨入),不需要 SSH 常驻。
 func (srv *Server) SSHInstall(req console.InstallRequest, archive string) ([]console.InstallStep, error) {
@@ -100,21 +100,22 @@ func (srv *Server) SSHInstall(req console.InstallRequest, archive string) ([]con
 	add("上传安装包", fmt.Sprintf("%s/pkg.tgz (%d 字节)", req.Dir, len(data)), true)
 
 	installCmd := "set -e\ncd " + shellQuote(req.Dir) + "\ntar xzf pkg.tgz\n" +
-		"if [ \"$(id -u)\" -eq 0 ]; then bash ./install.sh; else sudo -n bash ./install.sh; fi"
+		"if [ \"$(id -u)\" -eq 0 ]; then sh ./install.sh; else sudo -n sh ./install.sh; fi"
 	out, err := sshRun(client, installCmd, nil)
 	if err != nil {
 		return fail("执行 install.sh", fmt.Errorf("%v: %s", err, tail(out, 4000)))
 	}
-	add("执行 install.sh", "二进制校验、证书安装、systemd 启动完成", true)
+	add("执行 install.sh", "二进制校验、证书就位 /etc/zz、镜像构建、compose 拉起完成", true)
 
-	// install.sh 会把 agent_id / 指纹打印出来;再独立确认一次服务状态。
-	verify := "systemctl is-active zz-agent; " +
+	// install.sh 会把 agent_id / 指纹打印出来;再独立确认一次容器状态
+	// (selfcheck 在新容器入口内执行,未全绿容器不会保持 running)。
+	verify := "cd /opt/zz-agent && docker compose ps zz-agent; " +
 		"sed -n 's/.*\"agent_id\": *\"\\([^\"]*\\)\".*/agent_id=\\1/p; s/.*\"cert_fp\": *\"\\([^\"]*\\)\".*/fingerprint=\\1/p' /etc/zz/manifest.json"
 	vout, verr := sshRun(client, verify, nil)
 	if verr != nil {
-		return fail("校验 agent 服务", fmt.Errorf("%v: %s", verr, tail(vout, 2000)))
+		return fail("校验 agent 容器", fmt.Errorf("%v: %s", verr, tail(vout, 2000)))
 	}
-	add("校验 agent 服务", strings.TrimSpace(vout), true)
+	add("校验 agent 容器", strings.TrimSpace(vout), true)
 
 	// 安装输出可能包含 agent_id/指纹,原样回显给管理员核对。
 	if s := lastLines(out, 12); s != "" {

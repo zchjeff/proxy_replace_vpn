@@ -240,14 +240,14 @@ func dataEcho(t *testing.T, s transport.Stream, msg string) {
 
 // harness 装配一切。
 type harness struct {
-	t          *testing.T
-	force      string
-	addr       string
-	signPriv   ed25519.PrivateKey
-	zzCert     tls.Certificate
-	agentCert  tls.Certificate
-	cancel     context.CancelFunc
-	stopEcho   func()
+	t         *testing.T
+	force     string
+	addr      string
+	signPriv  ed25519.PrivateKey
+	zzCert    tls.Certificate
+	agentCert tls.Certificate
+	cancel    context.CancelFunc
+	stopEcho  func()
 }
 
 func newHarness(t *testing.T, force string) *harness {
@@ -367,10 +367,10 @@ func (h *harness) connect() *miniZZ {
 // v1Config 构造基础配置包(ch-a-tcp/ch-a-udp/ch-max + 可选附加通道)。
 func v1Config(version uint64, tcpAddr, udpAddr string, extra ...config.Channel) *config.Package {
 	return &config.Package{
-		Cloud:        "a",
-		Version:      version,
-		IssuedAt:     time.Now(),
-		Channels:     append([]config.Channel{
+		Cloud:    "a",
+		Version:  version,
+		IssuedAt: time.Now(),
+		Channels: append([]config.Channel{
 			{ChannelID: "ch-a-tcp", Proto: "tcp", Target: tcpAddr, MaxSessions: 4, IdleTimeoutS: 300},
 			{ChannelID: "ch-a-udp", Proto: "udp", Target: udpAddr, MaxSessions: 4, IdleTimeoutS: 300},
 			{ChannelID: "ch-max", Proto: "tcp", Target: tcpAddr, MaxSessions: 1, IdleTimeoutS: 300},
@@ -505,9 +505,14 @@ func TestConfigRejects(t *testing.T) {
 		t.Fatal("tampered blob must be rejected")
 	}
 
-	// 版本回滚(同版本号重放)
+	// 同版本同内容重推是幂等的:agent 重启/服务端重连必须 ACK 而不是报回滚
+	if ack := z.push(p2, nil); !ack.OK {
+		t.Fatalf("same-version replay should ACK: %+v", ack)
+	}
+
+	// 版本回滚(v2 之后重放 v1)
 	if ack := z.push(pkg, nil); ack.OK {
-		t.Fatal("version replay must be rejected")
+		t.Fatal("version rollback must be rejected")
 	}
 
 	// 未知字段注入(cap_cidrs —— 攻击者试图本地提权)

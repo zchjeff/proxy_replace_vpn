@@ -141,7 +141,7 @@ func TestPersonalAndGroupGrants(t *testing.T) {
 func TestConnCloseReasonPersisted(t *testing.T) {
 	st, ctx := newStore(t)
 	u, ch := seedChannel(t, st, ctx)
-	id, err := st.ConnStart(ctx, u.ID, ch.ChannelID, "a")
+	id, err := st.ConnStart(ctx, u.ID, ch.ChannelID, "a", "10.8.0.23", "10.0.0.9:3306")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +154,9 @@ func TestConnCloseReasonPersisted(t *testing.T) {
 	}
 	if logs[0].CloseReason != "权限吊销" || logs[0].BytesIn != 11 || logs[0].BytesOut != 22 {
 		t.Fatalf("close reason/bytes not persisted: %+v", logs[0])
+	}
+	if logs[0].SourceAddr != "10.8.0.23" || logs[0].Target != "10.0.0.9:3306" {
+		t.Fatalf("source/target not persisted: %+v", logs[0])
 	}
 	all, err := st.ListConnLogs(ctx, 10)
 	if err != nil || len(all) != 1 || all[0].CloseReason != "权限吊销" {

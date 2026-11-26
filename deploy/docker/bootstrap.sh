@@ -98,6 +98,10 @@ build_agent_pkg() {
   test -f "$dest/agent.crt"
   test -f "$dest/agent.key"
   test -f "$dest/cap.yaml"
+  test -f "$dest/Dockerfile"
+  test -f "$dest/compose.yaml"
+  test -x "$dest/docker-entrypoint.sh"
+  test -x "$dest/install.sh"
 }
 
 build_agent_pkg a "$DATA/packages/agent-a" agent-a:443 "$PKG_A"

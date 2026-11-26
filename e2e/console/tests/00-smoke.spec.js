@@ -7,6 +7,7 @@ test.describe.configure({ mode: 'serial' });
 const PAGES = [
   ['S2-dashboard', '/', '总览'],
   ['S3-channels', '/channels', '通道'],
+  ['S3-channel-import', '/channels/import', 'YAML 导入'],
   ['S4-channel-new', '/channels/new?cloud=cloud1', '新增通道'],
   ['S4-channel-edit', '/channels/edit?cid=ch-cloud1-rds', '编辑通道'],
   ['S5-detail-sessions', '/channel/ch-cloud1-rds?tab=sessions', 'cloud1-rds'],
@@ -23,6 +24,7 @@ const PAGES = [
   ['S8-audit', '/conns?tab=audit', '日志与告警'],
   ['S8-alerts', '/conns?tab=alerts', '日志与告警'],
   ['S11-clouds', '/clouds', '云登记表'],
+  ['S9-system', '/system', '系统状态'],
   ['S9-agent', '/agent/cloud1', '演示云 · agent 与安装'],
   ['S10-agent-install', '/agent/cloud1/install', 'SSH 远程安装'],
   ['download', '/download', '下载'],

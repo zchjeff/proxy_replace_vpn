@@ -41,7 +41,7 @@ test('agent 页「重新下发」重建签名配置并提示版本', async ({ pa
 
 test('通道详情页「重新下发」同样可用', async ({ page }) => {
   await goto(page, '/channel/ch-cloud1-rds?tab=config', 'cloud1-rds');
-  await page.getByRole('button', { name: '重新下发配置' }).click();
+  await page.getByRole('button', { name: '重新下发', exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
   await expectFlash(page, /已下发配置 v|配置版本|已构建/);
 });

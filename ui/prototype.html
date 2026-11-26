@@ -275,8 +275,7 @@
           <p class="hint">管理控制台 · 生产环境</p>
           <label>管理员账号<input class="inp" value="ops-admin"></label>
           <label>密码<input class="inp" value="••••••••••"></label>
-          <label>动态验证码 TOTP<input class="inp" value="812 446"></label>
-          <div class="rowline"><span class="chip">设备证书已绑定</span><a>用备用码</a></div>
+          <div class="rowline"><span class="chip">设备证书已绑定</span></div>
           <button class="btn pri wide">登 录</button>
           <p class="tiny">连续 5 次失败锁定 10 分钟<br>员工请使用 ZZ 客户端，不要登录控制台</p>
         </div>
@@ -285,13 +284,13 @@
     <div class="notes">
       <h3>交互说明</h3>
       <ol>
-        <li>控制台<b>独立管理员账号体系</b>（不复用员工账号、不进员工目录），强制 TOTP；员工账号即使属于 admin 组也不得登录控制台。</li>
+        <li>控制台<b>独立管理员账号体系</b>（不复用员工账号、不进员工目录）；员工账号即使属于 admin 组也不得登录控制台。</li>
         <li>控制台操作属于<B>高危动作</B>，建议进入后 15 分钟无操作自动锁定，不做「记住我」。</li>
         <li>失败态：限速倒计时（"请 42s 后重试"）就地显示在按钮上方，不整页报错。</li>
       </ol>
       <h3>已定</h3>
       <ul>
-        <li>管理员账号<b>独立于员工账号</b>（不复用、不进员工目录），强制 TOTP；员工账号即使被判定为 admin 组也不得登录控制台。</li>
+        <li>管理员账号<b>独立于员工账号</b>（不复用、不进员工目录）；员工账号即使被判定为 admin 组也不得登录控制台。</li>
         <li>控制台 15 分钟无操作自动锁屏，不提供“记住我”。</li>
       </ul>
     </div>
@@ -459,7 +458,7 @@
                 </table>
                 <div class="alert" style="margin:8px 0 0;border-color:#c7d9fb;background:#f2f7ff">
                   <div>端口不在 <code>allowed_ports</code> 里不等于要重装：<b>提升白名单 → 签名下发 → ACK</b>，秒级。只有 IP 超出 cap（<code>192.168.0.0/16</code>）才必须上机改。</div>
-                  <div class="tb" style="margin:8px 0 0"><button class="btn sm" data-toast="已提升 B 云 allowed_ports：5432 · 签名下发 v43 · 等 agent ACK">提升 allowed_ports</button><span style="font-size:11px;color:#9aa1ab;align-self:center">TOTP 二次确认 + 变更留痕</span></div>
+                  <div class="tb" style="margin:8px 0 0"><button class="btn sm" data-toast="已提升 B 云 allowed_ports：5432 · 签名下发 v43 · 等 agent ACK">提升 allowed_ports</button><span style="font-size:11px;color:#9aa1ab;align-self:center">一键提升 + 变更留痕</span></div>
                 </div>
                 <div class="tb" style="margin:10px 0 0"><button class="btn pri" id="f-save">保存并下发</button><button class="btn">仅保存为草稿</button></div>
               </div>
@@ -815,7 +814,7 @@
         <li>准入由<b>隧道握手</b>承担，路由器策略路由降级为可选纵深，不做安全前提；未配置只影响“绕过尝试可见性”。</li>
         <li>控制台<b>不提供 SSH 到 agent</b> 的能力，只提供下发、查看配置包与自检——否则控制台会变成万能跳板。</li>
         <li>证书：自签 10 年，轮换走双指纹并存，观察 ≥24h 且旧指纹无握手后再删除旧指纹。</li>
-        <li>每云<b>单个 agent，不做备机</b>：<code>systemd Restart=always</code> 只兜进程级故障；整机故障该云通道全断，客户端显示「暂不可用」并给 <code>E3001</code>，不做第二台与选路。</li>
+        <li>每云<b>单个 agent，不做备机</b>：容器 <code>restart: unless-stopped</code> 只兜进程级故障；整机故障该云通道全断，客户端显示「暂不可用」并给 <code>E3001</code>，不做第二台与选路。</li>
         <li>agent 身份<b>在 ZZ 上生成</b>，安装包一次性、24h 过期、私钥打包后销毁；不搞「agent 自报 + 人抄指纹」，更不做 TOFU。</li>
       </ul>
     </div>

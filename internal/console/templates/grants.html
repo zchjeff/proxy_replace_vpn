@@ -4,7 +4,6 @@
 
 <div class="grid side">
   <div class="card" style="overflow-x:auto">
-    <form method="post" action="/grants/matrix">
       <table class="matrix">
         <thead>
           <tr><th>组 / 通道</th>{{range .Channels}}<th><a href="/channel/{{.ChannelID}}">{{.Name}}</a><div class="hint mono">{{.ChannelID}}</div></th>{{end}}</tr>
@@ -15,7 +14,14 @@
           <tr>
             <td><b>{{.Name}}</b><div class="hint">{{join .Members ", "}}</div></td>
             {{range $i, $cell := .Cells}}
-            <td><input type="checkbox" name="cell" value="{{$gid}}|{{$cell.ChannelRowID}}" {{if $cell.Checked}}checked{{end}}></td>
+            <td>
+              <form method="post" action="/grants/toggle" style="margin:0">
+                <input type="hidden" name="group_id" value="{{$gid}}">
+                <input type="hidden" name="channel_row_id" value="{{$cell.ChannelRowID}}">
+                <input type="hidden" name="want" value="0">
+                <input type="checkbox" {{if $cell.Checked}}checked{{end}} title="改动即时生效" onchange="if(this.checked){this.previousElementSibling.value='1';this.form.submit()}else{if(confirm('撤销后立即断开该组在该通道上的存量会话,确认?')){this.form.submit()}else{this.checked=true}}">
+              </form>
+            </td>
             {{end}}
           </tr>
         {{else}}
@@ -24,10 +30,8 @@
         </tbody>
       </table>
       <div class="row" style="margin-top:14px">
-        <button class="btn primary" type="submit">应用矩阵变更</button>
-        <span class="hint">取消勾选会断开该组成员在该通道上的现有会话。</span>
+        <span class="hint">勾选/取消即时生效;取消勾选会先确认,并断开该组成员在该通道上的现有会话。</span>
       </div>
-    </form>
   </div>
 
   <div>

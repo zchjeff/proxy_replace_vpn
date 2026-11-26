@@ -1,6 +1,6 @@
 //go:build !agent && !client
 
-// console 冒烟测试:登录(含 TOTP 分支)、通道页、鉴权 303。
+// console 冒烟测试:登录、通道页、鉴权 303。
 package console
 
 import (
@@ -17,25 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pquerna/otp/totp"
-
 	"zz/internal/authn"
 	"zz/internal/notify"
 	"zz/internal/signer"
 	"zz/internal/store"
 )
-
-// testTOTPSecret 是每个测试控制台管理员的固定 TOTP 密钥(测试串行执行)。
-var testTOTPSecret string
-
-func currentTOTP(t *testing.T) string {
-	t.Helper()
-	code, err := totp.GenerateCode(testTOTPSecret, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return code
-}
 
 func newTestConsole(t *testing.T) (*Console, *store.Store, string, string) {
 	t.Helper()
@@ -61,15 +47,6 @@ func newTestConsole(t *testing.T) (*Console, *store.Store, string, string) {
 	if err := st.SetAdmin(context.Background(), uid, true); err != nil {
 		t.Fatal(err)
 	}
-	// 控制台强制 TOTP:测试管理员预置密钥,登录时带动态码。
-	secret, err := authn.GenerateTOTP()
-	if err != nil {
-		t.Fatal(err)
-	}
-	testTOTPSecret = secret
-	if err := st.SetTOTP(context.Background(), uid, secret); err != nil {
-		t.Fatal(err)
-	}
 	if err := st.UpsertCloud(context.Background(), "a", "上海-A"); err != nil {
 		t.Fatal(err)
 	}
@@ -88,14 +65,9 @@ func newTestConsole(t *testing.T) (*Console, *store.Store, string, string) {
 
 func login(t *testing.T, ts *httptest.Server, user, pass string) *http.Cookie {
 	t.Helper()
-	return loginWithCode(t, ts, user, pass, currentTOTP(t))
-}
-
-func loginWithCode(t *testing.T, ts *httptest.Server, user, pass, code string) *http.Cookie {
-	t.Helper()
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.PostForm(ts.URL+"/login", map[string][]string{
-		"user": {user}, "password": {pass}, "totp": {code},
+		"user": {user}, "password": {pass},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -186,42 +158,6 @@ func TestConsoleLoginAndPages(t *testing.T) {
 	}
 }
 
-func TestConsoleTOTPRequired(t *testing.T) {
-	c, st, user, pass := newTestConsole(t)
-	ts := httptest.NewServer(c.Handler())
-	defer ts.Close()
-
-	// 已开启 TOTP:只交密码 → 会发会话,但页面被挡到 /totp/verify。
-	sess := loginWithCode(t, ts, user, pass, "")
-	if sess == nil {
-		t.Fatal("密码正确时应先发一个未完成二次验证的会话")
-	}
-	code, loc := getStatusLoc(t, ts, sess, "/")
-	if code != http.StatusSeeOther || !strings.Contains(loc, "/totp/verify") {
-		t.Fatalf("未带动态码应跳 /totp/verify, got %d %s", code, loc)
-	}
-
-	// 带正确动态码 → 正常进入。
-	sess = login(t, ts, user, pass)
-	if code, _ := getWith(t, ts, sess, "/"); code != 200 {
-		t.Fatalf("带动态码应可进入控制台, got %d", code)
-	}
-
-	// 从未设置 TOTP 的管理员:密码登录后强制去 /totp/setup,不能直接进页面。
-	u, _ := st.UserByName(context.Background(), user)
-	if err := st.SetTOTP(context.Background(), u.ID, ""); err != nil {
-		t.Fatal(err)
-	}
-	sess = loginWithCode(t, ts, user, pass, "")
-	if sess == nil {
-		t.Fatal("未设置 TOTP 时应发待绑定会话")
-	}
-	code, loc = getStatusLoc(t, ts, sess, "/")
-	if code != http.StatusSeeOther || !strings.Contains(loc, "/totp/setup") {
-		t.Fatalf("未设置 TOTP 应强制去 /totp/setup, got %d %s", code, loc)
-	}
-}
-
 // ---- S11 云登记表 / S5 通道详情 / S4 编辑+预检 ----
 
 func getWith(t *testing.T, ts *httptest.Server, sess *http.Cookie, path string) (int, string) {
@@ -255,9 +191,6 @@ func getStatusLoc(t *testing.T, ts *httptest.Server, sess *http.Cookie, path str
 
 func postWith(t *testing.T, ts *httptest.Server, sess *http.Cookie, path string, form map[string][]string) *http.Response {
 	t.Helper()
-	if _, ok := form["totp"]; !ok && testTOTPSecret != "" {
-		form["totp"] = []string{currentTOTP(t)}
-	}
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, _ := http.NewRequest("POST", ts.URL+path, strings.NewReader(url.Values(form).Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -604,8 +537,19 @@ func TestGrantWorkflowRoundtrip(t *testing.T) {
 	}
 	page, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if !strings.Contains(string(page), fmt.Sprintf(`value="%d|`, id1)) {
-		t.Fatalf("授权矩阵复选框缺少组 id %d: %s", id1, page)
+	if !strings.Contains(string(page), fmt.Sprintf(`name="group_id" value="%d"`, id1)) {
+		t.Fatalf("授权矩阵单元格缺少组 id %d: %s", id1, page)
+	}
+	// 即时勾选接口 → 真正入库并留痕(不再需要“保存矩阵”按钮)
+	postWith(t, ts, sess, "/grants/toggle", map[string][]string{"group_id": {fmt.Sprint(id1)}, "channel_row_id": {fmt.Sprint(1)}, "want": {"1"}})
+	grantsNow, _ := st.GroupGrants(ctx, id1)
+	if len(grantsNow) != 1 || grantsNow[0] != "ch-a-01" {
+		t.Fatalf("即时授权未生效: %v", grantsNow)
+	}
+	postWith(t, ts, sess, "/grants/toggle", map[string][]string{"group_id": {fmt.Sprint(id1)}, "channel_row_id": {fmt.Sprint(1)}, "want": {"0"}})
+	grantsNow, _ = st.GroupGrants(ctx, id1)
+	if len(grantsNow) != 0 {
+		t.Fatalf("即时撤权未生效: %v", grantsNow)
 	}
 
 	// 授权 → 真正入库
@@ -626,18 +570,23 @@ func TestGrantWorkflowRoundtrip(t *testing.T) {
 	if len(grants) != 0 {
 		t.Fatalf("取消授权未真正删除: %v", grants)
 	}
-	// 再取消一次 → 诚实报错,不得留下假成功的审计行
+	// 再取消一次 → 诚实报错,不得新增假成功的审计行
+	before := countAction(st, ctx, "grant.revoke")
 	postWith(t, ts, sess, "/grants/revoke", map[string][]string{"group": {"dev"}, "channel_id": {"ch-a-01"}})
+	if after := countAction(st, ctx, "grant.revoke"); after != before {
+		t.Fatalf("revoke 假成功留痕 %d 条(应保持 %d)", after, before)
+	}
+}
+
+func countAction(st *store.Store, ctx context.Context, action string) int {
 	logs, _ := st.ListChangeLogs(ctx, 100)
 	n := 0
 	for _, l := range logs {
-		if l.Action == "grant.revoke" {
+		if l.Action == action {
 			n++
 		}
 	}
-	if n != 1 {
-		t.Fatalf("revoke 假成功留痕 %d 条(应为 1)", n)
-	}
+	return n
 }
 
 // P7:重复登记已存在的云 id 必须被拒,不得静默覆盖显示名与 cap。

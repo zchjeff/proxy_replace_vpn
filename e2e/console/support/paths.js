@@ -9,8 +9,13 @@ function today() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-const resultsDir =
-  process.env.ZZ_E2E_RESULTS || path.join(REPO, 'test-results', today(), 'ui-console');
+const customResultsDir = process.env.ZZ_E2E_RESULTS
+  ? path.resolve(REPO, process.env.ZZ_E2E_RESULTS)
+  : '';
+const resultsDir = customResultsDir || path.join(REPO, 'test-results', today(), 'ui-console');
+// Playwright 的 reporter/outputDir 在 globalSetup 之前就会写文件,
+// 自定义产物目录必须在模块加载时就建好,否则相对路径会因父目录不存在而失败。
+fs.mkdirSync(resultsDir, { recursive: true });
 
 const paths = {
   REPO,
@@ -22,7 +27,6 @@ const paths = {
   htmlReportDir: path.join(resultsDir, 'html-report'),
   jsonReportFile: path.join(resultsDir, 'results.json'),
   stateFile: path.join(resultsDir, '.auth', 'state.json'),
-  secretFile: path.join(resultsDir, '.auth', 'totp-secret.txt'),
   pidFile: path.join(resultsDir, '.auth', 'server.pid'),
   serverLog: path.join(resultsDir, 'server.log'),
   serverBin: process.env.ZZ_E2E_BIN || path.join(REPO, 'dist', 'e2e', 'zz'),

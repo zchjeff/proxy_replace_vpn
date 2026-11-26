@@ -19,11 +19,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/metrics"
 	"strings"
 	"sync"
 	"time"
 
 	"zz/internal/authn"
+	"zz/internal/buildinfo"
 	"zz/internal/config"
 	"zz/internal/console"
 	"zz/internal/notify"
@@ -76,6 +79,11 @@ type Server struct {
 	liveMu   sync.Mutex
 	live     map[uint64]*liveSession
 	nextLive uint64
+
+	startAt   time.Time
+	cpuMu     sync.Mutex
+	cpuLast   float64
+	cpuLastAt time.Time
 }
 
 // New 构造服务端(不启动)。
@@ -93,6 +101,7 @@ func New(cfg Config) (*Server, error) {
 		lim:      authn.NewLimiter(),
 		sessions: make(map[uint64]*clientSession),
 		live:     make(map[uint64]*liveSession),
+		startAt:  time.Now(),
 		tunnels:  NewTunnelMgr(cfg.Store, cfg.Signer, cfg.TunnelCert, cfg.StateDir, cfg.Notify, cfg.Logger),
 	}
 	return srv, nil
@@ -104,17 +113,13 @@ func (srv *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// 清理过期/已下载的安装包归档(归档内含一次性 agent 私钥)。
-	if paths, perr := srv.st.PurgeExpiredPackages(ctx, time.Now().Unix()); perr == nil {
-		for _, p := range paths {
-			_ = os.Remove(p)
-		}
-	}
-	// 连接日志/操作留痕保留 90 天(S8)。
-	_ = srv.st.PurgeLogsBefore(ctx, time.Now().Add(-90*24*time.Hour).Unix())
+	// 安装包归档与 90 天日志在启动时先清一次,之后由 maintenance 周期清理。
+	srv.purgeOnce(ctx)
 	for _, ag := range agents {
 		srv.tunnels.Ensure(ctx, ag)
 	}
+	go srv.tunnels.WatchAgents(ctx)
+	go srv.maintenance(ctx)
 
 	caPool := x509.NewCertPool()
 	if srv.cfg.DeviceCA != nil {
@@ -146,13 +151,15 @@ func (srv *Server) Run(ctx context.Context) error {
 				srv.tunnels.mu.Unlock()
 				return m
 			},
-			AgentStop:       srv.tunnels.Stop, // S11 清理云时停该云隧道与探测循环
-			LiveSessions:    srv.LiveSessions,
-			KickSession:     srv.KickSession,
-			KickChannel:     srv.KickChannel,
-			KickUserChannel: srv.KickUserChannel,
-			KickUser:        srv.KickUser,
-			SSHInstall:      srv.SSHInstall,
+			AgentStop:            srv.tunnels.Stop, // S11 清理云时停该云隧道与探测循环
+			LiveSessions:         srv.LiveSessions,
+			KickSession:          srv.KickSession,
+			KickChannel:          srv.KickChannel,
+			KickUserChannel:      srv.KickUserChannel,
+			KickUser:             srv.KickUser,
+			NotifyChannelRemoved: srv.NotifyChannelRemoved,
+			SystemMetrics:        srv.SystemMetrics,
+			SSHInstall:           srv.SSHInstall,
 		}, srv.cfg.Notify, srv.cfg.Console.PackageDir, srv.log)
 		if err != nil {
 			return err
@@ -177,6 +184,34 @@ func (srv *Server) Run(ctx context.Context) error {
 			continue
 		}
 		go srv.serveClient(ctx, conn)
+	}
+}
+
+// maintenance 周期清理一次性安装包归档与超过 90 天的日志。
+// 只在启动时清理的话,长期运行的进程会让含私钥的归档和旧日志无限累积。
+func (srv *Server) maintenance(ctx context.Context) {
+	t := time.NewTicker(6 * time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			srv.purgeOnce(ctx)
+		}
+	}
+}
+
+func (srv *Server) purgeOnce(ctx context.Context) {
+	if paths, err := srv.st.PurgeExpiredPackages(ctx, time.Now().Unix()); err != nil {
+		srv.log.Warn("purge packages", "err", err)
+	} else {
+		for _, p := range paths {
+			_ = os.Remove(p)
+		}
+	}
+	if err := srv.st.PurgeLogsBefore(ctx, time.Now().Add(-90*24*time.Hour).Unix()); err != nil {
+		srv.log.Warn("purge logs", "err", err)
 	}
 }
 
@@ -262,12 +297,22 @@ func (srv *Server) BuildAgentPackage(cloudID, name, listen, endpoint string, cid
 		return "", "", "", err
 	}
 	_ = srv.st.SetCloudMeta(ctx, cloudID, cloud.Account, endpoint)
+	_ = srv.st.SetAgentCertMeta(ctx, cloudID, pkg.CertNotAfter.Unix())
 	if err := srv.st.SavePackage(ctx, agentID, tokenHash, pkg.ArchivePath, pkg.ManifestSHA, time.Now().Add(24*time.Hour).Unix()); err != nil {
 		return "", "", "", err
 	}
 	// 运行期新增/重装的 agent:立即用新 endpoint/指纹拨号(不必重启进程)。
 	// 已有健康隧道时不打断,旧进程被替换后循环会自动用新指纹重连。
-	srv.tunnels.Apply(ctx, store.Agent{ID: agentID, CloudID: cloudID, Name: name, Endpoint: endpoint, CertFP: string(pkg.AgentCertFP)})
+	if agents, aerr := srv.st.ListAgents(ctx); aerr == nil {
+		for _, a := range agents {
+			if a.CloudID == cloudID {
+				srv.tunnels.Apply(ctx, a)
+				break
+			}
+		}
+	} else {
+		srv.tunnels.Apply(ctx, store.Agent{ID: agentID, CloudID: cloudID, Name: name, Endpoint: endpoint, CertFP: string(pkg.AgentCertFP)})
+	}
 	// 审计只由调用方记,这里不重复写。
 	srv.cfg.Notify.Info("package", "为云 "+cloudID+" 生成了 agent 安装包")
 	return token, pkg.ArchivePath, pkg.ManifestSHA, nil
@@ -383,7 +428,7 @@ func (srv *Server) LiveSessions() []console.LiveSession {
 		rx, tx := ls.snapshot()
 		out = append(out, console.LiveSession{
 			ID: ls.id, User: ls.userName, ChannelID: ls.channelID,
-			CloudID: ls.cloudID, StartedAt: ls.startedAt, Rx: rx, Tx: tx,
+			CloudID: ls.cloudID, Source: ls.source, StartedAt: ls.startedAt, Rx: rx, Tx: tx,
 		})
 	}
 	return out
@@ -431,4 +476,109 @@ func (srv *Server) kickWhere(reason string, match func(*liveSession) bool) int {
 		ls.kick(reason)
 	}
 	return len(targets)
+}
+
+// NotifyChannelRemoved 是 S6 第二步:向受影响的已登录客户端推送
+// channels_changed,客户端刷新后停止本地监听并回 listen_ack。
+// total 为受影响账号数(含离线),confirmed 为已确认停止监听的账号数。
+// 超时未确认不阻塞删除流程。
+func (s *Server) NotifyChannelRemoved(channelID string, affected []string, wait time.Duration) (total, confirmed int) {
+	set := map[string]bool{}
+	for _, name := range affected {
+		if name != "" {
+			set[name] = true
+		}
+	}
+	total = len(set)
+	type snap struct {
+		sess *clientSession
+		name string
+	}
+	s.sessMu.Lock()
+	var list []snap
+	for _, sess := range s.sessions {
+		sess.mu.Lock()
+		u := sess.user
+		sess.mu.Unlock()
+		if u == nil || !set[u.Name] {
+			continue
+		}
+		list = append(list, snap{sess: sess, name: u.Name})
+	}
+	s.sessMu.Unlock()
+	for _, x := range list {
+		x.sess.pushControl(proto.TypeChannelsChanged, nil)
+	}
+	deadline := time.Now().Add(wait)
+	confirmedUsers := map[string]bool{}
+	for {
+		for _, x := range list {
+			known, listening := x.sess.isListening(channelID)
+			// 已明确回 OK=false,或从未监听(known=false)都视为已停监听。
+			if (known && !listening) || !known {
+				confirmedUsers[x.name] = true
+			}
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return total, len(confirmedUsers)
+}
+
+// SystemMetrics 汇总 S9 顶部「ZZ 本体」卡片所需指标。
+func (srv *Server) SystemMetrics() console.SystemMetrics {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	online := 0
+	srv.sessMu.Lock()
+	for _, sess := range srv.sessions {
+		sess.mu.Lock()
+		u := sess.user
+		sess.mu.Unlock()
+		if u != nil {
+			online++
+		}
+	}
+	srv.sessMu.Unlock()
+	srv.liveMu.Lock()
+	active := len(srv.live)
+	srv.liveMu.Unlock()
+
+	m := console.SystemMetrics{
+		Version:       buildinfo.Version,
+		UptimeS:       int64(time.Since(srv.startAt).Seconds()),
+		ActiveStreams: active,
+		OnlineClients: online,
+		MemKB:         int64(ms.Sys / 1024),
+		HA:            "未启用(单实例)",
+		ControlTone:   "success",
+	}
+	// 进程 CPU:用 runtime/metrics 的累计 CPU 秒数做差分。
+	var samples = []metrics.Sample{{Name: "/cpu/classes/total:cpu-seconds"}}
+	metrics.Read(samples)
+	if samples[0].Value.Kind() == metrics.KindFloat64 {
+		v := samples[0].Value.Float64()
+		srv.cpuMu.Lock()
+		if !srv.cpuLastAt.IsZero() {
+			dt := time.Since(srv.cpuLastAt).Seconds()
+			if dt > 0 {
+				m.CPUPercent = (v - srv.cpuLast) / dt * 100
+			}
+		}
+		srv.cpuLast, srv.cpuLastAt = v, time.Now()
+		srv.cpuMu.Unlock()
+	}
+	if len(srv.cfg.TunnelCert.Certificate) > 0 {
+		if leaf, err := x509.ParseCertificate(srv.cfg.TunnelCert.Certificate[0]); err == nil {
+			m.CertFP = transport.Fingerprint(srv.cfg.TunnelCert.Certificate[0]).Colons()
+			m.CertNotAfter = leaf.NotAfter.Local().Format("2006-01-02")
+			m.ControlExpires = leaf.NotAfter.Local().Format("2006-01-02 15:04")
+			if time.Until(leaf.NotAfter) < 30*24*time.Hour {
+				m.ControlTone = "warning"
+			}
+		}
+	}
+	return m
 }

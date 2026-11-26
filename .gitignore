@@ -6,6 +6,7 @@ dist/
 *.db-wal
 *.db-shm
 .codegraph/
+.DS_Store
 
 # 本机构建产物
 /zz-gui

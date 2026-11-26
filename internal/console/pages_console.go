@@ -14,15 +14,17 @@ import (
 	"time"
 
 	"zz/internal/authn"
+	"zz/internal/buildinfo"
 	"zz/internal/config"
 	"zz/internal/policy"
 	"zz/internal/store"
+	"zz/internal/transport"
 )
 
 // ---- S2 总览 ----
 
 type kpi struct {
-	Label, Value, Sub, Tone string
+	Label, Value, Sub, Tone, Href string
 }
 
 type dashAgentRow struct {
@@ -101,10 +103,10 @@ func (c *Console) pageDashboard(w http.ResponseWriter, r *http.Request, user str
 	}
 
 	kpis := []kpi{
-		{Label: "在线客户端", Value: fmt.Sprintf("%d / %d", len(onlineUsers), activeUsers), Sub: "当前有活跃会话 / 启用账号", Tone: "info"},
-		{Label: "活跃会话", Value: fmt.Sprintf("%d", len(live)), Sub: fmt.Sprintf("并发上限合计 %d", capSessions), Tone: "success"},
-		{Label: "通道", Value: fmt.Sprintf("%d / %d", enabled, len(channels)), Sub: "启用 / 全部", Tone: "neutral"},
-		{Label: "今日告警", Value: fmt.Sprintf("%d", alertsToday), Sub: fmt.Sprintf("未处理 %d", len(openAlerts)), Tone: alertTone(len(openAlerts))},
+		{Label: "在线客户端", Value: fmt.Sprintf("%d / %d", len(onlineUsers), activeUsers), Sub: "当前有活跃会话 / 启用账号", Tone: "info", Href: "#live"},
+		{Label: "活跃会话", Value: fmt.Sprintf("%d", len(live)), Sub: fmt.Sprintf("并发上限合计 %d", capSessions), Tone: "success", Href: "#live"},
+		{Label: "通道", Value: fmt.Sprintf("%d / %d", enabled, len(channels)), Sub: "启用 / 全部", Tone: "neutral", Href: "/channels"},
+		{Label: "今日告警", Value: fmt.Sprintf("%d", alertsToday), Sub: fmt.Sprintf("未处理 %d", len(openAlerts)), Tone: alertTone(len(openAlerts)), Href: "/conns?tab=alerts"},
 	}
 	four := []struct{ Layer, Detail, State string }{
 		{"① 安全组入向", "仅 ZZ 出口 IP → 443;不开放 22/管理端口", "ok"},
@@ -195,6 +197,18 @@ func (c *Console) pageChannels(w http.ResponseWriter, r *http.Request, user stri
 	q := strings.ToLower(formValue(r, "q"))
 	fCloud := formValue(r, "cloud")
 	fStatus := formValue(r, "status")
+	fGroup := formValue(r, "group")
+	groupChannels := map[string]map[string]bool{}
+	groupsAll, _ := c.st.ListGroups(ctx)
+	for _, g := range groupsAll {
+		set := map[string]bool{}
+		if ids, err := c.st.GroupGrants(ctx, g.ID); err == nil {
+			for _, cid := range ids {
+				set[cid] = true
+			}
+		}
+		groupChannels[g.Name] = set
+	}
 	var rows []channelRow
 	for _, ch := range channels {
 		label, tone := channelStatus(ch, agentByCloud[ch.CloudID], expVer[ch.CloudID])
@@ -205,6 +219,9 @@ func (c *Console) pageChannels(w http.ResponseWriter, r *http.Request, user stri
 			continue
 		}
 		if fStatus != "" && label != fStatus {
+			continue
+		}
+		if fGroup != "" && !groupChannels[fGroup][ch.ChannelID] {
 			continue
 		}
 		rows = append(rows, channelRow{
@@ -223,6 +240,7 @@ func (c *Console) pageChannels(w http.ResponseWriter, r *http.Request, user stri
 	c.render(w, "channels", map[string]any{
 		"User": user, "Flash": c.readFlash(r), "Rows": rows, "Clouds": clouds,
 		"Policies": policies, "Q": q, "FCloud": fCloud, "FStatus": fStatus,
+		"Groups": groupsAll, "FGroup": fGroup,
 		"Total": len(channels),
 	})
 }
@@ -422,11 +440,6 @@ func (c *Console) doChannelNew(w http.ResponseWriter, r *http.Request, user stri
 		return
 	}
 	elevate := formValue(r, "elevate") != ""
-	if elevate && !c.elevationOK(r, user) {
-		c.flash(w, "提升白名单需要输入 TOTP 动态码")
-		http.Redirect(w, r, "/channels/new?cloud="+urlQuery(cloud), http.StatusSeeOther)
-		return
-	}
 	notes, deny := c.precheckTarget(ctx, user, cloud, target, elevate)
 	if deny != "" {
 		c.flash(w, deny)
@@ -486,11 +499,6 @@ func (c *Console) doChannelEdit(w http.ResponseWriter, r *http.Request, user str
 	var msgs []string
 	if target != ch.Target {
 		elevate := formValue(r, "elevate") != ""
-		if elevate && !c.elevationOK(r, user) {
-			c.flash(w, "提升白名单需要输入 TOTP 动态码")
-			http.Redirect(w, r, "/channels/edit?cid="+urlQuery(cid), http.StatusSeeOther)
-			return
-		}
 		notes, deny := c.precheckTarget(ctx, user, ch.CloudID, target, elevate)
 		if deny != "" {
 			c.flash(w, deny)
@@ -611,6 +619,23 @@ func (c *Console) pageChannelDetail(w http.ResponseWriter, r *http.Request, user
 	changes, _ := c.st.ListChangeLogsByTarget(ctx, cid, 50)
 	synced := agent != nil && expVer > 0 && agent.AppliedVersion == expVer
 	syncNote, syncTone := syncLabel(agent, expVer)
+	whitelistOK := c.targetWhitelistOK(ctx, ch)
+	sigText, sigTone := "待 agent 验签", "info"
+	if agent != nil && synced {
+		sigText, sigTone = "验签通过", "success"
+	} else if agent != nil && agent.Status == "degraded" {
+		sigText, sigTone = "验签失败/被拒绝", "error"
+	} else if agent != nil && agent.AppliedVersion > 0 {
+		sigText, sigTone = fmt.Sprintf("已应用 v%d,尚未对齐 v%d", agent.AppliedVersion, expVer), "warning"
+	}
+	whitelistText, whitelistTone := "不在白名单内", "error"
+	if whitelistOK {
+		whitelistText, whitelistTone = "在 allowed_cidrs / ports 内", "success"
+	}
+	persistText, persistTone := "未确认", "warning"
+	if synced {
+		persistText, persistTone = "已落盘并热加载", "success"
+	}
 	var live []LiveSession
 	for _, ls := range c.liveSessions() {
 		if ls.ChannelID == cid {
@@ -623,6 +648,8 @@ func (c *Console) pageChannelDetail(w http.ResponseWriter, r *http.Request, user
 		"User": user, "Flash": c.readFlash(r), "Ch": ch, "Cloud": cloud,
 		"Agent": agent, "ExpVer": expVer, "ExpSha": expSha, "Synced": synced,
 		"SyncNote": syncNote, "SyncTone": syncTone, "Conns": conns, "Changes": changes,
+		"SigText": sigText, "SigTone": sigTone, "WhitelistText": whitelistText, "WhitelistTone": whitelistTone,
+		"PersistText": persistText, "PersistTone": persistTone,
 		"Live": live, "Groups": groups, "Personal": personal,
 		"Checks": c.channelChecks(ctx, ch, groupNames(groups)),
 		"Tab":    tabOf(r, "sessions"),
@@ -727,7 +754,10 @@ func (c *Console) doDisconnect(w http.ResponseWriter, r *http.Request, user stri
 // ---- S6 删除向导 ----
 
 type deleteResult struct {
+	Step          int
 	Label, Detail string
+	Impact        string
+	Result, Tone  string
 	OK            bool
 }
 
@@ -765,45 +795,92 @@ func (c *Console) doChannelDelete(w http.ResponseWriter, r *http.Request, user s
 		http.Redirect(w, r, "/channels/delete/"+ch.ChannelID, http.StatusSeeOther)
 		return
 	}
-	var results []deleteResult
 	groups := c.grantGroups(ctx, ch.ChannelID)
+	personal := c.personalUsers(ctx, ch.ChannelID)
+	affectedSet := map[string]bool{}
+	for _, g := range groups {
+		for _, m := range g.Members {
+			affectedSet[m] = true
+		}
+	}
+	for _, n := range personal {
+		affectedSet[n] = true
+	}
+	var affected []string
+	for n := range affectedSet {
+		affected = append(affected, n)
+	}
+	var results []deleteResult
+
+	// 1 撤销授权
+	revoked := 0
 	for _, g := range groups {
 		gid, err := c.st.UpsertGroup(ctx, g.Name)
 		if err == nil {
 			if err := c.st.Revoke(ctx, gid, ch.ID); err == nil {
-				results = append(results, deleteResult{"撤销组授权 " + g.Name, "已撤销", true})
-			} else {
-				results = append(results, deleteResult{"撤销组授权 " + g.Name, err.Error(), false})
+				revoked++
 			}
 		}
 	}
-	for _, name := range c.personalUsers(ctx, ch.ChannelID) {
+	for _, name := range personal {
 		u, _ := c.st.UserByName(ctx, name)
 		if u != nil {
 			if err := c.st.RevokeUser(ctx, u.ID, ch.ID); err == nil {
-				results = append(results, deleteResult{"撤销个人授权 " + name, "已撤销", true})
-			} else {
-				results = append(results, deleteResult{"撤销个人授权 " + name, err.Error(), false})
+				revoked++
 			}
 		}
 	}
-	results = append(results, deleteResult{"客户端停止监听", "配置下发后由 agent 关闭监听", true})
+	results = append(results, deleteResult{Step: 1, Label: "撤授权", Impact: "新连接立即被拒(不依赖 agent)",
+		Result: fmt.Sprintf("已撤销 %d 项(%d 个组 / %d 个个人)", revoked, len(groups), len(personal)), Tone: "success", OK: true})
+
+	// 2 客户端停监听:推送 channels_changed,等待客户端回 listen_ack。
+	if c.hooks.NotifyChannelRemoved != nil {
+		total, confirmed := c.hooks.NotifyChannelRemoved(ch.ChannelID, affected, 2500*time.Millisecond)
+		tone, result := "success", fmt.Sprintf("%d/%d 已确认", confirmed, total)
+		if total == 0 {
+			result = "0/0 已确认(无人在线)"
+		} else if confirmed < total {
+			tone = "warning"
+			result = fmt.Sprintf("%d/%d 已确认,%d 台待跟进(离线/旧版本,不阻塞删除)", confirmed, total, total-confirmed)
+		}
+		results = append(results, deleteResult{Step: 2, Label: "客户端停监听", Impact: "即时推送 + 下一次拉取(≤60s);超时未确认不阻塞",
+			Result: result, Tone: tone, OK: true})
+	} else {
+		results = append(results, deleteResult{Step: 2, Label: "客户端停监听", Impact: "即时推送 + 下一次拉取(≤60s)",
+			Result: "服务端未连接,无法统计确认数", Tone: "muted", OK: true})
+	}
+
+	// 3 断开存量会话
 	if c.hooks.KickChannel != nil {
 		n := c.hooks.KickChannel(ch.ChannelID, "通道删除")
-		results = append(results, deleteResult{"断开存量会话", fmt.Sprintf("断开 %d 条", n), true})
+		results = append(results, deleteResult{Step: 3, Label: "断开存量会话", Impact: "业务连接立即 RST",
+			Result: fmt.Sprintf("断开 %d 条", n), Tone: "success", OK: true})
 	} else {
-		results = append(results, deleteResult{"断开存量会话", "服务端未连接,无法统计", true})
+		results = append(results, deleteResult{Step: 3, Label: "断开存量会话", Impact: "业务连接立即 RST",
+			Result: "服务端未连接,无法统计", Tone: "warning", OK: true})
 	}
+
+	// 4 下发删除配置:停用+软删+重建签名配置
 	ch.Enabled = false
 	_ = c.st.UpsertChannel(ctx, ch)
+	delDetail := "软删除通道,通道名永久占用,历史日志保留"
+	delOK := true
 	if err := c.st.SoftDeleteChannel(ctx, ch.ChannelID); err != nil {
-		results = append(results, deleteResult{"软删除通道", err.Error(), false})
-	} else {
-		results = append(results, deleteResult{"软删除通道", "通道名永久占用,历史日志保留", true})
+		delDetail, delOK = err.Error(), false
 	}
-	for _, m := range c.rebuild(ctx, ch.CloudID, user) {
-		results = append(results, deleteResult{"下发删除配置", m, !strings.Contains(m, "失败")})
+	pushMsgs := c.rebuild(ctx, ch.CloudID, user)
+	pushOK := true
+	for _, m := range pushMsgs {
+		if strings.Contains(m, "失败") || strings.Contains(m, "未接服务端") {
+			pushOK = false
+		}
 	}
+	tone := "success"
+	if !delOK || !pushOK {
+		tone = "error"
+	}
+	results = append(results, deleteResult{Step: 4, Label: "下发删除配置", Impact: "agent 拒绝新 stream;版本递增",
+		Result: delDetail + "; " + strings.Join(pushMsgs, "; "), Tone: tone, OK: delOK && pushOK})
 	_ = c.st.Log(ctx, user, "channel.delete", ch.ChannelID, "四步删除向导;通道名永久占用")
 	c.render(w, "channeldelete", map[string]any{
 		"User": user, "Ch": ch, "Done": true, "Results": results,
@@ -861,25 +938,6 @@ func (c *Console) doPolicy(w http.ResponseWriter, r *http.Request, user string) 
 		}
 	}
 	next := store.CloudPolicy{AllowedCIDRs: cidrs, AllowedPorts: ports}
-	// 扩大白名单(超出当前 allowed)属于提权,需要 TOTP。
-	curSet, _ := policy.New(cur.AllowedCIDRs, cur.AllowedPorts)
-	nextSet, _ := policy.New(next.AllowedCIDRs, next.AllowedPorts)
-	expands := len(next.AllowedPorts) > len(cur.AllowedPorts)
-	for _, c := range next.AllowedCIDRs {
-		if _, _, err := net.ParseCIDR(c); err == nil {
-			ip, ipnet, _ := net.ParseCIDR(c)
-			_ = ip
-			if !curSet.Empty() && !cidrCovered(curSet, ipnet) {
-				expands = true
-			}
-		}
-	}
-	_ = nextSet
-	if expands && !c.elevationOK(r, user) {
-		c.flash(w, "扩大白名单需要输入 TOTP 动态码")
-		http.Redirect(w, r, "/channels", http.StatusSeeOther)
-		return
-	}
 	if capSet, err := policy.New(cloudRow.CapCIDRs, nil); err == nil && !capSet.Empty() {
 		if allowed, err := policy.New(cidrs, ports); err == nil && !policy.CIDRSubset(allowed, capSet) {
 			c.flash(w, "allowed_cidrs 超出云 "+cloud+" 的 cap 网段 "+strings.Join(cloudRow.CapCIDRs, ",")+":allowed 只能是 cap 的子集(cap 只能上机改)")
@@ -894,21 +952,6 @@ func (c *Console) doPolicy(w http.ResponseWriter, r *http.Request, user string) 
 		c.flash(w, "云 "+cloud+" 白名单已更新(记得下发)")
 	}
 	http.Redirect(w, r, "/channels", http.StatusSeeOther)
-}
-
-// cidrCovered 判断 ipnet 是否被 set 中任一网段覆盖。
-func cidrCovered(set *policy.Set, ipnet *net.IPNet) bool {
-	ones, bits := ipnet.Mask.Size()
-	if ones == 0 && bits == 0 {
-		return false
-	}
-	// 用网段首地址和末地址做包含判断。
-	first := ipnet.IP
-	last := make(net.IP, len(first))
-	for i := range first {
-		last[i] = first[i] | ^ipnet.Mask[i]
-	}
-	return set.ContainsIP(first) && set.ContainsIP(last)
 }
 
 func splitList(s string) []string {
@@ -1165,7 +1208,7 @@ func (c *Console) pageAgent(w http.ResponseWriter, r *http.Request, user string)
 		"Stats": statsOf(agent), "Policy": pol, "Cap": cloud.CapCIDRs,
 		"Agents": agentsOf, "Alerts": cloudAlerts, "Pkg": pkg,
 		"TunnelPin": c.sg.TunnelPin().Colons(), "SignPub": c.sg.ConfigPubHex(),
-		"AgentID": cloudAgentID(cloudID),
+		"AgentID": cloudAgentID(cloudID), "AgentVersion": buildinfo.Version,
 	})
 }
 
@@ -1188,6 +1231,7 @@ func (c *Console) doAgentPackage(w http.ResponseWriter, r *http.Request, user st
 		listen = "0.0.0.0:443"
 	}
 	endpoint := formValue(r, "endpoint")
+	recipient := formValue(r, "recipient")
 	cidrs := splitList(formValue(r, "cidrs"))
 	ports := parsePorts(formValue(r, "ports"))
 	if c.hooks.BuildPackage == nil {
@@ -1201,10 +1245,71 @@ func (c *Console) doAgentPackage(w http.ResponseWriter, r *http.Request, user st
 		http.Redirect(w, r, "/agent/"+cloudID, http.StatusSeeOther)
 		return
 	}
-	_ = c.st.Log(ctx, user, "agent.package", cloudID, fmt.Sprintf("name=%s listen=%s endpoint=%s cidrs=%v ports=%v", name, listen, endpoint, cidrs, ports))
+	_ = c.st.Log(ctx, user, "agent.package", cloudID, fmt.Sprintf("name=%s listen=%s endpoint=%s recipient=%q cidrs=%v ports=%v", name, listen, endpoint, recipient, cidrs, ports))
 	c.flash(w, "安装包已生成:一次性下载链接 24 小时内有效;私钥打包后已销毁。装完 15 秒内探测自动上线。")
 	q := url.QueryEscape(token)
 	http.Redirect(w, r, "/agent/"+cloudID+"?token="+q+"&archive="+url.QueryEscape(archive)+"&manifest="+url.QueryEscape(manifest), http.StatusSeeOther)
+}
+
+// doAgentProbe 是 S10 的「探测可达」:不等安装完成,先从 ZZ 拨一次,
+// 确认端口开放、TLS 有应答,并核对抓到指纹是否等于登记指纹。
+func (c *Console) doAgentProbe(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	cloudID := r.PathValue("cloud")
+	endpoint := formValue(r, "endpoint")
+	if endpoint == "" {
+		if cloud := c.findCloud(ctx, cloudID); cloud != nil {
+			endpoint = cloud.Endpoint
+		}
+	}
+	if endpoint == "" {
+		c.flash(w, "请先填写 endpoint(公网 IP:端口)")
+		http.Redirect(w, r, "/agent/"+cloudID, http.StatusSeeOther)
+		return
+	}
+	if _, _, err := net.SplitHostPort(endpoint); err != nil {
+		c.flash(w, "endpoint 格式应为 公网IP:端口: "+err.Error())
+		http.Redirect(w, r, "/agent/"+cloudID, http.StatusSeeOther)
+		return
+	}
+	res := transport.Probe(ctx, endpoint, "zz-agent/1", 3*time.Second)
+	var want transport.Pin
+	agents, _ := c.st.ListAgents(ctx)
+	for i := range agents {
+		if agents[i].CloudID == cloudID {
+			want, _ = transport.ParsePin(agents[i].CertFP)
+			break
+		}
+	}
+	leg := func(name string, l transport.LegResult) string {
+		state := "不可达"
+		if l.Reachable {
+			state = "可达"
+		}
+		pin := ""
+		if l.RemotePin != "" {
+			match := "未登记"
+			if want != "" {
+				if l.RemotePin == want {
+					match = "指纹匹配"
+				} else {
+					match = "指纹不匹配"
+				}
+			}
+			pin = " 指纹 " + l.RemotePin.Colons() + "(" + match + ")"
+		}
+		if l.Rejected {
+			state += "/认证层拒绝(预期)"
+		}
+		if l.Err != "" {
+			state += "(" + l.Err + ")"
+		}
+		return fmt.Sprintf("%s %s %s%s", name, state, l.RTT.Round(time.Millisecond), pin)
+	}
+	msg := fmt.Sprintf("探测 %s: %s; %s", endpoint, leg("UDP/QUIC", res.UDP), leg("TCP/TLS", res.TCP))
+	_ = c.st.Log(ctx, user, "agent.probe", cloudID, msg)
+	c.flash(w, msg)
+	http.Redirect(w, r, "/agent/"+cloudID, http.StatusSeeOther)
 }
 
 // ---- S10 SSH 远程安装 ----
@@ -1292,11 +1397,6 @@ func (c *Console) doAgentInstall(w http.ResponseWriter, r *http.Request, user st
 			"User": user, "Flash": c.readFlash(r), "Cloud": cloud,
 			"Form": f, "Steps": steps, "Err": errText, "Done": done,
 		})
-	}
-	if !c.elevationOK(r, user) {
-		errText = "SSH 装机是高危操作,需要输入当前账号的 TOTP 动态码"
-		render()
-		return
 	}
 	if c.hooks.BuildPackage == nil || c.hooks.SSHInstall == nil {
 		errText = "服务端未接入 SSH 装机"

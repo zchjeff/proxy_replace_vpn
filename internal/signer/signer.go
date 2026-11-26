@@ -7,7 +7,8 @@
 //	config.ed25519   配置签名对(公钥进 agent policy.yaml)
 //	device-ca.crt/key 设备 CA(Ed25519 自签,10 年)
 //
-// agent 安装包:生成一次性 agent 证书对 + policy.yaml + install.sh +
+// agent 安装包:生成一次性 agent 证书对 + policy.yaml + docker compose
+// 物料(install.sh / Dockerfile / compose.yaml / docker-entrypoint.sh)+
 // manifest.json,打包 tar.gz;一次性下载 token(24h,sha256 入库)。
 package signer
 
@@ -180,12 +181,13 @@ func (s *Signer) SignConfig(pkg *config.Package) (blob, sig []byte, sha string, 
 
 // AgentPackage 是安装包构建结果。
 type AgentPackage struct {
-	Dir         string // 解包后的明文目录(打包后即删除,不保留私钥)
-	ArchivePath string // tar.gz
-	ManifestSHA string // manifest.json 的 sha256(交付校验)
-	Token       string // 一次性下载 token(只在此处可见)
-	AgentID     string // zz-<cloud>-01
-	AgentCertFP transport.Pin
+	Dir          string // 解包后的明文目录(打包后即删除,不保留私钥)
+	ArchivePath  string // tar.gz
+	ManifestSHA  string // manifest.json 的 sha256(交付校验)
+	Token        string // 一次性下载 token(只在此处可见)
+	AgentID      string // zz-<cloud>-01
+	AgentCertFP  transport.Pin
+	CertNotAfter time.Time // agent 证书到期时间(S9 展示/轮换)
 }
 
 // BuildAgentPackage 为云上 agent 生成一次性安装包:agent 证书对只在包
@@ -254,8 +256,14 @@ cap: /etc/zz/cap.yaml
 	if err := writeFileStr(filepath.Join(outDir, "cap.yaml"), capYAML.String(), 0o600); err != nil {
 		return nil, err
 	}
-	// systemd 单元 + 安装脚本
-	if err := writeFileStr(filepath.Join(outDir, "zz-agent.service"), agentServiceUnit, 0o644); err != nil {
+	// docker compose 物料 + 安装脚本(证书/cap/policy 落宿主 /etc/zz,镜像挂载)
+	if err := writeFileStr(filepath.Join(outDir, "docker-entrypoint.sh"), dockerEntrypoint, 0o755); err != nil {
+		return nil, err
+	}
+	if err := writeFileStr(filepath.Join(outDir, "Dockerfile"), agentDockerfile, 0o644); err != nil {
+		return nil, err
+	}
+	if err := writeFileStr(filepath.Join(outDir, "compose.yaml"), agentCompose, 0o644); err != nil {
 		return nil, err
 	}
 	if err := writeFileStr(filepath.Join(outDir, "install.sh"), installScript, 0o755); err != nil {
@@ -289,10 +297,11 @@ cap: /etc/zz/cap.yaml
 	}
 
 	return &AgentPackage{
-		ArchivePath: archive,
-		ManifestSHA: config.SumHex(manifestJSON),
-		AgentID:     agentID,
-		AgentCertFP: transport.Fingerprint(cert.Certificate[0]),
+		ArchivePath:  archive,
+		ManifestSHA:  config.SumHex(manifestJSON),
+		AgentID:      agentID,
+		AgentCertFP:  transport.Fingerprint(cert.Certificate[0]),
+		CertNotAfter: cert.Leaf.NotAfter,
 	}, nil
 }
 

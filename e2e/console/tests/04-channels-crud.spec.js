@@ -1,8 +1,5 @@
-// S4 新增 / 编辑通道:前缀校验、预检三分支、TOTP 提权、限制字段、启停。
-const fs = require('fs');
+// S4 新增 / 编辑通道:前缀校验、预检三分支、限制字段、启停。
 const { test, expect } = require('@playwright/test');
-const paths = require('../support/paths');
-const totp = require('../support/totp');
 const { goto, shot, expectFlash } = require('../support/ui');
 
 test.describe.configure({ mode: 'serial' });
@@ -89,20 +86,10 @@ test('编辑通道:非法时间段被拦', async ({ page }) => {
   await expectFlash(page, /附加约束不合法/);
 });
 
-test('编辑通道:改到未放行端口,勾选提升但不填 TOTP 被拒', async ({ page }) => {
+test('编辑通道:改到未放行端口,勾选提升后保存成功并立即下发', async ({ page }) => {
   await goto(page, '/channels/edit?cid=ch-cloud1-01', '编辑通道');
   await page.fill('input[name="target"]', '10.0.0.30:8080');
   await page.check('input[name="elevate"]');
-  await page.click('button:has-text("保存并下发")');
-  await expectFlash(page, '提升白名单需要输入 TOTP 动态码');
-});
-
-test('编辑通道:填 TOTP 后提升白名单成功并立即下发', async ({ page }) => {
-  const secret = fs.readFileSync(paths.secretFile, 'utf8').trim();
-  await goto(page, '/channels/edit?cid=ch-cloud1-01', '编辑通道');
-  await page.fill('input[name="target"]', '10.0.0.30:8080');
-  await page.check('input[name="elevate"]');
-  await page.fill('input[name="totp"]', await totp.now(secret));
   await page.click('button:has-text("保存并下发")');
   await expect(page).toHaveURL(/\/channel\/ch-cloud1-01\?tab=config$/);
   await expectFlash(page, /target: 10\.0\.0\.22:3306 → 10\.0\.0\.30:8080/);
@@ -115,8 +102,6 @@ test('编辑通道:target 超出云 cap 被拒绝', async ({ page }) => {
   await goto(page, '/channels/edit?cid=ch-cloud1-01', '编辑通道');
   await page.fill('input[name="target"]', '192.168.1.10:80');
   await page.check('input[name="elevate"]');
-  const secret = fs.readFileSync(paths.secretFile, 'utf8').trim();
-  await page.fill('input[name="totp"]', await totp.now(secret));
   await page.click('button:has-text("保存并下发")');
   await expectFlash(page, /cap/);
 });

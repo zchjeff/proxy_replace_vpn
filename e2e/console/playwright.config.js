@@ -1,5 +1,5 @@
 // ZZ 控制台浏览器级 E2E。服务端由 globalSetup 用真实 zz 二进制拉起,
-// 所有用例共用一个已绑定 TOTP 的管理员 storageState。
+// 所有用例共用一个已登录的管理员 storageState。
 const { defineConfig, devices } = require('@playwright/test');
 const paths = require('./support/paths');
 

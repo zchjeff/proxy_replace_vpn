@@ -17,7 +17,7 @@ trap cleanup EXIT
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-GW_PORT=17000 CON_PORT=17001 AGENT_PORT=18443 ECHO_TCP=19001 ECHO_UDP=19002
+GW_PORT=${GW_PORT:-17000} CON_PORT=${CON_PORT:-17001} AGENT_PORT=${AGENT_PORT:-18443} ECHO_TCP=${ECHO_TCP:-19001} ECHO_UDP=${ECHO_UDP:-19002}
 GW=127.0.0.1:$GW_PORT CON=127.0.0.1:$CON_PORT
 ADMIN_PW=admin-pw-000
 ALICE_PW=alice-pw-123
@@ -112,13 +112,8 @@ for i in $(seq 1 30); do
   sleep 0.5
 done
 [ "$UP" = 1 ] || fail "控制台登录失败"
-# 首次登录强制绑定 TOTP:从 setup 页取 secret,生成动态码完成绑定。
-SECRET=$(curl -sf -b "$ST/jar" "http://$CON/totp/setup" | sed -n 's/.*secret=\([A-Z2-7]*\).*/\1/p' | head -1)
-[ -n "$SECRET" ] || fail "TOTP setup 页未给出 secret"
-CODE=$(go run ./scripts/totpcode "$SECRET")
-curl -sf -b "$ST/jar" -c "$ST/jar" -d "code=$CODE" "http://$CON/totp/setup" > /dev/null || fail "TOTP 绑定失败"
 curl -sf -b "$ST/jar" "http://$CON/" | grep -q "测试云A" || fail "dashboard 无云"
-echo "PASS 控制台登录 + TOTP 绑定 + 总览"
+echo "PASS 控制台登录 + 总览"
 
 step "控制台新页面:云登记表 / 通道详情 / 通道编辑(S11/S5/S4)"
 curl -sf -b "$ST/jar" "http://$CON/clouds" | grep -q "云登记" || fail "云登记表页无"

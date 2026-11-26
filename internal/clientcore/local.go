@@ -87,6 +87,7 @@ func (c *Client) DisconnectChannel(channelID string) {
 		delete(c.udps, channelID)
 	}
 	c.listenersMu.Unlock()
+	c.sendListenAck(channelID, false, 0)
 	if ch := c.channel(channelID); ch != nil {
 		ch.Listening = false
 		ch.LocalPort = 0
@@ -210,7 +211,7 @@ func forceClose(conn net.Conn) {
 
 // sendListenAck 向服务端确认本地端口监听结果(尽力而为)。
 func (c *Client) sendListenAck(channelID string, ok bool, port int) {
-	ack := proto.ListenAck{ChannelID: channelID, OK: ok}
+	ack := proto.ListenAck{ChannelID: channelID, OK: ok, Port: port}
 	_ = c.ctrlWrite(proto.NewEnvelope(proto.TypeListenAck, ack))
 }
 

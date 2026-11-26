@@ -1,8 +1,5 @@
-// S3 通道列表:筛选、白名单查看 / 空提交防误清 / 扩大白名单需 TOTP。
-const fs = require('fs');
+// S3 通道列表:筛选、白名单查看 / 空提交防误清 / 扩大白名单。
 const { test, expect } = require('@playwright/test');
-const paths = require('../support/paths');
-const totp = require('../support/totp');
 const { goto, shot, expectFlash } = require('../support/ui');
 
 test.describe.configure({ mode: 'serial' });
@@ -60,20 +57,10 @@ test('白名单展示 cap 与 allowed,空提交被拦截', async ({ page }) => {
   await expect(policyForm(page, 'cloud1').locator('input[name="cidrs"]')).toHaveValue('10.0.0.0/8');
 });
 
-test('扩大端口白名单未填 TOTP 被拒,填对后保存', async ({ page }) => {
+test('扩大端口白名单直接保存', async ({ page }) => {
   await goto(page, '/channels', '通道');
   let form = policyForm(page, 'cloud1');
   await form.locator('input[name="ports"]').fill('80,3306,443');
-  await form.locator('button:has-text("保存白名单")').click();
-  await expectFlash(page, '扩大白名单需要输入 TOTP 动态码');
-
-  await page.goto('/channels');
-  form = policyForm(page, 'cloud1');
-  await expect(form.locator('input[name="ports"]')).toHaveValue('80,3306');
-
-  const secret = fs.readFileSync(paths.secretFile, 'utf8').trim();
-  await form.locator('input[name="ports"]').fill('80,3306,443');
-  await form.locator('input[name="totp"]').fill(await totp.now(secret));
   await form.locator('button:has-text("保存白名单")').click();
   await expectFlash(page, '白名单已更新');
 

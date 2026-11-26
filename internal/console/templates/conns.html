@@ -23,14 +23,14 @@
 {{if eq .Tab "conns"}}
 <div class="card">
   <table>
-    <thead><tr><th>时间</th><th>账号</th><th>通道</th><th>云</th><th>目标</th><th>时长</th><th>上行</th><th>下行</th><th>结束原因</th></tr></thead>
+    <thead><tr><th>时间</th><th>账号</th><th>通道</th><th>云</th><th>来源</th><th>目标</th><th>时长</th><th>上行</th><th>下行</th><th>结束原因</th></tr></thead>
     <tbody>
     {{range .Conns}}
-      <tr><td class="mono">{{fmtTime .StartedAt}}</td><td>{{.UserName}}</td><td class="mono">{{.ChannelID}}</td><td>{{.CloudID}}</td><td class="mono">-</td>
+      <tr><td class="mono">{{fmtTime .StartedAt}}</td><td>{{.UserName}}</td><td class="mono">{{.ChannelID}}</td><td>{{.CloudID}}</td><td class="mono">{{if .SourceAddr}}{{.SourceAddr}}{{else}}-{{end}}</td><td class="mono">{{if .Target}}{{.Target}}{{else}}-{{end}}</td>
         <td class="mono">{{if .EndedAt}}{{fmtTime .EndedAt}}{{else}}进行中{{end}}</td>
         <td class="mono">{{fmtBytes .BytesOut}}</td><td class="mono">{{fmtBytes .BytesIn}}</td>
         <td>{{if .CloseReason}}<span class="chip {{if eq .CloseReason "正常关闭"}}ok{{else}}warn{{end}}">{{.CloseReason}}</span>{{else}}-{{end}}</td></tr>
-    {{else}}<tr><td colspan="9" class="empty">没有连接记录。</td></tr>{{end}}
+    {{else}}<tr><td colspan="10" class="empty">没有连接记录。</td></tr>{{end}}
     </tbody>
   </table>
 </div>

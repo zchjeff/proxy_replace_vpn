@@ -117,13 +117,12 @@ func (c *Console) pageUsers(w http.ResponseWriter, r *http.Request, user string)
 		Groups []string
 		Online bool
 		Certs  int
-		TOTPOn bool
 	}
 	var rows []userRow
 	for _, u := range users {
 		groups, _ := c.st.UserGroupNames(ctx, u.ID)
 		certs, _ := c.st.CountClientCerts(ctx, u.ID)
-		rows = append(rows, userRow{U: u, Groups: groups, Online: online[u.Name], Certs: certs, TOTPOn: u.TOTPSecret != ""})
+		rows = append(rows, userRow{U: u, Groups: groups, Online: online[u.Name], Certs: certs})
 	}
 	data := map[string]any{"User": user, "Flash": c.readFlash(r), "Tab": tab, "Rows": rows}
 	switch tab {
@@ -353,32 +352,6 @@ func (c *Console) doUserToggle(w http.ResponseWriter, r *http.Request, user stri
 	http.Redirect(w, r, "/users", http.StatusSeeOther)
 }
 
-func (c *Console) doUserTOTP(w http.ResponseWriter, r *http.Request, user string) {
-	ctx := r.Context()
-	name := formValue(r, "name")
-	u, err := c.st.UserByName(ctx, name)
-	if err != nil || u == nil {
-		c.flash(w, "用户不存在")
-		http.Redirect(w, r, "/users", http.StatusSeeOther)
-		return
-	}
-	if u.TOTPSecret != "" {
-		if err := c.st.SetTOTP(ctx, u.ID, ""); err == nil {
-			_ = c.st.Log(ctx, user, "user.totp.off", name, "")
-			c.flash(w, name+" 的 TOTP 已关闭")
-		}
-	} else {
-		secret, err := authn.GenerateTOTP()
-		if err != nil {
-			c.flash(w, "生成 TOTP 失败")
-		} else if err := c.st.SetTOTP(ctx, u.ID, secret); err == nil {
-			_ = c.st.Log(ctx, user, "user.totp.on", name, "")
-			c.flash(w, name+" 的 TOTP 已开启;密钥(只显示一次,请让本人立即扫码录入): "+secret)
-		}
-	}
-	http.Redirect(w, r, "/users", http.StatusSeeOther)
-}
-
 func (c *Console) doUserUnlock(w http.ResponseWriter, r *http.Request, user string) {
 	name := formValue(r, "name")
 	c.lim.Reset(name)
@@ -388,7 +361,7 @@ func (c *Console) doUserUnlock(w http.ResponseWriter, r *http.Request, user stri
 }
 
 // doUserCertRevoke 吊销某员工的设备证书:吊销后该设备下次重连失败,
-// 现有会话立即断开(TOTP 验证不适用,管理员操作留痕即可)。
+// 现有会话立即断开(管理员操作留痕)。
 func (c *Console) doUserCertRevoke(w http.ResponseWriter, r *http.Request, user string) {
 	ctx := r.Context()
 	name := formValue(r, "name")
@@ -449,7 +422,7 @@ func filterConns(in []store.ConnLog, q, cloud string) []store.ConnLog {
 		if cloud != "" && l.CloudID != cloud {
 			continue
 		}
-		if q != "" && !strings.Contains(strings.ToLower(l.UserName+" "+l.ChannelID+" "+l.CloseReason), q) {
+		if q != "" && !strings.Contains(strings.ToLower(l.UserName+" "+l.ChannelID+" "+l.SourceAddr+" "+l.Target+" "+l.CloseReason), q) {
 			continue
 		}
 		out = append(out, l)
@@ -462,10 +435,10 @@ func (c *Console) exportConns(w http.ResponseWriter, r *http.Request, user strin
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="zz-conns.csv"`)
 	wr := csv.NewWriter(w)
-	_ = wr.Write([]string{"时间", "账号", "通道", "云", "开始", "结束", "上行", "下行", "结束原因"})
+	_ = wr.Write([]string{"时间", "账号", "通道", "云", "来源", "目标", "开始", "结束", "上行", "下行", "结束原因"})
 	for _, l := range logs {
 		_ = wr.Write([]string{
-			fmtTime(l.StartedAt), l.UserName, l.ChannelID, l.CloudID,
+			fmtTime(l.StartedAt), l.UserName, l.ChannelID, l.CloudID, l.SourceAddr, l.Target,
 			fmtTime(l.StartedAt), fmtTime(l.EndedAt), fmt.Sprint(l.BytesIn), fmt.Sprint(l.BytesOut), l.CloseReason,
 		})
 	}
@@ -598,4 +571,68 @@ func contains(v []string, s string) bool {
 func mustChannels(ctx context.Context, st *store.Store) []store.Channel {
 	chs, _ := st.ListChannels(ctx)
 	return chs
+}
+
+// doGrantToggle 是 S7 的即时授权:单个勾选框直接落库,不再有"保存矩阵"按钮。
+func (c *Console) doGrantToggle(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	gidInt, err1 := strconvAtoi(formValue(r, "group_id"), 0)
+	rowInt, err2 := strconvAtoi(formValue(r, "channel_row_id"), 0)
+	gid, rowID := int64(gidInt), int64(rowInt)
+	want := formValue(r, "want") == "1"
+	if err1 != nil || err2 != nil {
+		c.flash(w, "授权参数不合法")
+		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+		return
+	}
+	var ch *store.Channel
+	all, _ := c.st.ListChannelsAll(ctx)
+	for i := range all {
+		if all[i].ID == rowID {
+			ch = &all[i]
+			break
+		}
+	}
+	if ch == nil {
+		c.flash(w, "通道不存在")
+		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+		return
+	}
+	groups, _ := c.st.ListGroups(ctx)
+	var gname string
+	for _, g := range groups {
+		if g.ID == gid {
+			gname = g.Name
+			break
+		}
+	}
+	if gname == "" {
+		c.flash(w, "组不存在")
+		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+		return
+	}
+	if want {
+		if err := c.st.Grant(ctx, gid, rowID); err != nil {
+			c.flash(w, "授权失败: "+err.Error())
+		} else {
+			_ = c.st.Log(ctx, user, "grant.add", ch.ChannelID, "组 "+gname)
+			c.flash(w, "已授权组 "+gname+" → "+ch.ChannelID+"(立即生效)")
+		}
+	} else {
+		if err := c.st.Revoke(ctx, gid, rowID); err != nil {
+			c.flash(w, "撤销失败: "+err.Error())
+		} else {
+			_ = c.st.Log(ctx, user, "grant.revoke", ch.ChannelID, "组 "+gname)
+			if c.hooks.KickUserChannel != nil {
+				members, _ := c.st.GroupMembers(ctx, gid)
+				for _, name := range members {
+					if u, _ := c.st.UserByName(ctx, name); u != nil {
+						c.hooks.KickUserChannel(u.ID, ch.ChannelID, "权限吊销")
+					}
+				}
+			}
+			c.flash(w, "已撤销组 "+gname+" → "+ch.ChannelID+",该组存量会话已断开")
+		}
+	}
+	http.Redirect(w, r, "/grants", http.StatusSeeOther)
 }

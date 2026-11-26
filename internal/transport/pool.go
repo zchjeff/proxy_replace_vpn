@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,19 +31,31 @@ func nextSessionSeq() int64 { return sessionSeq.Add(1) }
 // Dialer 拨号器:prefer-quic,QUIC 3s 超时后回退 TCP;last-good 记录
 // 上次成功的载体(TTL 1h),期间先试它。
 type Dialer struct {
-	ALPN        string
-	ServerPin   Pin
-	Cert        *tls.Certificate // 可选:对端要求客户端证书时使用
-	ForceTCP    bool             // 测试/诊断:强制 TCP
-	ForceQUIC   bool             // 测试/诊断:强制 QUIC
-	QUICTimeout time.Duration    // 默认 3s
-	TCPConns    int              // 默认 3
-	LastGoodPath string          // 可选:last-good 缓存文件
+	ALPN         string
+	ServerPin    Pin
+	ServerPins   []Pin            // 轮换期:新旧指纹任一匹配即接受
+	Cert         *tls.Certificate // 可选:对端要求客户端证书时使用
+	ForceTCP     bool             // 测试/诊断:强制 TCP
+	ForceQUIC    bool             // 测试/诊断:强制 QUIC
+	QUICTimeout  time.Duration    // 默认 3s
+	TCPConns     int              // 默认 3
+	LastGoodPath string           // 可选:last-good 缓存文件
 }
 
 type lastGood struct {
 	Transport string    `json:"transport"`
 	At        time.Time `json:"at"`
+}
+
+func (d *Dialer) verifyPeer() func([][]byte, [][]*x509.Certificate) error {
+	pins := d.ServerPins
+	if len(pins) == 0 && d.ServerPin != "" {
+		pins = []Pin{d.ServerPin}
+	}
+	if len(pins) == 1 {
+		return VerifyPeerPin(pins[0])
+	}
+	return VerifyPeerPins(pins)
 }
 
 func (d *Dialer) quicTimeout() time.Duration {
@@ -61,7 +74,7 @@ func (d *Dialer) tcpConns() int {
 
 // Dial 建立到 addr 的连接,返回实际使用的载体由 Conn.Transport() 给出。
 func (d *Dialer) Dial(ctx context.Context, addr string) (Conn, error) {
-	if d.ServerPin == "" {
+	if d.ServerPin == "" && len(d.ServerPins) == 0 {
 		return nil, errors.New("transport: dialer has no server pin")
 	}
 	if d.ForceQUIC {
@@ -100,7 +113,7 @@ func (d *Dialer) dialQUIC(ctx context.Context, addr string) (Conn, error) {
 		NextProtos:            []string{d.ALPN},
 		MinVersion:            tls.VersionTLS13,
 		InsecureSkipVerify:    true, // 身份完全由指纹固定,不信 CA 链
-		VerifyPeerCertificate: VerifyPeerPin(d.ServerPin),
+		VerifyPeerCertificate: d.verifyPeer(),
 	}
 	if d.Cert != nil {
 		cfg.Certificates = []tls.Certificate{*d.Cert}
@@ -125,7 +138,7 @@ func (d *Dialer) dialTCP(ctx context.Context, addr string) (Conn, error) {
 		NextProtos:            []string{d.ALPN},
 		MinVersion:            tls.VersionTLS13,
 		InsecureSkipVerify:    true,
-		VerifyPeerCertificate: VerifyPeerPin(d.ServerPin),
+		VerifyPeerCertificate: d.verifyPeer(),
 	}
 	if d.Cert != nil {
 		cfg.Certificates = []tls.Certificate{*d.Cert}

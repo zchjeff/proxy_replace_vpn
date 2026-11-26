@@ -8,6 +8,9 @@
     <div class="field" style="min-width:150px;margin:0"><label>云</label>
       <select name="cloud"><option value="">全部云</option>{{range .Clouds}}<option value="{{.ID}}" {{if eq $.FCloud .ID}}selected{{end}}>{{.Display}} ({{.ID}})</option>{{end}}</select>
     </div>
+    <div class="field" style="min-width:140px;margin:0"><label>组</label>
+      <select name="group"><option value="">全部组</option>{{range .Groups}}<option value="{{.Name}}" {{if eq $.FGroup .Name}}selected{{end}}>{{.Name}}</option>{{end}}</select>
+    </div>
     <div class="field" style="min-width:140px;margin:0"><label>状态</label>
       <select name="status"><option value="">全部状态</option>
         <option value="正常" {{if eq .FStatus "正常"}}selected{{end}}>正常</option>
@@ -17,6 +20,7 @@
       </select>
     </div>
     <button class="btn" type="submit">筛选</button>
+    <a class="btn" href="/channels/import">YAML 导入</a>
     <a class="btn primary" href="/channels/new">新增通道</a>
   </form>
 </div>
@@ -51,7 +55,7 @@
 
 {{if .Policies}}
 <div class="card">
-  <div class="card-h"><h2>云白名单(allowed)</h2><span class="hint">allowed 只能是云登记表 cap 的子集;提升端口需 TOTP</span></div>
+  <div class="card-h"><h2>云白名单(allowed)</h2><span class="hint">allowed 只能是云登记表 cap 的子集</span></div>
   {{range .Clouds}}
   {{if index $.Policies .ID}}
   <form method="post" action="/policy" style="border-top:1px solid var(--line);padding:12px 0">
@@ -62,7 +66,6 @@
       </div>
       <div class="field" style="flex:2;min-width:240px;margin:0"><label>allowed_cidrs(逗号分隔)</label><input type="text" name="cidrs" value="{{join (index $.Policies .ID).AllowedCIDRs ", "}}"></div>
       <div class="field" style="min-width:160px;margin:0"><label>allowed_ports</label><input type="text" name="ports" value="{{range $i,$p := (index $.Policies .ID).AllowedPorts}}{{if $i}},{{end}}{{$p}}{{end}}"></div>
-      <div class="field" style="min-width:120px;margin:0"><label>TOTP(扩大时)</label><input type="text" name="totp" inputmode="numeric" placeholder="6 位"></div>
       <button class="btn" type="submit">保存白名单</button>
     </div>
     <label class="hint"><input type="checkbox" name="confirm_clear" value="1"> 确认清空(仅在确实要清空时勾选)</label>

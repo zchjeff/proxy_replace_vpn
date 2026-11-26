@@ -79,6 +79,14 @@ func TestVerifyRollback(t *testing.T) {
 	}
 }
 
+func TestVerifySameVersionReplayAccepted(t *testing.T) {
+	pub, priv := testKeys(t)
+	blob := Encode(goodPackage(1))
+	if _, err := VerifyBlob(blob, Sign(priv, blob), pub, 1, testCap(t)); err != nil {
+		t.Fatalf("same-version replay should verify for idempotent ACK: %v", err)
+	}
+}
+
 func TestVerifyUnknownField(t *testing.T) {
 	pub, priv := testKeys(t)
 	blob := Encode(goodPackage(1))

@@ -1,0 +1,47 @@
+{{define "content"}}
+<h1>YAML 导入</h1>
+<p class="sub">先解析、校验、出差异预览,确认后才落库;校验不通过的行不会写入。</p>
+
+<div class="card">
+  <form method="post" action="/channels/import/preview">
+    <div class="field">
+      <label>YAML(支持 channels: 列表或直接列表)</label>
+      <textarea name="yaml" rows="14" class="mono" style="width:100%">{{if .YAML}}{{.YAML}}{{else}}{{.Sample}}{{end}}</textarea>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn primary" type="submit">解析并预览差异</button>
+      <a class="btn" href="/channels">返回通道列表</a>
+    </div>
+  </form>
+</div>
+
+{{if .Preview}}
+<div class="card">
+  <div class="card-h"><h2>差异预览</h2><span class="hint">新增 {{.Add}} · 更新 {{.Update}} · 无变化 {{.Same}} · 错误 {{.Bad}}</span></div>
+  <table>
+    <thead><tr><th>#</th><th>结果</th><th>通道名 / channel_id</th><th>云</th><th>目标</th><th>授权组</th><th>变更 / 错误</th></tr></thead>
+    <tbody>
+    {{range .Rows}}
+      <tr>
+        <td>{{.No}}</td>
+        <td><span class="chip {{.Tone}}">{{.Action}}</span></td>
+        <td><b>{{.Name}}</b><div class="hint mono">{{.ChannelID}}</div></td>
+        <td>{{.Cloud}}</td>
+        <td class="mono">{{.Target}} <span class="chip">{{.Proto}}</span></td>
+        <td>{{range .Groups}}<span class="chip neutral">{{.}}</span> {{end}}</td>
+        <td>
+          {{range .Errors}}<div class="hint" style="color:var(--err)">{{.}}</div>{{end}}
+          {{range .Changes}}<div class="hint">{{.}}</div>{{end}}
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  <form method="post" action="/channels/import/apply" style="margin-top:12px">
+    <input type="hidden" name="yaml" value="{{.YAML}}">
+    <button class="btn primary" type="submit" {{if .Bad}}disabled{{end}}>确认写入({{.Add}} 新增 / {{.Update}} 更新)</button>
+    {{if .Bad}}<span class="hint">存在 {{.Bad}} 行错误,修正后重新预览。</span>{{end}}
+  </form>
+</div>
+{{end}}
+{{end}}

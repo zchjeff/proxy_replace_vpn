@@ -79,6 +79,7 @@ type agentTunnel struct {
 	conn        transport.Conn
 	ctrl        transport.Stream
 	ctrlMu      sync.Mutex // 串行化控制流写(push/udp_open/udp_close/ping)
+	pushMu      sync.Mutex // 串行化配置推送(立即推送与轮询补偿可能并发)
 	pendMu      sync.Mutex
 	pendingUDP  map[uint32]chan *proto.UDPOpenResp
 	pendingPong map[uint64]pongWaiter
@@ -157,6 +158,7 @@ func (m *TunnelMgr) Manage(ctx context.Context, ag store.Agent) {
 		go t.returnPump(ctx)
 		go t.pingLoop(ctx)
 		go t.statsLoop(ctx)
+		go m.watchConfig(ctx, t)
 		// 连上即推最新配置(上线即推配置)
 		if err := m.PushLatest(ctx, ag.CloudID); err != nil {
 			m.log.Warn("initial config push", "cloud", ag.CloudID, "err", err)
@@ -204,6 +206,28 @@ func (m *TunnelMgr) Restart(ctx context.Context, ag store.Agent) {
 		}
 		m.mu.Unlock()
 	}()
+}
+
+// WatchAgents 周期对齐 agents 表与拨号循环。
+// CLI add-agent / package 直接写库、没有进程内通知;没有这个补偿,
+// 服务端不重启就永远不会为 CLI 新登记的 agent 起 Manage 循环。
+func (m *TunnelMgr) WatchAgents(ctx context.Context) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			agents, err := m.st.ListAgents(ctx)
+			if err != nil {
+				continue
+			}
+			for _, ag := range agents {
+				m.Ensure(ctx, ag)
+			}
+		}
+	}
 }
 
 // Ensure 在尚无 Manage 循环时启动一个(幂等)。
@@ -263,9 +287,16 @@ func (m *TunnelMgr) dialAgent(ctx context.Context, ag store.Agent) (transport.Co
 	if err != nil {
 		return nil, fmt.Errorf("bad agent cert fp: %w", err)
 	}
+	var pins []transport.Pin
+	if ag.PrevCertFP != "" && time.Now().Unix() < ag.PrevCertUntil {
+		if p, err := transport.ParsePin(ag.PrevCertFP); err == nil {
+			pins = append(pins, p)
+		}
+	}
 	d := &transport.Dialer{
 		ALPN:         agentALPN,
 		ServerPin:    pin,
+		ServerPins:   append(pins, pin),
 		Cert:         &m.cert,
 		LastGoodPath: filepath.Join(m.stateDir, "lastgood-"+ag.CloudID+".json"),
 	}
@@ -573,6 +604,7 @@ func (t *agentTunnel) saveStats() {
 		ConfigVersion: st.ConfigVersion, ConfigSha256: st.ConfigSha256,
 		UptimeS: st.UptimeS, Streams: st.Streams, Backends: st.Backends,
 		RTTms: st.RTTms, FD: st.FD, MemKB: st.MemKB,
+		BackendAttempts: st.BackendAttempts, BackendFailures: st.BackendFailures,
 	}
 	b, err := json.Marshal(as)
 	if err != nil {
@@ -651,6 +683,38 @@ func (m *TunnelMgr) unregisterRoute(agentSid uint32) {
 	m.mu.Unlock()
 }
 
+// watchConfig 每 3 秒对齐一次“DB 最新配置版本”和“agent 已应用版本”。
+// 控制台变更走 Rebuild→PushLatest 立即下发;CLI 直接写库、没有进程内通知,
+// 由这里补偿,避免 CLI 改完通道后 agent 一直用旧配置直到重连。
+func (m *TunnelMgr) watchConfig(ctx context.Context, t *agentTunnel) {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	cloudID := t.agent.CloudID
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.closeCh:
+			return
+		case <-ticker.C:
+			if m.Get(cloudID) != t {
+				return
+			}
+			_, _, version, _, err := m.st.LatestConfig(ctx, cloudID)
+			if err != nil || version == 0 {
+				continue
+			}
+			ag, ok := m.latestAgent(ctx, cloudID)
+			if !ok || ag.AppliedVersion >= version {
+				continue
+			}
+			if err := m.PushLatest(ctx, cloudID); err != nil {
+				m.log.Warn("config poll push", "cloud", cloudID, "version", version, "err", err)
+			}
+		}
+	}
+}
+
 // PushLatest 推送某云最新签名配置并等 ack。
 func (m *TunnelMgr) PushLatest(ctx context.Context, cloudID string) error {
 	blob, sig, version, _, err := m.st.LatestConfig(ctx, cloudID)
@@ -663,6 +727,17 @@ func (m *TunnelMgr) PushLatest(ctx context.Context, cloudID string) error {
 	t := m.Get(cloudID)
 	if t == nil {
 		return nil // 离线;连上时会推
+	}
+	t.pushMu.Lock()
+	defer t.pushMu.Unlock()
+	if m.Get(cloudID) != t {
+		return nil // 等待期间隧道已重建,新隧道会自行推
+	}
+	// agent 已持有该版本(或更高)时不再重推:agent 侧要求版本严格递增,
+	// 同版本重推会被当成回滚拒绝并上报 alarm——agent 重启后重连就会踩到。
+	if ag, ok := m.latestAgent(ctx, cloudID); ok && ag.AppliedVersion >= version {
+		m.log.Debug("config push skipped (already applied)", "cloud", cloudID, "version", version)
+		return nil
 	}
 	// 清空旧 ack 槽
 	select {

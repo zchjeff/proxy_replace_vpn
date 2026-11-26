@@ -1,4 +1,4 @@
-// S9 / S10 agent 页、安装包一次性下载、SSH 装机 TOTP 门禁。
+// S9 / S10 agent 页、安装包一次性下载、SSH 装机表单校验。
 const { test, expect } = require('@playwright/test');
 const { goto, shot, expectFlash } = require('../support/ui');
 
@@ -19,14 +19,15 @@ test('agent 页展示运行状态、白名单、已登记 agent、隧道指纹',
   await shot(page, 'S9-agent');
 });
 
-test('SSH 远程安装表单预填 endpoint / cap,无 TOTP 被拦', async ({ page }) => {
+test('SSH 远程安装表单预填 endpoint / cap,缺主机被拦', async ({ page }) => {
   await goto(page, '/agent/cloud1/install', 'SSH 远程安装');
   await expect(page.locator('input[name="host"]')).toHaveValue('10.9.9.9');
   await expect(page.locator('input[name="port"]')).toHaveValue('22');
-  await page.fill('input[name="host"]', '10.9.9.10');
-  await page.fill('input[name="totp"]', 'xxxxxx'); // 浏览器 required 校验放行;服务端校验必然失败
+  // 摘掉 host 的 required,让空值直达服务端校验(浏览器校验会拦住提交)。
+  await page.$eval('input[name="host"]', (el) => el.removeAttribute('required'));
+  await page.fill('input[name="host"]', '');
   await page.click('button:has-text("生成安装包并 SSH 安装")');
-  await expect(page.locator('body')).toContainText('需要输入当前账号的 TOTP 动态码');
+  await expect(page.locator('body')).toContainText('请填写 SSH 主机与 agent endpoint');
   await shot(page, 'S10-agent-install');
 });
 

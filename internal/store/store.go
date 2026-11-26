@@ -112,7 +112,6 @@ CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
-  totp_secret TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'active',
   created_at INTEGER NOT NULL
 );
@@ -226,6 +225,17 @@ ALTER TABLE channels ADD COLUMN time_from TEXT NOT NULL DEFAULT '';
 ALTER TABLE channels ADD COLUMN time_to TEXT NOT NULL DEFAULT '';
 ALTER TABLE channels ADD COLUMN bandwidth_kbps INTEGER NOT NULL DEFAULT 0;
 `,
+	// v7:S8 连接日志补来源内网 IP 与目标(审计/排障必需)
+	`
+ALTER TABLE conn_logs ADD COLUMN source_addr TEXT NOT NULL DEFAULT '';
+ALTER TABLE conn_logs ADD COLUMN target TEXT NOT NULL DEFAULT '';
+`,
+	// v8:S9 证书到期与双指纹轮换窗口
+	`
+ALTER TABLE agents ADD COLUMN cert_not_after INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agents ADD COLUMN prev_cert_fp TEXT NOT NULL DEFAULT '';
+ALTER TABLE agents ADD COLUMN prev_cert_until INTEGER NOT NULL DEFAULT 0;
+`,
 }
 
 func (s *Store) migrate() error {
@@ -274,6 +284,9 @@ type Agent struct {
 	Name           string `json:"name"`
 	Endpoint       string `json:"endpoint"`
 	CertFP         string `json:"cert_fp"`
+	CertNotAfter   int64  `json:"cert_not_after"`
+	PrevCertFP     string `json:"prev_cert_fp"`
+	PrevCertUntil  int64  `json:"prev_cert_until"`
 	Status         string `json:"status"`
 	LastSeen       int64  `json:"last_seen"`
 	AppliedVersion uint64 `json:"applied_version"`
@@ -284,14 +297,16 @@ type Agent struct {
 
 // AgentStats 是 agent Stats 上报的结构化视图。
 type AgentStats struct {
-	ConfigVersion uint64 `json:"config_version"`
-	ConfigSha256  string `json:"config_sha256"`
-	UptimeS       int64  `json:"uptime_s"`
-	Streams       int    `json:"streams"`
-	Backends      int    `json:"backends"`
-	RTTms         int64  `json:"rtt_ms"`
-	FD            int    `json:"fd"`
-	MemKB         int64  `json:"mem_kb"`
+	ConfigVersion   uint64 `json:"config_version"`
+	ConfigSha256    string `json:"config_sha256"`
+	UptimeS         int64  `json:"uptime_s"`
+	Streams         int    `json:"streams"`
+	Backends        int    `json:"backends"`
+	RTTms           int64  `json:"rtt_ms"`
+	FD              int    `json:"fd"`
+	MemKB           int64  `json:"mem_kb"`
+	BackendAttempts int64  `json:"backend_attempts"`
+	BackendFailures int64  `json:"backend_failures"`
 }
 
 // Stats 解析 StatsJSON;空值返回零值。
@@ -323,7 +338,6 @@ type User struct {
 	ID           int64  `json:"id"`
 	Name         string `json:"name"`
 	PasswordHash string `json:"-"`
-	TOTPSecret   string `json:"-"`
 	Status       string `json:"status"`
 	IsAdmin      bool   `json:"is_admin"`
 	LastLogin    int64  `json:"last_login"`
@@ -479,8 +493,11 @@ func (s *Store) SetCloudPolicy(ctx context.Context, cloudID string, p CloudPolic
 func (s *Store) UpsertAgent(ctx context.Context, cloudID, name, endpoint, certFP string) (int64, error) {
 	if _, err := s.db.ExecContext(ctx,
 		`INSERT INTO agents (cloud_id, name, endpoint, cert_fp, created_at) VALUES (?,?,?,?,?)
-		 ON CONFLICT(cloud_id) DO UPDATE SET name=excluded.name, endpoint=excluded.endpoint, cert_fp=excluded.cert_fp`,
-		cloudID, name, endpoint, certFP, now()); err != nil {
+		 ON CONFLICT(cloud_id) DO UPDATE SET
+		   prev_cert_fp = CASE WHEN agents.cert_fp <> excluded.cert_fp THEN agents.cert_fp ELSE agents.prev_cert_fp END,
+		   prev_cert_until = CASE WHEN agents.cert_fp <> excluded.cert_fp THEN ? ELSE agents.prev_cert_until END,
+		   name=excluded.name, endpoint=excluded.endpoint, cert_fp=excluded.cert_fp`,
+		cloudID, name, endpoint, certFP, now(), now()+24*3600); err != nil {
 		return 0, err
 	}
 	// 同 UpsertGroup:DO UPDATE 不保证 LastInsertId 有效,一律按 cloud_id 回查。
@@ -491,9 +508,15 @@ func (s *Store) UpsertAgent(ctx context.Context, cloudID, name, endpoint, certFP
 	return id, nil
 }
 
+// SetAgentCertMeta 记录当前 agent 证书到期时间(展示/轮换提醒用)。
+func (s *Store) SetAgentCertMeta(ctx context.Context, cloudID string, notAfter int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE agents SET cert_not_after=? WHERE cloud_id=?`, notAfter, cloudID)
+	return err
+}
+
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, cloud_id, name, endpoint, cert_fp, status, last_seen, applied_version, applied_sha256, stats_json FROM agents WHERE deleted_at IS NULL ORDER BY cloud_id`)
+		`SELECT id, cloud_id, name, endpoint, cert_fp, cert_not_after, prev_cert_fp, prev_cert_until, status, last_seen, applied_version, applied_sha256, stats_json FROM agents WHERE deleted_at IS NULL ORDER BY cloud_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -501,7 +524,7 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	var out []Agent
 	for rows.Next() {
 		var a Agent
-		if err := rows.Scan(&a.ID, &a.CloudID, &a.Name, &a.Endpoint, &a.CertFP, &a.Status, &a.LastSeen, &a.AppliedVersion, &a.AppliedSha256, &a.StatsJSON); err != nil {
+		if err := rows.Scan(&a.ID, &a.CloudID, &a.Name, &a.Endpoint, &a.CertFP, &a.CertNotAfter, &a.PrevCertFP, &a.PrevCertUntil, &a.Status, &a.LastSeen, &a.AppliedVersion, &a.AppliedSha256, &a.StatsJSON); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -766,8 +789,8 @@ func (s *Store) UserByName(ctx context.Context, name string) (*User, error) {
 	var u User
 	var admin int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, password_hash, totp_secret, status, is_admin, last_login FROM users WHERE name=?`, name).
-		Scan(&u.ID, &u.Name, &u.PasswordHash, &u.TOTPSecret, &u.Status, &admin, &u.LastLogin)
+		`SELECT id, name, password_hash, status, is_admin, last_login FROM users WHERE name=?`, name).
+		Scan(&u.ID, &u.Name, &u.PasswordHash, &u.Status, &admin, &u.LastLogin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -787,8 +810,8 @@ func (s *Store) UserByID(ctx context.Context, userID int64) (*User, error) {
 	var u User
 	var admin int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, password_hash, totp_secret, status, is_admin, last_login FROM users WHERE id=?`, userID).
-		Scan(&u.ID, &u.Name, &u.PasswordHash, &u.TOTPSecret, &u.Status, &admin, &u.LastLogin)
+		`SELECT id, name, password_hash, status, is_admin, last_login FROM users WHERE id=?`, userID).
+		Scan(&u.ID, &u.Name, &u.PasswordHash, &u.Status, &admin, &u.LastLogin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -812,7 +835,7 @@ func (s *Store) SetAdmin(ctx context.Context, userID int64, admin bool) error {
 // ListUsers 全部用户(控制台用户管理页)。
 func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, password_hash, totp_secret, status, is_admin, last_login FROM users ORDER BY id`)
+		`SELECT id, name, password_hash, status, is_admin, last_login FROM users ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -821,18 +844,13 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	for rows.Next() {
 		var u User
 		var admin int
-		if err := rows.Scan(&u.ID, &u.Name, &u.PasswordHash, &u.TOTPSecret, &u.Status, &admin, &u.LastLogin); err != nil {
+		if err := rows.Scan(&u.ID, &u.Name, &u.PasswordHash, &u.Status, &admin, &u.LastLogin); err != nil {
 			return nil, err
 		}
 		u.IsAdmin = admin != 0
 		out = append(out, u)
 	}
 	return out, rows.Err()
-}
-
-func (s *Store) SetTOTP(ctx context.Context, userID int64, secret string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE users SET totp_secret=? WHERE id=?`, secret, userID)
-	return err
 }
 
 // SetUserLastLogin 记录登录成功时间(S7 最近登录)。
@@ -1004,10 +1022,10 @@ func (s *Store) NextVersion(ctx context.Context, cloudID string) (uint64, error)
 
 // ---- 留痕 ----
 
-func (s *Store) ConnStart(ctx context.Context, userID int64, channelID, cloudID string) (int64, error) {
+func (s *Store) ConnStart(ctx context.Context, userID int64, channelID, cloudID, sourceAddr, target string) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO conn_logs (user_id, channel_id, cloud_id, started_at) VALUES (?,?,?,?)`,
-		userID, channelID, cloudID, now())
+		`INSERT INTO conn_logs (user_id, channel_id, cloud_id, source_addr, target, started_at) VALUES (?,?,?,?,?,?)`,
+		userID, channelID, cloudID, sourceAddr, target, now())
 	if err != nil {
 		return 0, err
 	}
@@ -1035,6 +1053,8 @@ type ConnLog struct {
 	UserName    string `json:"user"`
 	ChannelID   string `json:"channel_id"`
 	CloudID     string `json:"cloud_id"`
+	SourceAddr  string `json:"source_addr"`
+	Target      string `json:"target"`
 	StartedAt   int64  `json:"started_at"`
 	EndedAt     int64  `json:"ended_at"`
 	BytesIn     int64  `json:"bytes_in"`
@@ -1045,7 +1065,7 @@ type ConnLog struct {
 // ListConnLogs 最近 limit 条连接留痕(带用户名)。
 func (s *Store) ListConnLogs(ctx context.Context, limit int) ([]ConnLog, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT l.id, COALESCE(u.name,'?'), l.channel_id, l.cloud_id, l.started_at, COALESCE(l.ended_at,0), l.bytes_in, l.bytes_out, l.close_reason
+		SELECT l.id, COALESCE(u.name,'?'), l.channel_id, l.cloud_id, l.source_addr, l.target, l.started_at, COALESCE(l.ended_at,0), l.bytes_in, l.bytes_out, l.close_reason
 		FROM conn_logs l LEFT JOIN users u ON u.id = l.user_id
 		ORDER BY l.id DESC LIMIT ?`, limit)
 	if err != nil {
@@ -1055,7 +1075,7 @@ func (s *Store) ListConnLogs(ctx context.Context, limit int) ([]ConnLog, error) 
 	var out []ConnLog
 	for rows.Next() {
 		var l ConnLog
-		if err := rows.Scan(&l.ID, &l.UserName, &l.ChannelID, &l.CloudID, &l.StartedAt, &l.EndedAt, &l.BytesIn, &l.BytesOut, &l.CloseReason); err != nil {
+		if err := rows.Scan(&l.ID, &l.UserName, &l.ChannelID, &l.CloudID, &l.SourceAddr, &l.Target, &l.StartedAt, &l.EndedAt, &l.BytesIn, &l.BytesOut, &l.CloseReason); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
@@ -1095,7 +1115,7 @@ func (s *Store) ListChangeLogs(ctx context.Context, limit int) ([]ChangeLog, err
 // ListConnLogsByChannel 某通道最近 limit 条连接留痕(S5 通道详情)。
 func (s *Store) ListConnLogsByChannel(ctx context.Context, channelID string, limit int) ([]ConnLog, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT l.id, COALESCE(u.name,'?'), l.channel_id, l.cloud_id, l.started_at, COALESCE(l.ended_at,0), l.bytes_in, l.bytes_out, l.close_reason
+		SELECT l.id, COALESCE(u.name,'?'), l.channel_id, l.cloud_id, l.source_addr, l.target, l.started_at, COALESCE(l.ended_at,0), l.bytes_in, l.bytes_out, l.close_reason
 		FROM conn_logs l LEFT JOIN users u ON u.id = l.user_id
 		WHERE l.channel_id=? ORDER BY l.id DESC LIMIT ?`, channelID, limit)
 	if err != nil {
@@ -1105,7 +1125,7 @@ func (s *Store) ListConnLogsByChannel(ctx context.Context, channelID string, lim
 	var out []ConnLog
 	for rows.Next() {
 		var l ConnLog
-		if err := rows.Scan(&l.ID, &l.UserName, &l.ChannelID, &l.CloudID, &l.StartedAt, &l.EndedAt, &l.BytesIn, &l.BytesOut, &l.CloseReason); err != nil {
+		if err := rows.Scan(&l.ID, &l.UserName, &l.ChannelID, &l.CloudID, &l.SourceAddr, &l.Target, &l.StartedAt, &l.EndedAt, &l.BytesIn, &l.BytesOut, &l.CloseReason); err != nil {
 			return nil, err
 		}
 		out = append(out, l)

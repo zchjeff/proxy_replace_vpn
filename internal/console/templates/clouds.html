@@ -13,7 +13,7 @@
           <td>{{if .Cloud.Account}}{{.Cloud.Account}}{{else}}<span class="hint">未填</span>{{end}}</td>
           <td class="mono">{{if .Cloud.Endpoint}}{{.Cloud.Endpoint}}{{else}}<span class="hint">未填(出包时)</span>{{end}}</td>
           <td class="mono">{{join .Cloud.CapCIDRs ", "}}<div class="hint">allowed: {{.Allowed}} / ports: {{.Ports}}</div></td>
-          <td>{{if .Agent}}<span class="chip {{if eq .Agent.Status "online"}}ok{{else}}warn{{end}}">{{.Agent.Status}}</span><div class="hint mono">{{.AgentID}}</div>{{else}}<span class="chip warn">等待上线</span><div class="hint mono">{{.AgentID}}</div>{{end}}</td>
+          <td>{{if .Agent}}<span class="chip {{if eq .Agent.Status "online"}}ok{{else}}warn{{end}}">{{statusText .Agent.Status}}</span><div class="hint mono">{{.AgentID}}</div>{{else}}<span class="chip warn">等待上线</span><div class="hint mono">{{.AgentID}}</div>{{end}}</td>
           <td>{{.Enabled}} 启用 / {{.Total}} 总数</td>
           <td class="nowrap">
             <a class="btn sm" href="/agent/{{.Cloud.ID}}">安装 / 详情</a>

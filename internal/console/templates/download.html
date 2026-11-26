@@ -7,8 +7,8 @@
     <h2>agent 安装包</h2>
     <p>agent 必须按云生成(内含该云证书、cap 与 policy)。到 <a href="/clouds">云登记</a> 选择云,再点「安装 / 详情」生成。</p>
     <div class="kv">
-      <div class="k">安装三步</div><div class="mono">scp zz-agent.tgz root@A:/root/ && tar xzf ... && /root/zz-agent/install.sh</div>
-      <div class="k">安装后</div><div>systemd 常驻;ZZ 探测到隧道即自动上线</div>
+      <div class="k">安装三步</div><div class="mono">scp zz-agent.tgz root@A:/root/ && tar xzf zz-agent.tgz && sudo ./install.sh</div>
+      <div class="k">安装后</div><div>docker compose 常驻(容器内自检);ZZ 探测到隧道即自动上线</div>
       <div class="k">有效期</div><div>24 小时,一次性;下载后归档删除</div>
     </div>
   </div>

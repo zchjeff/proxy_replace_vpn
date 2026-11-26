@@ -32,12 +32,10 @@
   <div class="kv">
     <div class="k">账号</div><div class="mono">{{.U.Name}}</div>
     <div class="k">最近登录</div><div>{{if .U.LastLogin}}{{fmtTime .U.LastLogin}}{{else}}-{{end}}</div>
-    <div class="k">TOTP</div><div>{{if .U.TOTPSecret}}<span class="chip ok">已绑定</span>{{else}}<span class="chip warn">未绑定</span>{{end}}</div>
     <div class="k">设备证书</div><div>{{len .Certs}} / 2(超过需管理员吊销旧证书)</div>
   </div>
   <div class="row" style="margin-top:12px">
     <form class="inline" method="post" action="/users/toggle"><input type="hidden" name="name" value="{{.U.Name}}"><button class="btn">{{if eq .U.Status "active"}}禁用账号{{else}}启用账号{{end}}</button></form>
-    <form class="inline" method="post" action="/users/totp"><input type="hidden" name="name" value="{{.U.Name}}"><button class="btn">{{if .U.TOTPSecret}}重置 TOTP{{else}}生成 TOTP{{end}}</button></form>
     <form class="inline" method="post" action="/users/unlock"><input type="hidden" name="name" value="{{.U.Name}}"><button class="btn">解除登录锁定</button></form>
     <a class="btn" href="/users">返回列表</a>
   </div>

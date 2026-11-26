@@ -1,14 +1,13 @@
-// Playwright globalSetup:准备真实服务端,绑定管理员 TOTP,保存登录态。
+// Playwright globalSetup:准备真实服务端,保存登录态。
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('@playwright/test');
 const paths = require('./support/paths');
 const srv = require('./support/server');
-const totp = require('./support/totp');
 
 module.exports = async () => {
   paths.ensureDirs();
-  for (const f of [paths.stateFile, paths.secretFile, paths.pidFile, paths.serverLog]) {
+  for (const f of [paths.stateFile, paths.pidFile, paths.serverLog]) {
     fs.rmSync(f, { force: true });
   }
 
@@ -30,16 +29,6 @@ module.exports = async () => {
     await page.fill('input[name="user"]', paths.adminUser);
     await page.fill('input[name="password"]', paths.adminPass);
     await page.click('button[type="submit"]');
-    await page.waitForURL('**/totp/setup');
-
-    const notice = await page.locator('.notice.mono').innerText();
-    const m = notice.match(/密钥[:：]\s*([A-Z2-7]+)/i);
-    if (!m) throw new Error(`未从 TOTP 绑定页读到密钥: ${notice}`);
-    const secret = m[1].toUpperCase();
-    fs.writeFileSync(paths.secretFile, secret, { mode: 0o600 });
-
-    await page.fill('input[name="code"]', await totp.now(secret));
-    await page.click('form[action="/totp/setup"] button[type="submit"]');
     try {
       await page.waitForURL(paths.baseURL + '/', { timeout: 10_000 });
     } catch (err) {
@@ -48,12 +37,12 @@ module.exports = async () => {
         ? await page.locator('.flash').innerText()
         : '(无 flash)';
       await page.screenshot({ path: path.join(paths.shotsDir, 'setup-failure.png'), fullPage: true });
-      throw new Error(`TOTP 绑定后仍在 ${url};flash=${flashText}`);
+      throw new Error(`登录后仍在 ${url};flash=${flashText}`);
     }
     await page.locator('h1', { hasText: '总览' }).waitFor();
 
     await ctx.storageState({ path: paths.stateFile });
-    console.log(`[zz-e2e] 服务端就绪 ${paths.baseURL}(admin 已绑定 TOTP)`);
+    console.log(`[zz-e2e] 服务端就绪 ${paths.baseURL}(admin 已登录)`);
     console.log(`[zz-e2e] 产物目录 ${paths.resultsDir}`);
   } catch (err) {
     console.error(`[zz-e2e] 初始化失败,服务端日志尾部:\n${srv.logTail()}`);

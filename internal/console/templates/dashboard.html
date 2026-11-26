@@ -4,12 +4,12 @@
 
 <div class="grid k4">
   {{range .KPIs}}
-  <div class="kpi">
+  <a class="kpi" href="{{.Href}}">
     <div class="label">{{.Label}}</div>
     <div class="value">{{.Value}}</div>
     <p class="sub">{{.Sub}}</p>
     <span class="chip {{.Tone}}">●</span>
-  </div>
+  </a>
   {{end}}
 </div>
 
@@ -25,7 +25,7 @@
             <td><b>{{.Cloud.Display}}</b><div class="hint mono">{{.Cloud.ID}}</div></td>
             <td>
               {{if .Agent}}
-                <span class="chip {{if eq .Agent.Status "online"}}ok{{else if eq .Agent.Status "degraded"}}error{{else}}warn{{end}}">{{.Agent.Status}}</span>
+                <span class="chip {{if eq .Agent.Status "online"}}ok{{else if eq .Agent.Status "degraded"}}error{{else}}warn{{end}}">{{statusText .Agent.Status}}</span>
                 <div class="hint mono">{{.Agent.Name}}</div>
               {{else}}
                 <span class="chip warn">等待上线</span><div class="hint">{{.AgentID}}</div>
@@ -48,7 +48,7 @@
       </table>
     </div>
 
-    <div class="card">
+    <div class="card" id="live">
       <div class="card-h"><h2>实时会话</h2><span class="hint">共 {{len .Live}} 条</span></div>
       <table>
         <thead><tr><th>员工</th><th>通道</th><th>云</th><th>开始</th><th>上行</th><th>下行</th><th></th></tr></thead>

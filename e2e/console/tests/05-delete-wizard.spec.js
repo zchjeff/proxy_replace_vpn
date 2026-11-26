@@ -20,7 +20,7 @@ test('先建一条用后即删的通道', async ({ page }) => {
 test('删除页展示四步影响范围', async ({ page }) => {
   await goto(page, `/channels/delete/${CID}`, `删除通道 ${NAME}`);
   await expect(page.locator('.stepper .step')).toHaveCount(4);
-  await expect(page.locator('.stepper .step.on')).toHaveCount(4);
+  await expect(page.locator('.stepper .step.on')).toHaveCount(1);
   await expect(page.locator('body')).toContainText('永久占用');
   await shot(page, 'S6-delete-wizard');
 });

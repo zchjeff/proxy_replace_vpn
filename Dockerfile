@@ -26,9 +26,8 @@ COPY --from=build /out/zz-agent /usr/local/bin/zz-agent
 COPY --from=build /out/zzselftest /usr/local/bin/zzselftest
 COPY --from=build /out/zz-testbackend /usr/local/bin/zz-testbackend
 COPY deploy/docker/bootstrap.sh /usr/local/bin/zz-bootstrap
-COPY deploy/docker/agent-entrypoint.sh /usr/local/bin/zz-agent-entrypoint
 RUN chmod 0755 /usr/local/bin/zz /usr/local/bin/zz-agent /usr/local/bin/zzselftest \
-      /usr/local/bin/zz-testbackend /usr/local/bin/zz-bootstrap /usr/local/bin/zz-agent-entrypoint
+      /usr/local/bin/zz-testbackend /usr/local/bin/zz-bootstrap
 
 # 测试环境默认 root:agent 需要绑定 443;服务端也可用非 root 运行。
 ENTRYPOINT ["/usr/local/bin/zz"]

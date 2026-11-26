@@ -59,31 +59,11 @@ wait_log() {
   return 1
 }
 
-# 控制台登录（自动完成首次 TOTP setup，并将 secret 持久化到数据卷）。
+# 控制台登录。
 console_login() {
   cookie="$TMP/cookies"
-  page=$(curl -s -c "$cookie" -b "$cookie" \
-    -d 'user=admin&password=admin-pw-000' -L http://127.0.0.1:17001/login)
-  secret=$($DC exec -T server sh -c \
-    "sed -n 's/^ZZ_TOTP_SECRET=//p' /var/lib/zz/console.env 2>/dev/null" | tr -d '\r')
-  if printf '%s' "$page" | grep -q '/totp/setup'; then
-    secret=$(printf '%s' "$page" | grep -oE '[A-Z2-7]{32}' | head -1)
-    [ -n "$secret" ] || { echo "无法从 setup 页面解析 TOTP secret" >&2; return 1; }
-    code=$(go run ./scripts/totpcode "$secret") || return 1
-    curl -s -c "$cookie" -b "$cookie" -d "code=$code" -L \
-      http://127.0.0.1:17001/totp/setup >/dev/null
-    $DC exec -T server sh -c \
-      "printf 'ZZ_TOTP_SECRET=%s\n' '$secret' > /var/lib/zz/console.env; chmod 600 /var/lib/zz/console.env" >/dev/null
-    return 0
-  fi
-  if printf '%s' "$page" | grep -q '/totp/verify'; then
-    [ -n "$secret" ] || { echo "TOTP 已启用但缺少 /var/lib/zz/console.env" >&2; return 1; }
-    code=$(go run ./scripts/totpcode "$secret") || return 1
-    curl -s -c "$cookie" -b "$cookie" -d "code=$code" -L \
-      http://127.0.0.1:17001/totp/verify >/dev/null
-    return 0
-  fi
-  return 0
+  curl -s -c "$cookie" -b "$cookie" \
+    -d 'user=admin&password=admin-pw-000' -L http://127.0.0.1:17001/login >/dev/null
 }
 
 # 控制台停/启用通道：会 KickChannel 并立即 rebuild/下发。
@@ -286,7 +266,7 @@ if [ "$ready" -eq 1 ]; then
   if console_toggle ch-a-01; then
     :
   else
-    bad "auth-007-hold：控制台登录/TOTP 失败"
+    bad "auth-007-hold：控制台登录失败"
     kill "$hold_pid" 2>/dev/null || true
   fi
   i=0

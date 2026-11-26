@@ -46,7 +46,7 @@
       <div class="field"><label>SSH 私钥(可选,PEM/OpenSSH)</label><textarea name="private_key" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea></div>
       <div class="field"><label>主机指纹(可选,推荐;OpenSSH SHA256:…)</label><input type="text" name="host_key" value="{{.Form.HostKey}}" placeholder="SHA256:xxxxx"></div>
       <div class="field"><label>远端临时目录</label><input type="text" name="dir" value="{{.Form.Dir}}"></div>
-      <p class="footer">非 root 用户需要免密 sudo;安装脚本会校验二进制 sha256、安装证书与 systemd 单元并启动服务。</p>
+      <p class="footer">非 root 用户需要免密 sudo;目标机需已装 Docker 与 compose 插件。安装脚本会校验二进制 sha256、把证书/cap/policy 就位到 /etc/zz,再 docker compose 拉起 agent 容器(容器内自检,未全绿不保持运行)。</p>
     </div>
   </div>
 
@@ -63,7 +63,6 @@
       <div class="notice">重新出包会作废旧安装包与旧证书指纹;若主机上已有 agent,重装后按新包收敛。</div>
     </div>
     <div class="card tight">
-      <div class="field"><label>TOTP 动态码(必填)</label><input type="text" name="totp" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位动态码" required></div>
       <button class="btn primary" type="submit" style="width:100%">生成安装包并 SSH 安装</button>
       <p class="footer">安装完成后 22 端口可立即关闭;ZZ 不需要常驻 SSH 通道。</p>
     </div>

@@ -1,0 +1,42 @@
+# ZZ 服务端生产部署(办公室 KVM):docker compose。
+#
+#   # 1) 构建镜像(可联网拉 golang/alpine 时)
+#   docker compose -f deploy/compose.server.yaml build
+#   # 2) 首次初始化(一次性,输出立即抄存进密码管理器)
+#   docker compose -f deploy/compose.server.yaml run --rm zz-server \
+#     server init --config /etc/zz/server.yaml --keys-dir /etc/zz/keys \
+#     --data-dir /var/lib/zz --listen 0.0.0.0:7000 \
+#     --admin-user admin --admin-password '<强密码>'
+#   # 3) 日常
+#   docker compose -f deploy/compose.server.yaml up -d
+#   docker compose -f deploy/compose.server.yaml logs -f zz-server
+#
+# 离线机(Docker Hub 不可达):先在开发机交叉编译
+#   make docker-local-bin DOCKER_GOARCH=amd64
+# 再用 ZZ_DOCKERFILE=Dockerfile.local 构建:
+#   ZZ_DOCKERFILE=Dockerfile.local docker compose -f deploy/compose.server.yaml build
+#
+# network_mode: host 直通宿主端口:7000(tcp+udp)网关、7001 控制台
+# (server.yaml 的 console.listen 仍建议 127.0.0.1 或内网 IP)。
+# 镜像内已带 zz 与 zz-agent:控制台出包(console.agent_binary)开箱可用。
+
+name: zz-server
+
+x-zz-server: &zz-server
+  image: zz-server:local
+  build:
+    context: ..
+    dockerfile: ${ZZ_DOCKERFILE:-Dockerfile}
+
+services:
+  zz-server:
+    <<: *zz-server
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      TZ: Asia/Shanghai
+    volumes:
+      - /etc/zz:/etc/zz
+      - /var/lib/zz:/var/lib/zz
+      - /var/log/zz:/var/log/zz
+    command: ["server", "run", "--config", "/etc/zz/server.yaml"]

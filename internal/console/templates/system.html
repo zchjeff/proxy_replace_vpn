@@ -1,0 +1,98 @@
+{{define "content"}}
+<h1>系统状态</h1>
+<p class="sub">只看三件事:隧道通不通、agent 配置是否等于通道表、四层防护齐不齐。业务指标在总览。</p>
+
+<div class="row" style="margin-bottom:14px">
+  <form class="inline" method="post" action="/system/rebuild-all"><button class="btn" type="submit">全部重新下发</button></form>
+  <form class="inline" method="post" action="/system/probe-all"><button class="btn" type="submit">连通性自检</button></form>
+  <a class="btn" href="/clouds">云登记表</a>
+  <span class="hint">共 {{.Clouds}} 朵云 · {{.Waiting}} 台等待上线</span>
+</div>
+
+<div class="grid side">
+  <div>
+    <div class="card">
+      <div class="card-h"><h2>ZZ 本体</h2><span class="chip info">{{.Metrics.Version}}</span></div>
+      <div class="kv">
+        <div class="k">版本</div><div>{{.Metrics.Version}}</div>
+        <div class="k">运行时长</div><div>{{.Metrics.UptimeS}} 秒</div>
+        <div class="k">活跃 stream</div><div>{{.Metrics.ActiveStreams}}</div>
+        <div class="k">客户端在线</div><div>{{.Metrics.OnlineClients}}</div>
+        <div class="k">CPU / 内存</div><div>{{printf "%.1f" .Metrics.CPUPercent}}% / {{.Metrics.MemKB}} KB</div>
+        <div class="k">控制面证书</div><div>{{.Metrics.CertNotAfter}} <span class="chip {{.Metrics.ControlTone}}">{{if eq .Metrics.ControlTone "warning"}}即将到期{{else}}有效{{end}}</span></div>
+        <div class="k">证书指纹</div><div class="mono" style="word-break:break-all">{{.Metrics.CertFP}}</div>
+        <div class="k">双实例</div><div>{{.Metrics.HA}}</div>
+      </div>
+    </div>
+
+    {{range .Cards}}
+    <div class="card">
+      <div class="card-h"><h2>{{.Cloud.Display}} · zz agent</h2><span class="chip {{.Tone}}">{{.StatusText}}</span></div>
+      <div class="kv">
+        <div class="k">endpoint</div><div class="mono">{{if .Agent}}{{.Agent.Endpoint}}{{else}}{{.Cloud.Endpoint}}{{end}}</div>
+        <div class="k">配置版本</div><div>{{if .Agent}}v{{.Agent.AppliedVersion}}{{else}}v0{{end}} / 期望 v{{.ExpVer}} <span class="mono hint">{{.ExpSha}}</span></div>
+        <div class="k">进程 uptime</div><div>{{.Stats.UptimeS}} 秒</div>
+        <div class="k">隧道 RTT</div><div>{{.Stats.RTTms}} ms</div>
+        <div class="k">并发 stream</div><div>{{.Stats.Streams}} · 后端 {{.Stats.Backends}}</div>
+        <div class="k">fd / 内存</div><div>{{.Stats.FD}} / {{.Stats.MemKB}} KB</div>
+        <div class="k">后端失败率</div><div>{{.FailRate}}({{.Stats.BackendFailures}}/{{.Stats.BackendAttempts}})</div>
+        <div class="k">agent_id / 指纹</div><div>{{if .Agent}}{{.Agent.Name}} · <span class="mono" style="word-break:break-all">{{.Agent.CertFP}}</span>{{else}}-{{end}}</div>
+        <div class="k">证书到期</div><div>{{if .CertExpiry}}{{.CertExpiry}}{{else}}-{{end}}</div>
+        {{if .PrevFP}}<div class="k">旧指纹(轮换期)</div><div class="mono" style="word-break:break-all">{{.PrevFP}} · 至 {{.PrevUntil}}</div>{{end}}
+        <div class="k">白名单</div><div class="mono">{{join .Cloud.CapCIDRs ", "}} / {{join .Policy.AllowedCIDRs ", "}} · 端口 {{range $i,$p := .Policy.AllowedPorts}}{{if $i}},{{end}}{{$p}}{{end}}</div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <form class="inline" method="post" action="/rebuild/{{.Cloud.ID}}"><button class="btn sm" type="submit">重新下发</button></form>
+        <a class="btn sm" href="/agent/{{.Cloud.ID}}">agent 详情</a>
+        {{if .Agent}}<a class="btn sm" href="/agent/{{.Cloud.ID}}/install">生成安装包</a>{{end}}
+        <form class="inline" method="post" action="/agent/{{.Cloud.ID}}/rotate" onsubmit="return confirm('重新生成 agent 身份?旧指纹保留 24 小时,新包安装后新指纹生效。')"><button class="btn sm" type="submit">轮换身份</button></form>
+      </div>
+      {{if .Agent}}{{if lt .Agent.AppliedVersion .ExpVer}}<div class="notice" style="border-color:#f5d08a;background:#fff8e8;margin-top:10px"><b>配置下发中</b>:期望 v{{.ExpVer}},agent 实际 v{{.Agent.AppliedVersion}};等待验签 ACK。</div>{{end}}{{end}}
+    </div>
+    {{else}}<div class="card"><div class="empty">还没有登记云。</div></div>{{end}}
+  </div>
+
+  <div>
+    <div class="card">
+      <div class="card-h"><h2>安装包与上线</h2><span class="hint">包 = 一次性凭据</span></div>
+      <table>
+        <thead><tr><th>agent</th><th>endpoint</th><th>状态</th><th>配置</th><th>最后心跳</th></tr></thead>
+        <tbody>
+        {{range .Agents}}
+          <tr><td>{{.CloudID}}<div class="hint mono">{{.Name}}</div></td><td class="mono">{{.Endpoint}}</td><td><span class="chip {{if eq .Status "online"}}ok{{else if eq .Status "degraded"}}error{{else}}warn{{end}}">{{statusText .Status}}</span></td><td>v{{.AppliedVersion}}</td><td class="mono">{{fmtTime .LastSeen}}</td></tr>
+        {{else}}<tr><td colspan="5" class="empty">还没有 agent;生成安装包后登记为等待上线。</td></tr>{{end}}
+        </tbody>
+      </table>
+      <p class="footer">等待上线:ZZ 每 15s 探测一次,命中即变「已连接」并主动下发;连续失败退避到 5min。云登记 {{.Clouds}} 朵。</p>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h2>四层防护</h2><span class="hint">缺一环等于没有</span></div>
+      <table>
+        {{range .Four}}<tr><td>{{.Layer}}</td><td class="hint">{{.Detail}}</td><td><span class="chip ok">已生效</span></td></tr>{{end}}
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h2>握手与拒绝</h2><a class="hint" href="/conns?tab=alerts">全部告警</a></div>
+      <div class="list">
+        {{range .Alerts}}
+        <div class="item"><span class="chip {{if eq .Kind "handshake"}}error{{else}}warn{{end}}">{{.Kind}}</span> {{.Detail}}<div class="hint">{{fmtTime .CreatedAt}}</div></div>
+        {{else}}<div class="empty">没有未处理告警。</div>{{end}}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h2>证书与轮换</h2><span class="hint">双指纹并存</span></div>
+      <table>
+        <thead><tr><th>对象</th><th>指纹</th><th>到期</th></tr></thead>
+        <tbody>
+          <tr><td>ZZ ↔ 控制面</td><td class="mono" style="word-break:break-all">{{.Metrics.CertFP}}</td><td>{{.Metrics.CertNotAfter}}</td></tr>
+          {{range .Cards}}{{if .Agent}}<tr><td>ZZ ↔ {{.Cloud.ID}} agent</td><td class="mono" style="word-break:break-all">{{.Agent.CertFP}}</td><td>{{.CertExpiry}}</td></tr>{{end}}{{end}}
+        </tbody>
+      </table>
+      <p class="footer">轮换顺序:生成新身份安装包 → 新旧指纹同时接受(24h) → 观察旧指纹无握手 → 自动失效。自签证书 10 年。</p>
+    </div>
+  </div>
+</div>
+{{end}}

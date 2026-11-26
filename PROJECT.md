@@ -251,7 +251,7 @@ agent 执行 ZZ 下发的配置，因此必须防止它沦为中心端的傀儡�
 | 层 | 字段 | 存在哪 | 谁能改 | 换它的代价 |
 | --- | --- | --- | --- | --- |
 | 网段上限 cap | `cap_cidrs` | agent 本地 `/etc/zz/cap.yaml`（root 0600） | 只能上机 `zz agent cap set` | `scp` + `restart`，不换证书、不换 `agent_id` |
-| 目标授权 allowed | `allowed_cidrs` / `allowed_ports` | 包内初始值 + 签名配置覆盖 | 控制台「提升白名单」，TOTP 二次确认 + 变更留痕 | 签名下发 + ACK，秒级 |
+| 目标授权 allowed | `allowed_cidrs` / `allowed_ports` | 包内初始值 + 签名配置覆盖 | 控制台「提升白名单」+ 变更留痕 | 签名下发 + ACK，秒级 |
 | 服务通道 channel | `target` / `groups` / `limits` | ZZ 通道表（SQLite） | 控制台日常操作 | 改一行数据 + 下发 |
 
 规则：
@@ -367,7 +367,7 @@ agent **不需要知道 ZZ 的地址**（方向是 ZZ 连入），配置里只�
 
 ### 进程与运维
 
-agent 由 systemd 守护（`Restart=always`），需要关注指标：进程存活、文件描述符数、内存、隧道上的并发 stream 数、后端连接失败率与 RTT。
+agent 以 docker compose 常驻（`restart: unless-stopped`），需要关注指标：容器存活、文件描述符数、内存、隧道上的并发 stream 数、后端连接失败率与 RTT。
 
 v2 之后**不再需要**的配置与监控：
 
@@ -428,17 +428,20 @@ zz agent package --cloud a --endpoint 47.100.12.8:443 \
 
 CLI 只用于批量或没有浏览器时；**它不提供任何页面上没有的能力**（否则会出现「命令行能改白名单、页面不能」的认知分裂）。
 
-包内容：
+包内容（docker compose 部署物料，共 10 件）：
 
 ```
 zz-agent-a-0.1.0.tgz
-├── zz                       # agent 二进制（sha256 记在 manifest）
-├── manifest.json            # agent_id / cloud / endpoint / 二进制 sha / 证书指纹 / 版本
-├── certs/agent.crt
-├── certs/agent.key          # 0600，一次性
-├── policy.yaml              # 已预填 zz.sha256 / sign_pubkey / cap_cidrs / allowed_* / listen / refuse
-├── install.sh               # 幂等安装脚本
-└── README.txt               # 三条命令 + 验收
+├── zz-agent                 # agent 二进制（sha256 记在 manifest）
+├── manifest.json             # agent_id / cloud / endpoint / 二进制 sha / 证书指纹 / 版本
+├── agent.crt
+├── agent.key                 # 0600，一次性
+├── policy.yaml               # 已预填 zz.sha256 / sign_pubkey / listen / refuse；certs 与 cap 在 /etc/zz
+├── cap.yaml                  # 登记表预填的 cap 上限（上机可改，重装保留）
+├── install.sh                # 幂等安装脚本（docker compose 部署）
+├── Dockerfile                # agent 运行镜像（构建上下文 = 解包目录）
+├── compose.yaml              # host 网络 + /etc/zz 挂载 + restart: unless-stopped
+└── docker-entrypoint.sh      # 容器入口：先就位证书，再 selfcheck，全绿才运行
 ```
 
 方向没变（仍是 ZZ 连 agent），变的只是**谁持有什么**：
@@ -480,18 +483,17 @@ ZZ 的隧道表、客户端的云标签都由登记表驱动，**加云不改代
 
 ### 云上安装步骤（A / B / C 相同，只换包）
 
-以 A 为例，Ubuntu 22.04 / Alibaba Cloud Linux 3 均可，1C1G 起：
+以 A 为例，Ubuntu 22.04 / Alibaba Cloud Linux 3 均可，1C1G 起，需已装 Docker 与 compose 插件：
 
 ```bash
 # 1. 传包（下载链接一次性，过期自毁）
 scp zz-agent-a-0.1.0.tgz root@A_IP:/root/
 
 # 2. 解包 + 安装（幂等，可重复执行）
-tar xzf zz-agent-a-0.1.0.tgz -C /root
-/root/zz-agent-a-0.1.0/install.sh
+ssh root@A_IP 'cd /root && tar xzf zz-agent-a-0.1.0.tgz && sudo ./install.sh'
 ```
 
-`install.sh` 依次完成，任一步失败即退出：建 `zz` 用户与 `/etc/zz`、`/var/lib/zz` → 校验二进制 sha256 → 装二进制与证书（`agent.key` 0600、属主 zz）→ 写 `policy.yaml`（已存在则保留本地改动）→ 装 systemd 单元 → `enable --now` → `zz agent selfcheck` → 打印 `agent_id` 与指纹。
+`install.sh` 依次完成，任一步失败即退出：root / Docker / compose 前置检查 → 校验二进制 sha256 → 二进制与证书就位宿主（`zz-agent` → `/usr/local/bin`，证书/cap/policy → `/etc/zz`；已有 `cap.yaml` 保留、`policy.yaml` 按 ZZ 指纹决定保留）→ compose 物料就位 `/opt/zz-agent` → `docker compose up -d --build` → 等容器 running（selfcheck 在新容器入口内执行，未全绿容器退出）→ 打印 `agent_id` 与指纹。
 
 ```yaml
 # /etc/zz/policy.yaml —— 包里预填，之后可在本机改；白名单不接受下发
@@ -512,38 +514,30 @@ log:
   file: /var/lib/zz/agent.log
 ```
 
-```ini
-# /etc/systemd/system/zz-agent.service
-[Unit]
-Description=zz agent (tunnel endpoint)
-After=network-online.target
-Wants=network-online.target
+包内 compose 物料（就位 `/opt/zz-agent` 后 `docker compose up -d --build`）：
 
-[Service]
-User=zz
-Group=zz
-ExecStart=/usr/local/bin/zz agent run --config /etc/zz/policy.yaml
-Restart=always
-RestartSec=2
-LimitNOFILE=65535
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
-PrivateTmp=true
-ReadWritePaths=/var/lib/zz
-
-[Install]
-WantedBy=multi-user.target
+```yaml
+# compose.yaml（节选）—— host 网络直接占用宿主 443（tcp+udp），证书挂载宿主 /etc/zz
+name: zz-agent
+services:
+  zz-agent:
+    build: { context: . }
+    image: zz-agent:local
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - /etc/zz:/etc/zz
+      - /var/lib/zz-agent:/var/lib/zz-agent
+      - /var/log/zz-agent:/var/log/zz-agent
 ```
 
+Dockerfile 把 `zz-agent` 与 `docker-entrypoint.sh` 烧进镜像（基础镜像可 `ZZ_AGENT_BASE_IMAGE` 覆盖）。入口脚本在安装包布局时先把证书/cap/policy 复制到 `/etc/zz`，再 `zz-agent agent selfcheck --config /etc/zz/policy.yaml`（此时候旧容器已被 compose 替换、443 空闲），全绿才 `exec zz-agent agent run`。
+
 ```bash
-# 3. 起服务，剩下的交给 ZZ 自己发现
-systemctl daemon-reload
-systemctl enable --now zz-agent
-zz agent selfcheck          # 证书有效期 / 指纹格式 / 端口占用 / 配置签名 / 后端探测
-ss -lunp | grep ':443'      # QUIC 走 UDP，应看到 udp 监听
-journalctl -u zz-agent -f   # 等到 control channel ready
+# 3. 确认容器与隧道，剩下的交给 ZZ 自己发现
+cd /opt/zz-agent && docker compose ps        # selfcheck 全绿容器才保持 running
+ss -lunp | grep ':443'                        # QUIC 走 UDP，应看到 udp 监听
+docker compose logs -f zz-agent               # 等到 control channel ready
 ```
 
 4. **ZZ 侧什么都不用做**：这条 agent 在生成包时就已经以 `pending` 登记在 S9；探测命中后自动变「已连接」，并主动下发当前配置（`version` 可能已 > 1），agent 验签回 ACK
@@ -589,11 +583,10 @@ B 侧只换包：`zz agent package --cloud b --endpoint B_IP:443 --allowed-cidrs
 ### 升级与回滚
 
 ```bash
-install -m 755 zz-0.2.0-linux-amd64 /usr/local/bin/zz.new
-/usr/local/bin/zz.new version          # 先验证能跑
-mv /usr/local/bin/zz /usr/local/bin/zz.prev
-mv /usr/local/bin/zz.new /usr/local/bin/zz
-systemctl restart zz-agent
+# 重新出包（控制台 S9 或 zz server admin package），目标机重跑：
+tar xzf zz-agent-a-0.2.0.tgz && sudo ./install.sh
+# install.sh 幂等：cap.yaml 保留、policy 指纹未变保留，
+# compose up -d --build 滚动替换（先停旧容器再启新，期间通道短暂中断）
 ```
 
 配置**永远由 ZZ 下发**，升级不动通道；二进制回滚不影响通道表。但配置包版本只增不减，旧二进制遇到不认识的字段必须**拒绝并告警**，绝不能静默忽略——所以回滚前先确认旧版本兼容当前配置包的字段。
@@ -636,7 +629,7 @@ v1 依赖「路由器把 A/B 的包引导到 ZZ + ZZ 不做三层转发」来强
 2. **每次开通道都鉴权**，不是登录时发一把万能钥匙。权限变更、离职吊销立即生效，无需等重连。
 3. **设备证书（默认启用）**：首次登录在客户端生成密钥对，ZZ 签发客户端证书，之后走 mTLS，防止「密码泄露 + 任意机器」。
 4. 登录失败限速 + 锁定；Token 绑定设备指纹；通道列表按权限动态返回，服务端二次校验。
-5. **管理员账号独立**：控制台账号与员工账号分属两套体系，强制 TOTP，15 分钟无操作锁屏；员工账号即使属于管理员组也不能登录控制台。
+5. **管理员账号独立**：控制台账号与员工账号分属两套体系，15 分钟无操作锁屏；员工账号即使属于管理员组也不能登录控制台。
 6. **设备证书上限**：首次登录自动签发（不等审批），但每账号最多 2 张有效证书，换机需管理员先吊销旧证书。
 
 权限模型：`用户 → 组 → 通道`，通道粒度 = `channel_id + 目标`，可叠加时间段 / 最大并发 / 带宽上限。
@@ -690,7 +683,7 @@ stateDiagram-v2
 | ZZ 承载 | 2C4G 足够：30 人 × 1-3 通道 ≈ 30-90 条 stream |
 | 真正瓶颈 | ZZ → 各云的公网带宽；各后端服务自身的 `max_connections` |
 | ZZ 高可用 | 双实例 + 客户端配置主备地址；双云下 ZZ 是全局单点，必须规划 |
-| agent 高可用 | **不做多实例**：每云单个 agent，`systemd Restart=always` 只兜进程级故障；整机故障时该云通道全断，恢复 = 重跑 agent + ZZ 自动重连隧道，期间客户端显示「暂不可用」并给 `E3001` |
+| agent 高可用 | **不做多实例**：每云单个 agent，容器 `restart: unless-stopped` 只兜进程级故障；整机故障时该云通道全断，恢复 = 重跑 agent + ZZ 自动重连隧道，期间客户端显示「暂不可用」并给 `E3001` |
 | 控制面数据 | 通道表存 SQLite（单文件 + WAL）；每日 `VACUUM INTO` 备份到另一块盘并保留 14 天；30 人规模的元数据量可忽略 |
 | 监控 | ZZ：活跃 stream、每通道流量、心跳超时、配置下发 ACK；agent：进程存活、fd / 内存、并发 stream、后端失败率与 RTT；安全组拒绝计数 |
 
@@ -730,7 +723,7 @@ stateDiagram-v2
 | 信息暴露 | 客户端只显示「本地端口 + 通道名 + 所属云」，不显示 agent 公网 IP、隧道细节与后端 `target` |
 | UDP 通道 | 卡片标 `udp` 并注明「不重传，丢包由业务层处理」；本地 TCP / UDP 同号端口各自独立，冲突判定也分开 |
 | 端口冲突 | 本地端口冲突时一键顺延并重开监听，同时提示旧连接串失效 |
-| 控制台 | 独立管理员账号 + TOTP，15 分钟无操作锁屏 |
+| 控制台 | 独立管理员账号，15 分钟无操作锁屏 |
 | 告警外推 | 企业微信，10 分钟内同源同类合并为一条并累加次数 |
 
 ### 界面清单
@@ -745,7 +738,7 @@ stateDiagram-v2
 ## 实施顺序
 
 1. 通道表 + 控制面 API（登录、通道列表、开通道鉴权）
-2. zz agent：QUIC 服务端、配置验签、白名单、热加载、ACK 上报（含 UDP 会话映射）；`agent package` 生成安装包与 `install.sh`，控制台 S10 复用同一条路径；S11 云登记表 CRUD（通道前缀与 `channel_id` 由标识派生）；cap / allowed 两级白名单（cap 本地 root 持有、allowed 签名下发，`allowed ⊆ cap`）
+2. zz agent：QUIC 服务端、配置验签、白名单、热加载、ACK 上报（含 UDP 会话映射）；`agent package` 生成安装包与 `install.sh`（docker compose 部署），控制台 S10 复用同一条路径；S11 云登记表 CRUD（通道前缀与 `channel_id` 由标识派生）；cap / allowed 两级白名单（cap 本地 root 持有、allowed 签名下发，`allowed ⊆ cap`）
 3. ZZ 服务端：中继转发、配置签名与下发、连接日志、限速与踢人
 4. ZZ 客户端：本地端口映射（TCP / UDP）、QUIC 连接、心跳重连
 5. 安全组双向收紧 + 证书指纹固定（打通四层防护）

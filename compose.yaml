@@ -12,6 +12,9 @@
 #
 # 容器内地址:
 #   server:7000   ZZ 网关;agent 由 server 主动拨 agent-a:443 / agent-b:443
+#
+# agent 容器直接执行安装包内的 docker-entrypoint.sh(bootstrap 出包解到
+# /pkg,与真实装机同一脚本):先就位证书再 selfcheck,全绿才 agent run。
 
 name: zz-e2e
 
@@ -71,8 +74,7 @@ services:
 
   agent-a:
     <<: *zz
-    entrypoint: ["/usr/local/bin/zz-agent-entrypoint"]
-    command: ["agent-a"]
+    entrypoint: ["/bin/sh", "/pkg/docker-entrypoint.sh"]
     restart: "no"
     environment:
       TZ: Asia/Shanghai
@@ -99,8 +101,7 @@ services:
 
   agent-b:
     <<: *zz
-    entrypoint: ["/usr/local/bin/zz-agent-entrypoint"]
-    command: ["agent-b"]
+    entrypoint: ["/bin/sh", "/pkg/docker-entrypoint.sh"]
     restart: "no"
     environment:
       TZ: Asia/Shanghai

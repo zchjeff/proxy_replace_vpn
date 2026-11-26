@@ -143,7 +143,7 @@ docker compose pause backend-a              # 后端超时 → E3003
 - GUI 刷新只重绘本地状态，没有周期拉通道；
 - `RefreshChannels` 与服务端读取存在竞态；
 - E4001 因本地端口自动顺延，几乎不会触发；
-- `deploy/install.sh.tmpl` 与安装包内权威 `install.sh` 不一致（旧模板不建 `zz` 软链）。
+- 已闭环：`deploy/` 旧模板已删，安装包内 `install.sh` / `docker-entrypoint.sh` 为唯一权威；e2e agent 容器直接执行包内 `docker-entrypoint.sh`（漂移消除）。
 
 ## 5. 员工端 GUI / 应用自动化
 
@@ -248,7 +248,6 @@ macOS 由 `scripts/packaging/macos/build-dmg.sh` 生成 DMG（含 Applications �
 | `docker compose build` 卡在拉 `golang:1.27-alpine` | 网络/镜像不存在；确认 Docker Hub 有对应 tag，或改用本机 Go 构建产物做运行时镜像 |
 | 宿主机 7000 被占 | Compose 已映射到 17000，内部仍用 7000 |
 | 客户端连不上 | 先 `docker compose ps` 看 server healthy；再确认 `test.env` 的 `ZZ_PIN` |
-| 控制台登录要 TOTP | 首次 `/totp/setup` 取 secret；自动化测试可用 `scripts/totpcode` 生成 |
 | 重复跑客户端后设备证书满 | 客户端 state 已用命名卷持久化；不要每次 `down -v` 后又用同一账号反复登记；测试账号每账号最多 2 张 |
 | agent 443 绑定失败 | 容器内需 root 或 `CAP_NET_BIND_SERVICE`；非 root 改高端口并同步 endpoint |
 | UDP/QUIC 在 macOS Docker 不稳 | 以 Linux CI/预发为准；本地可先用 TCP fallback 验证业务 |
@@ -344,7 +343,7 @@ UI 自动化截图/视频放 `test-results/<date>/ui-<platform>/`，与 `docs/zz
 
 | ID | 级别 | 构造/步骤 | 期望 | 状态 |
 | --- | --- | --- | --- | --- |
-| OPS-001 | P0 | `/login` + 首次 `/totp/setup` + `totpcode` 登录 | 登录成功；15 分钟空闲失效 | A（console 单测 + `e2e/console/01-auth`；空闲失效仍为 console 单测） |
+| OPS-001 | P0 | `/login` 密码登录 | 登录成功；15 分钟空闲失效 | A（console 单测 + `e2e/console/01-auth`；空闲失效仍为 console 单测） |
 | OPS-002 | P0 | 新建/编辑/停用/删除通道，预检三分支 | 已放行可保存；端口可一键提升；IP 超 cap 明确提示上机改 | A（console 单测 + `e2e/console/03/04/05`） |
 | OPS-003 | P1 | 云登记、agent 探测、详情页 | 15s 内显示在线/版本/指纹；离线有原因 | A/M（登记/详情页 A：`08/09`；真实 agent 自动上线仍 M） |
 | OPS-004 | P1 | 控制台出包并下载 `/package/{token}` | 24h 一次性 token；第二次访问失败；包内 8 件齐全 | A（`e2e/console/09-agent-package` 验证一次性与 gzip；包内 8 件仍由 selftest 覆盖） |
@@ -357,7 +356,7 @@ UI 自动化截图/视频放 `test-results/<date>/ui-<platform>/`，与 `docs/zz
 make test-ui-console
 ```
 
-测试代码在 `e2e/console/`，每轮自动 `init`、CLI 播种、绑定管理员 TOTP；截图/HTML 报告/失败 trace/服务端日志写入 `test-results/<date>/ui-console/`。它发现并修复了两个只在浏览器表单路径出现的缺陷：
+测试代码在 `e2e/console/`，每轮自动 `init`、CLI 播种、管理员密码登录；截图/HTML 报告/失败 trace/服务端日志写入 `test-results/<date>/ui-console/`。它发现并修复了两个只在浏览器表单路径出现的缺陷：
 
 - 授权矩阵复选框 `value` 用了 `{{$.ID}}`（根数据而非当前组），浏览器一次勾选会误改所有组；
 - 用户组/个人授权表单字段名是 `group`/`channel`，后端只读 `groups`/`channels`，点击保存只闪成功但不落库。
@@ -439,3 +438,5 @@ make test-ui-console
 当前运行栈：server `127.0.0.1:17000`（TCP+UDP）、控制台 `127.0.0.1:17001`、agent-a `18443`、agent-b `18444`；两条隧道均 QUIC，配置版本 2 已 ACK。
 
 负向脚本已覆盖：AUTH-001/002/005/006/007(控制台)/009/010、CFG-002/004、FLT-001、FLT-004。仍需脚本化的矩阵：AUTH-003/004/008/011~013、CFG-001/003/005~013、FLT-002/003/005~009。已知红项：GUI-006（强制下线）、GUI-007（通道列表推送/周期刷新）、FLT-009 的 E4001 分支；FLT-001 首连可能先得到本地 reset，脚本已用 3 次重试；AUTH-008 删除通道尚未脚本化。
+
+> 2026-11-26 的 ZZ + agent 专项复测与原型逐屏对照见 [`docs/zz-agent-test-record-2026-11-26.md`](zz-agent-test-record-2026-11-26.md)。

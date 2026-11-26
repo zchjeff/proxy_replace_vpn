@@ -25,7 +25,7 @@
     <thead><tr><th>员工</th><th>来源</th><th>开始</th><th>上行</th><th>下行</th><th></th></tr></thead>
     <tbody>
     {{range .Live}}
-      <tr><td>{{.User}}</td><td class="mono">{{.CloudID}}</td><td class="mono">{{fmtTime .StartedAt}}</td><td class="mono">{{fmtBytes .Tx}}</td><td class="mono">{{fmtBytes .Rx}}</td>
+      <tr><td>{{.User}}</td><td class="mono">{{if .Source}}{{.Source}}{{else}}-{{end}}</td><td class="mono">{{fmtTime .StartedAt}}</td><td class="mono">{{fmtBytes .Tx}}</td><td class="mono">{{fmtBytes .Rx}}</td>
         <td><form class="inline" method="post" action="/channels/disconnect"><input type="hidden" name="sid" value="{{.ID}}"><button class="btn sm danger" type="submit">断开</button></form></td></tr>
     {{else}}<tr><td colspan="6" class="empty">当前没有会话。</td></tr>{{end}}
     </tbody>
@@ -53,13 +53,23 @@
   </div>
   <div class="card">
     <h2>配置与验签</h2>
-    <div class="kv">
-      <div class="k">期望版本</div><div>v{{.ExpVer}} <span class="mono hint">{{.ExpSha}}</span></div>
-      <div class="k">agent 实际</div><div>{{if .Agent}}v{{.Agent.AppliedVersion}} <span class="mono hint">{{.Agent.AppliedSha256}}</span>{{else}}未接入{{end}}</div>
-      <div class="k">一致性</div><div><span class="chip {{.SyncTone}}">{{.SyncNote}}</span></div>
-      <div class="k">agent</div><div>{{if .Agent}}{{.Agent.Name}} <span class="mono">{{.Agent.Endpoint}}</span>{{else}}-{{end}}</div>
+    <p class="hint">期望版本 v{{.ExpVer}}{{if .Agent}} · 实际版本 v{{.Agent.AppliedVersion}}{{end}} · 一致性 <span class="chip {{.SyncTone}}">{{.SyncNote}}</span></p>
+    <table>
+      <thead><tr><th>项</th><th>期望(通道表)</th><th>实际(agent)</th><th>结果</th></tr></thead>
+      <tbody>
+        <tr><td>配置版本</td><td>v{{.ExpVer}}</td><td>{{if .Agent}}v{{.Agent.AppliedVersion}}{{else}}-{{end}}</td><td><span class="chip {{.SyncTone}}">{{.SyncNote}}</span></td></tr>
+        <tr><td>签名验签</td><td>ZZ 私钥签名</td><td>{{if .Agent}}{{.SigText}}{{else}}未接入{{end}}</td><td><span class="chip {{.SigTone}}">{{if eq .SigTone "success"}}通过{{else}}待确认{{end}}</span></td></tr>
+        <tr><td>目标白名单</td><td class="mono">{{.Ch.Target}}</td><td>{{.WhitelistText}}</td><td><span class="chip {{.WhitelistTone}}">{{if eq .WhitelistTone "success"}}通过{{else}}拒绝{{end}}</span></td></tr>
+        <tr><td>持久化</td><td>落盘后应用</td><td>{{.PersistText}}</td><td><span class="chip {{.PersistTone}}">{{if eq .PersistTone "success"}}已确认{{else}}待确认{{end}}</span></td></tr>
+      </tbody>
+    </table>
+    <div class="row" style="margin-top:10px">
+      <span class="hint">配置版本 v{{.ExpVer}} · sha256 <span class="mono">{{.ExpSha}}</span>{{if .Agent}} · 最近 ACK {{fmtTime .Agent.LastSeen}}{{end}}</span>
+      <span style="flex:1"></span>
+      <form class="inline" method="post" action="/rebuild/{{.Ch.CloudID}}"><button class="btn" type="submit">重新下发配置</button></form>
+      <a class="btn" href="/channel/{{.Ch.ChannelID}}/bundle" target="_blank" rel="noopener">查看配置包</a>
     </div>
-    <form method="post" action="/rebuild/{{.Ch.CloudID}}" style="margin-top:12px"><button class="btn" type="submit">重新下发配置</button></form>
+    <div class="hint" style="margin-top:8px">agent: {{if .Agent}}{{.Agent.Name}} <span class="mono">{{.Agent.Endpoint}}</span>{{else}}-{{end}}</div>
   </div>
   <div class="card">
     <h2>授权对象</h2>
@@ -77,14 +87,15 @@
 <div class="card">
   <div class="card-h"><h2>连接日志</h2><span class="hint">最近 50 条;完整记录在「日志与告警」</span></div>
   <table>
-    <thead><tr><th>时间</th><th>员工</th><th>云</th><th>时长</th><th>上行</th><th>下行</th><th>结束原因</th></tr></thead>
+    <thead><tr><th>时间</th><th>员工</th><th>云</th><th>来源</th><th>目标</th><th>时长</th><th>上行</th><th>下行</th><th>结束原因</th></tr></thead>
     <tbody>
     {{range .Conns}}
       <tr><td class="mono">{{fmtTime .StartedAt}}</td><td>{{.UserName}}</td><td>{{.CloudID}}</td>
+        <td class="mono">{{if .SourceAddr}}{{.SourceAddr}}{{else}}-{{end}}</td><td class="mono">{{if .Target}}{{.Target}}{{else}}-{{end}}</td>
         <td class="mono">{{if .EndedAt}}{{fmtTime .EndedAt}}{{else}}进行中{{end}}</td>
         <td class="mono">{{fmtBytes .BytesOut}}</td><td class="mono">{{fmtBytes .BytesIn}}</td>
         <td>{{if .CloseReason}}<span class="chip {{if eq .CloseReason "正常关闭"}}ok{{else}}warn{{end}}">{{.CloseReason}}</span>{{else}}-{{end}}</td></tr>
-    {{else}}<tr><td colspan="7" class="empty">没有连接记录。</td></tr>{{end}}
+    {{else}}<tr><td colspan="9" class="empty">没有连接记录。</td></tr>{{end}}
     </tbody>
   </table>
 </div>

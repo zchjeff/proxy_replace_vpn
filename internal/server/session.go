@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"net"
 	"sync"
 	"time"
 
@@ -17,6 +18,18 @@ import (
 )
 
 func timeNow() time.Time { return time.Now() }
+
+// remoteIP 取连接对端 IP(去掉端口);用于 S8 连接日志的“来源内网 IP”。
+func remoteIP(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return addr.String()
+	}
+	return host
+}
 
 const (
 	tokenAccessTTL  = 12 * time.Hour
@@ -38,6 +51,11 @@ type clientSession struct {
 	mu   sync.Mutex
 	user *store.User
 	udp  map[uint32]*udpRoute
+
+	ctrlMu    sync.Mutex
+	ctrl      transport.Stream
+	listenMu  sync.Mutex
+	listening map[string]bool
 }
 
 // liveSession 是一条正在中继的数据流(控制台“实时会话”用)。
@@ -48,6 +66,7 @@ type liveSession struct {
 	userName  string
 	channelID string
 	cloudID   string
+	source    string
 	startedAt time.Time
 
 	mu     sync.Mutex
@@ -107,7 +126,8 @@ func (srv *Server) registerLive(sess *clientSession, u *store.User, ch *store.Ch
 	srv.nextLive++
 	ls := &liveSession{
 		id: srv.nextLive, sess: sess, userID: u.ID, userName: u.Name,
-		channelID: ch.ChannelID, cloudID: ch.CloudID, startedAt: time.Now(),
+		channelID: ch.ChannelID, cloudID: ch.CloudID,
+		source: remoteIP(sess.conn.RemoteAddr()), startedAt: time.Now(),
 	}
 	srv.live[ls.id] = ls
 	srv.liveMu.Unlock()
@@ -154,11 +174,50 @@ func (sess *clientSession) currentUser() *store.User {
 
 // reply 写控制帧(带超时保护)。
 func (sess *clientSession) reply(s transport.Stream, env *proto.Envelope, typ string, payload any) {
+	sess.ctrlMu.Lock()
+	defer sess.ctrlMu.Unlock()
 	_ = s.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if err := proto.WriteControlFrame(s, env.Reply(typ, payload)); err != nil {
 		sess.srv.log.Warn("gateway reply", "type", typ, "err", err)
 	}
 	_ = s.SetWriteDeadline(time.Time{})
+}
+
+func (sess *clientSession) setCtrl(s transport.Stream) {
+	sess.ctrlMu.Lock()
+	sess.ctrl = s
+	sess.ctrlMu.Unlock()
+}
+
+// pushControl 从服务端主动推一条控制帧(与 reply 共用写锁,避免帧交错)。
+func (sess *clientSession) pushControl(typ string, payload any) {
+	sess.ctrlMu.Lock()
+	defer sess.ctrlMu.Unlock()
+	s := sess.ctrl
+	if s == nil {
+		return
+	}
+	_ = s.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	if err := proto.WriteControlFrame(s, proto.NewEnvelope(typ, payload)); err != nil {
+		sess.srv.log.Warn("client push", "type", typ, "session", sess.id, "err", err)
+	}
+	_ = s.SetWriteDeadline(time.Time{})
+}
+
+func (sess *clientSession) setListening(channelID string, ok bool) {
+	sess.listenMu.Lock()
+	if sess.listening == nil {
+		sess.listening = make(map[string]bool)
+	}
+	sess.listening[channelID] = ok
+	sess.listenMu.Unlock()
+}
+
+func (sess *clientSession) isListening(channelID string) (known, listening bool) {
+	sess.listenMu.Lock()
+	defer sess.listenMu.Unlock()
+	v, ok := sess.listening[channelID]
+	return ok, v
 }
 
 // channelViews 组装该用户的通道卡视图(只暴露本地端口语义需要的信息)。
@@ -189,6 +248,8 @@ func (sess *clientSession) channelViews(ctx context.Context) []proto.ChannelView
 // serveControl 处理控制流。
 func (sess *clientSession) serveControl(ctx context.Context, s transport.Stream) {
 	defer s.Close()
+	sess.setCtrl(s)
+	defer sess.setCtrl(nil)
 	for {
 		env, err := proto.ReadControlFrame(s)
 		if err != nil {
@@ -233,6 +294,14 @@ func (sess *clientSession) handleControl(ctx context.Context, s transport.Stream
 		if r != nil {
 			r.tunnel.sendUDPClose(r.agentSid)
 			r.tunnel.unregisterRoute(r.agentSid)
+		}
+	case proto.TypeListenAck:
+		var ack proto.ListenAck
+		_ = env.Decode(&ack)
+		sess.setListening(ack.ChannelID, ack.OK)
+		if !ack.OK {
+			sess.srv.log.Warn("client listen failed", "session", sess.id,
+				"channel", ack.ChannelID, "code", ack.Code, "msg", ack.Msg)
 		}
 	default:
 		sess.srv.log.Warn("unknown client control", "type", env.Type, "session", sess.id)
@@ -487,7 +556,7 @@ func (sess *clientSession) serveData(ctx context.Context, s transport.Stream) {
 		return
 	}
 
-	logID, _ := sess.srv.st.ConnStart(ctx, u.ID, cid, ch.CloudID)
+	logID, _ := sess.srv.st.ConnStart(ctx, u.ID, cid, ch.CloudID, remoteIP(sess.conn.RemoteAddr()), ch.Target)
 	ls := sess.srv.registerLive(sess, u, ch)
 	defer sess.srv.unregisterLive(ls.id)
 	ls.setStreams(s, agentStream)

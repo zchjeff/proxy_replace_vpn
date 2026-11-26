@@ -12,7 +12,7 @@
 <div class="grid side">
   <div class="card">
     <table>
-      <thead><tr><th>账号</th><th>组</th><th>在线</th><th>最近登录</th><th>设备证书</th><th>TOTP</th><th>状态</th><th>操作</th></tr></thead>
+      <thead><tr><th>账号</th><th>组</th><th>在线</th><th>最近登录</th><th>设备证书</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>
       {{range .Rows}}
         <tr>
@@ -21,16 +21,14 @@
           <td>{{if .Online}}<span class="chip ok">在线</span>{{else}}<span class="chip">离线</span>{{end}}</td>
           <td class="mono">{{if .U.LastLogin}}{{fmtTime .U.LastLogin}}{{else}}-{{end}}</td>
           <td>{{.Certs}}</td>
-          <td>{{if .TOTPOn}}<span class="chip ok">已绑定</span>{{else}}<span class="chip warn">未绑定</span>{{end}}</td>
           <td>{{if eq .U.Status "active"}}<span class="chip ok">正常</span>{{else}}<span class="chip error">禁用</span>{{end}}</td>
           <td class="nowrap">
             <a class="btn sm" href="/users/edit?name={{.U.Name}}">编辑</a>
             <form class="inline" method="post" action="/users/toggle"><input type="hidden" name="name" value="{{.U.Name}}"><button class="btn sm" type="submit">{{if eq .U.Status "active"}}禁用{{else}}启用{{end}}</button></form>
             <form class="inline" method="post" action="/users/unlock"><input type="hidden" name="name" value="{{.U.Name}}"><button class="btn sm" type="submit">解锁</button></form>
-            <form class="inline" method="post" action="/users/totp"><input type="hidden" name="name" value="{{.U.Name}}"><button class="btn sm" type="submit">{{if .TOTPOn}}重置 TOTP{{else}}生成 TOTP{{end}}</button></form>
           </td>
         </tr>
-      {{else}}<tr><td colspan="8" class="empty">还没有用户。</td></tr>{{end}}
+      {{else}}<tr><td colspan="7" class="empty">还没有用户。</td></tr>{{end}}
       </tbody>
     </table>
   </div>
@@ -42,7 +40,7 @@
       <label class="check"><input type="checkbox" name="is_admin" value="1"> <span>管理员(可登录控制台)</span></label>
       <button class="btn primary" type="submit">创建</button>
     </form>
-    <p class="footer">初始密码/TOTP 密钥只显示一次。禁用账号会立即断开其全部会话。</p>
+    <p class="footer">初始密码只显示一次。禁用账号会立即断开其全部会话。</p>
   </div>
 </div>
 {{end}}

@@ -114,8 +114,10 @@ func (a *Agent) serveData(ctx context.Context, tun *tunnel, s transport.Stream) 
 			return
 		}
 	}
+	a.backendAttempts.Add(1)
 	backend, err := net.DialTimeout("tcp", ch.target, dialBackendWait)
 	if err != nil {
+		a.backendFailures.Add(1)
 		proto.WriteDataErr(s, proto.E3003, "")
 		return
 	}

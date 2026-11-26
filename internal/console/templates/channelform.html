@@ -31,7 +31,7 @@
       </div>
       <div class="field" style="flex:2;min-width:220px"><label>target(host:port)</label><input type="text" name="target" value="{{.Ch.Target}}" placeholder="rds1:3306" required></div>
     </div>
-    <div class="notice">预检由保存时的服务端校验完成:已放行 → 直接保存;端口/IP 未放行 → 勾选「一键提升」并填 TOTP;IP 超出云 cap → 只能上机改 cap。</div>
+    <div class="notice">预检由保存时的服务端校验完成:已放行 → 直接保存;端口/IP 未放行 → 勾选「一键提升」;IP 超出云 cap → 只能上机改 cap。</div>
     <div class="row">
       <div class="field" style="min-width:140px"><label>最大并发</label><input type="number" name="max_sessions" min="1" value="{{.Ch.MaxSessions}}"></div>
       <div class="field" style="min-width:160px"><label>空闲超时(秒)</label><input type="number" name="idle_timeout_s" min="1" value="{{.Ch.IdleTimeoutS}}"></div>
@@ -43,7 +43,6 @@
     </div>
     <div class="hint" style="margin-bottom:6px">时间段可跨零点(如 22:00–06:00);两端留空表示全天可用。限速只作用于本通道每个 TCP 会话。</div>
     <label class="check"><input type="checkbox" name="elevate" value="1"> <span><b>一键提升白名单</b><div class="detail">把 target 的 IP/端口并入该云 allowed(仍需安全组放行后端出方向)</div></span></label>
-    <div class="field" style="max-width:200px;margin-top:10px"><label>提升用 TOTP</label><input type="text" name="totp" inputmode="numeric" placeholder="仅提升时必填"></div>
   </div>
 
   <div>

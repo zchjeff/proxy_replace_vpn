@@ -372,6 +372,7 @@ func (c *Client) channel(id string) *ChannelStatus {
 func (c *Client) setChannels(views []proto.ChannelView) {
 	c.channelsMu.Lock()
 	next := make(map[string]*ChannelStatus, len(views))
+	removed := make([]string, 0)
 	for _, v := range views {
 		if old := c.channels[v.ChannelID]; old != nil {
 			old.View = v
@@ -380,8 +381,18 @@ func (c *Client) setChannels(views []proto.ChannelView) {
 		}
 		next[v.ChannelID] = &ChannelStatus{View: v}
 	}
+	for id := range c.channels {
+		if next[id] == nil {
+			removed = append(removed, id)
+		}
+	}
 	c.channels = next
 	c.channelsMu.Unlock()
+	// 授权被撤销/通道删除:立刻停本地监听并回 listen_ack,
+	// 让服务端删除向导能统计“已确认停监听”的客户端数。
+	for _, id := range removed {
+		c.DisconnectChannel(id)
+	}
 	c.emit(EventChannels, "", "", 0)
 }
 
