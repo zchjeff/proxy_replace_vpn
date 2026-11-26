@@ -22,10 +22,10 @@ test('顶部导航逐项可达', async ({ page }) => {
   }
 });
 
-test('下载页说明出包方式与 24 小时一次性', async ({ page }) => {
+test('下载页说明出物料方式与 24 小时一次性', async ({ page }) => {
   await goto(page, '/download', '下载');
   const body = page.locator('body');
-  await expect(body).toContainText('agent 安装包');
+  await expect(body).toContainText('agent 安装物料');
   await expect(body).toContainText('一次性');
   await expect(body).toContainText('24 小时');
   await expect(body).toContainText('员工客户端');

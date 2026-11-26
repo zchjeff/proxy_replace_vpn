@@ -60,24 +60,21 @@ test('登记 cloud3 并自动跳到 agent 页;重复登记被拒', async ({ page
   await expectFlash(page, /拒绝重复登记/);
 });
 
-test('保存云元数据(账号 / endpoint)', async ({ page }) => {
-  await goto(page, '/clouds', '云登记表');
-  const meta = page
-    .locator('form[action="/clouds/meta"]')
-    .filter({ has: page.locator('input[name="id"][value="cloud1"]') });
+test('保存云元数据(账号 / endpoint,在 agent 页)', async ({ page }) => {
+  await goto(page, '/agent/cloud1', '演示云 · agent 与安装');
+  const meta = page.locator('form[action="/agent/cloud1/meta"]');
   await meta.locator('input[name="account"]').fill('acct-1');
   await meta.locator('input[name="endpoint"]').fill('10.9.9.9:8443');
   await meta.locator('button:has-text("保存元数据")').click();
   await expectFlash(page, '云 cloud1 登记信息已更新');
+  await expect(page.locator('form[action="/agent/cloud1/meta"] input[name="account"]')).toHaveValue('acct-1');
+  await goto(page, '/clouds', '云登记表');
   await expect(page.locator('body')).toContainText('acct-1');
-  await expect(page.locator('body')).toContainText('10.9.9.9:8443');
 });
 
 test('endpoint 格式非法被拒', async ({ page }) => {
-  await goto(page, '/clouds', '云登记表');
-  const meta = page
-    .locator('form[action="/clouds/meta"]')
-    .filter({ has: page.locator('input[name="id"][value="cloud1"]') });
+  await goto(page, '/agent/cloud1', '演示云 · agent 与安装');
+  const meta = page.locator('form[action="/agent/cloud1/meta"]');
   await meta.locator('input[name="endpoint"]').fill('不是endpoint');
   await meta.locator('button:has-text("保存元数据")').click();
   await expectFlash(page, /endpoint 格式应为/);

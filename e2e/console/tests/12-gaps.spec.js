@@ -70,8 +70,9 @@ test('S9 系统状态:ZZ 本体 / agent 卡片 / 证书 / 全局按钮', async (
 
 test('S10 探测可达:死地址返回不可达但仍留在 agent 页', async ({ page }) => {
   await goto(page, '/agent/cloud1', '演示云 · agent 与安装');
-  await page.fill('input[name="endpoint"]', '127.0.0.1:9');
-  await page.getByRole('button', { name: '探测可达' }).click();
+  const form = page.locator('#package');
+  await form.locator('input[name="endpoint"]').fill('127.0.0.1:9');
+  await form.getByRole('button', { name: '探测可达' }).click();
   await expect(page).toHaveURL(/\/agent\/cloud1$/);
   await expect(page.locator('body')).toContainText(/探测 127\.0\.0\.1:9/);
   await expect(page.locator('body')).toContainText('不可达');

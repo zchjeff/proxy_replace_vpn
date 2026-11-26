@@ -1,9 +1,39 @@
 {{define "content"}}
 <h1>{{.Cloud.Display}} · agent 与安装</h1>
-<p class="sub"><span class="chip info">{{.Cloud.ID}}</span> {{if .Cloud.Account}}账号 {{.Cloud.Account}}{{end}} · endpoint <span class="mono">{{if .Cloud.Endpoint}}{{.Cloud.Endpoint}}{{else}}未填{{end}}</span></p>
+<p class="sub"><span class="chip info">{{.Cloud.ID}}</span> {{if .Cloud.Account}}账号 {{.Cloud.Account}}{{end}} · endpoint <span class="mono">{{if .Cloud.Endpoint}}{{.Cloud.Endpoint}}{{else}}未填{{end}}</span> · agent_id <span class="mono">{{.AgentID}}</span></p>
+
+<div class="stepper">
+  <div class="step done"><b>✓ 登记云</b>标识 {{.Cloud.ID}} · cap {{join .Cap ", "}}<br>登记表数据,无实体</div>
+  {{if .Agent}}
+  <div class="step done"><b>✓ 生成安装物料</b>派生 agent_id {{.AgentID}}<br>签证书,登记为「等待上线」</div>
+  {{else}}
+  <div class="step on"><b>● 生成安装物料</b>右侧表单出物料<br>派生 agent_id,签证书</div>
+  {{end}}
+  {{if .Agent}}{{if eq .Agent.Status "online"}}
+  <div class="step done"><b>✓ 装机上线</b>目标机 docker compose up -d<br>ZZ 拨号命中 → 在线</div>
+  {{else}}
+  <div class="step on"><b>● 装机上线</b>目标机 docker compose up -d<br>等待 ZZ 拨号命中(每 15s,失败退避 5min)</div>
+  {{end}}{{else}}
+  <div class="step"><b>装机上线</b>未出物料</div>
+  {{end}}
+  <div class="step"><b>建通道</b>通道人工创建,挂在本 agent 上<br>「通道」页维护</div>
+</div>
 
 <div class="grid side">
   <div>
+    <div class="card">
+      <div class="card-h"><h2>云信息</h2><span class="hint">云登记表只读;该云元数据在此维护</span></div>
+      <form method="post" action="/agent/{{.Cloud.ID}}/meta">
+        <div class="row">
+          <div class="field"><label>显示名(登记时定)</label><input type="text" value="{{.Cloud.Display}}" disabled></div>
+          <div class="field"><label>阿里云账号(可选,用于对账)</label><input type="text" name="account" value="{{.Cloud.Account}}" placeholder="账号 / 别名"></div>
+        </div>
+        <div class="field"><label>agent endpoint(公网 IP:port)</label><input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443"></div>
+        <div class="field"><label>cap(VPC 网段,只能上机改)</label><input type="text" value="{{join .Cap ", "}}" disabled></div>
+        <button class="btn" type="submit">保存元数据</button>
+      </form>
+    </div>
+
     <div class="card">
       <div class="card-h"><h2>运行状态</h2>
         {{if .Agent}}<span class="chip {{if eq .Agent.Status "online"}}ok{{else if eq .Agent.Status "degraded"}}error{{else}}warn{{end}}">{{statusText .Agent.Status}}</span>{{else}}<span class="chip warn">等待上线</span>{{end}}
@@ -21,8 +51,8 @@
       </div>
       <div class="row" style="margin-top:12px">
         <form class="inline" method="post" action="/rebuild/{{.Cloud.ID}}"><button class="btn" type="submit">重新下发</button></form>
-        <a class="btn" href="#package">生成安装包</a>
-        <a class="btn primary" href="/agent/{{.Cloud.ID}}/install">SSH 远程安装</a>
+        <a class="btn" href="#package">升级 / 重装</a>
+        <form class="inline" method="post" action="/agent/{{.Cloud.ID}}/rotate" onsubmit="return confirm('轮换会重新出物料换 agent 证书,旧指纹保留 24h。继续?')"><button class="btn" type="submit">轮换身份</button></form>
       </div>
     </div>
 
@@ -33,7 +63,7 @@
         <div class="k">allowed_cidrs</div><div class="mono">{{join .Policy.AllowedCIDRs ", "}}</div>
         <div class="k">allowed_ports</div><div class="mono">{{range $i,$p := .Policy.AllowedPorts}}{{if $i}}, {{end}}{{$p}}{{end}}</div>
       </div>
-      <p class="footer">提升走 <a href="/channels">通道</a> 的白名单编辑,或上机 <span class="mono">zz agent cap set</span> 改 cap。</p>
+      <p class="footer">提升走 <a href="/channels">通道</a> 的白名单编辑;cap 上机改:编辑 <span class="mono">etc/zz/cap.yaml</span> 或 <span class="mono">docker compose exec zz-agent zz-agent agent cap set …</span>,再 <span class="mono">docker compose restart</span>。</p>
     </div>
 
     <div class="card">
@@ -43,7 +73,7 @@
         <tbody>
         {{range .Agents}}
           <tr><td>{{.Name}}<div class="hint mono">{{$.AgentID}}</div></td><td class="mono">{{.Endpoint}}</td><td class="mono" style="word-break:break-all">{{.CertFP}}</td><td><span class="chip {{if eq .Status "online"}}ok{{else}}warn{{end}}">{{statusText .Status}}</span></td><td>v{{.AppliedVersion}}</td><td class="mono">{{fmtTime .LastSeen}}</td></tr>
-        {{else}}<tr><td colspan="6" class="empty">还没有 agent;生成安装包后会登记为等待上线。</td></tr>{{end}}
+        {{else}}<tr><td colspan="6" class="empty">还没有 agent;生成安装物料后会登记为等待上线。</td></tr>{{end}}
         </tbody>
       </table>
     </div>
@@ -60,7 +90,23 @@
 
   <div>
     <div class="card" id="package">
-      <h2>生成安装包</h2>
+      <div class="card-h"><h2>安装与升级</h2><span class="chip info">镜像分发</span></div>
+      <div class="kv" style="margin-bottom:12px">
+        <div class="k">agent_id</div><div class="mono">{{.AgentID}}(系统派生)</div>
+        <div class="k">镜像仓库</div><div class="mono" style="word-break:break-all">{{.Image}}</div>
+      </div>
+      <form method="post" action="/agent/{{.Cloud.ID}}/package">
+        <div class="field"><label>镜像 tag(默认 = 当前 agent 版本;升级填新 tag)</label><input type="text" name="tag" value="{{.AgentVersion}}" placeholder="{{.AgentVersion}}"></div>
+        <div class="field"><label>endpoint(ZZ 拨号用公网 IP:port)</label>
+          <div class="row"><input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443" required style="flex:1"><button class="btn" type="submit" formaction="/agent/{{.Cloud.ID}}/probe">探测可达</button></div>
+        </div>
+        <div class="field"><label>初始 allowed CIDR(⊆ cap,逗号分隔)</label><input type="text" name="cidrs" placeholder="192.168.20.0/24"></div>
+        <div class="field"><label>初始 allowed ports</label><input type="text" name="ports" placeholder="3306,22"></div>
+        <div class="field"><label>接收人(留痕用)</label><input type="text" name="recipient" placeholder="如 ops-liu"></div>
+        <button class="btn primary" type="submit">生成安装物料</button>
+      </form>
+      <p class="footer">装机前置(仅首次):目标机已装 Docker + compose 插件;<span class="mono">docker login</span> 镜像仓库一次;安全组放行 443/tcp+udp。</p>
+
       {{if .Pkg}}
       <div class="notice">
         一次性下载(24 小时有效):<br>
@@ -72,26 +118,28 @@
         <div class="k">manifest sha256</div><div class="mono" style="word-break:break-all">{{.Pkg.Manifest}}</div>
         <div class="k">过期</div><div>{{.Pkg.Expires}}</div>
       </div>
-      <pre id="installcmd" style="white-space:pre-wrap;word-break:break-all">curl -fL {{.Pkg.Link}} -o zz-agent.tgz && tar xzf zz-agent.tgz && sudo ./install.sh</pre>
-      <button class="btn sm" type="button" onclick="navigator.clipboard.writeText(document.getElementById('installcmd').textContent).then(()=>{this.textContent='已复制'})">复制等价命令</button>
-      <p class="footer">包内私钥仅在归档中;下载一次后归档删除。目标机需 Docker + compose 插件;安装脚本会校验二进制 sha256、就位证书并 docker compose 拉起 agent,打印 agent_id/指纹。</p>
+      <pre id="installcmd" style="white-space:pre-wrap;word-break:break-all"># 1) 传物料(管理机)
+curl -fL {{.Pkg.Link}} -o zz-agent-{{.Cloud.ID}}.tgz
+scp zz-agent-{{.Cloud.ID}}.tgz root@&lt;agent-host&gt;:/opt/
+
+# 2) 起容器(目标机)
+tar xzf /opt/zz-agent-{{.Cloud.ID}}.tgz -C /opt/
+cd /opt/zz-agent-{{.Cloud.ID}} && docker compose up -d
+
+# 3) 验证(容器 running = selfcheck 全绿)
+docker compose ps && docker compose logs -f zz-agent</pre>
+      <button class="btn sm" type="button" onclick="navigator.clipboard.writeText(document.getElementById('installcmd').textContent).then(()=>{this.textContent='已复制'})">复制装机命令</button>
+      <p class="footer">装好后无需回控制台点任何按钮:ZZ 下一轮拨号(≤15s)命中即自动上线并推配置。物料解压即 compose 项目(证书 / policy / cap / compose.yaml);私钥打包后即毁,归档下载一次即删。</p>
       {{end}}
-      <div class="kv">
-        <div class="k">agent_id</div><div class="mono">{{.AgentID}}</div>
-        <div class="k">agent 版本</div><div class="mono">{{.AgentVersion}}</div>
-      </div>
-      <form method="post" action="/agent/{{.Cloud.ID}}/package">
-        <div class="field"><label>agent 名称</label><input type="text" name="name" value="{{.Cloud.ID}}-agent" required></div>
-        <div class="field"><label>接收人(留痕用)</label><input type="text" name="recipient" placeholder="如 ops-liu"></div>
-        <div class="field"><label>监听地址</label><input type="text" name="listen" value="0.0.0.0:443" required></div>
-        <div class="field"><label>endpoint(ZZ 拨号用公网 IP:port)</label>
-          <div class="row"><input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443" required style="flex:1"><button class="btn" type="submit" formaction="/agent/{{.Cloud.ID}}/probe">探测可达</button></div>
-        </div>
-        <div class="field"><label>初始 allowed CIDR(逗号分隔)</label><input type="text" name="cidrs" placeholder="192.168.20.0/24"></div>
-        <div class="field"><label>初始 allowed ports</label><input type="text" name="ports" placeholder="3306,22"></div>
-        <button class="btn primary" type="submit">生成安装包</button>
-      </form>
-      <p class="footer">装机只有 3 步:上传包 → 解压 → 运行 install.sh。生成包时已登记为「等待上线」:ZZ 每 15s 探测一次,命中即变「已连接」并主动下发当前配置;连续失败退避到 5min,无需手工激活。</p>
+
+      <h3>升级 / 重装</h3>
+      <pre style="white-space:pre-wrap;word-break:break-all"># 管理机:先发布新镜像
+make build-agent-image VERSION=&lt;新&gt; && make push-agent-image
+# 控制台:本表单换 tag → 生成新物料 → scp
+# 目标机:覆盖解压 + 滚动替换
+tar xzf /opt/zz-agent-{{.Cloud.ID}}.tgz -C /opt/
+cd /opt/zz-agent-{{.Cloud.ID}} && docker compose pull && docker compose up -d</pre>
+      <p class="footer">上机改过 cap 的,覆盖解压前先备份 <span class="mono">etc/zz/cap.yaml</span>;compose 滚动替换,通道短暂中断,建议低峰。</p>
     </div>
 
     <div class="card tight">

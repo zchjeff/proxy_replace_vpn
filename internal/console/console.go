@@ -36,31 +36,12 @@ const (
 	idleTTL    = 15 * time.Minute
 )
 
-// InstallRequest 是控制台发起的一次 SSH 装机请求。
-// 密码/私钥只存在于本次请求内存,不落库、不写日志。
-type InstallRequest struct {
-	Host, User string
-	Port       int
-	Password   string
-	PrivateKey string
-	Passphrase string
-	HostKey    string // 可选:OpenSSH SHA256 指纹;留空则不校验(仅建议在云内网使用)
-	Dir        string // 远端临时目录
-}
-
-// InstallStep 是 SSH 装机的一步结果。
-type InstallStep struct {
-	Label  string
-	Detail string
-	OK     bool
-}
-
 // Hooks 是控制台对服务端的回调。
 type Hooks struct {
 	// Rebuild 重建并推送某云配置(server.RebuildConfig)。
 	Rebuild func(ctx context.Context, cloudID, actor string) (uint64, error)
-	// BuildPackage 生成 agent 安装包,返回 (token, archivePath, manifestSHA, err)。
-	BuildPackage func(cloudID, name, listen, endpoint string, cidrs []string, ports []uint16) (string, string, string, error)
+	// BuildPackage 生成 agent 安装物料(镜像分发),返回 (token, archivePath, manifestSHA, err)。
+	BuildPackage func(cloudID, tag, endpoint string, cidrs []string, ports []uint16) (string, string, string, error)
 	// AgentStatuses 返回各云隧道的在线状态(transport 等)。
 	AgentStatuses func() map[string]string
 	// AgentStop 云清理时停该云隧道与探测循环(server.tunnels.Stop;可为 nil)。
@@ -79,8 +60,6 @@ type Hooks struct {
 	NotifyChannelRemoved func(channelID string, affected []string, wait time.Duration) (total, confirmed int)
 	// SystemMetrics 返回 ZZ 本体指标(S9;可为 nil)。
 	SystemMetrics func() SystemMetrics
-	// SSHInstall 把已生成的安装包上传到云主机并执行 install.sh(可为 nil)。
-	SSHInstall func(req InstallRequest, archive string) ([]InstallStep, error)
 }
 
 // LiveSession 是控制台展示的一条实时会话。
@@ -101,11 +80,12 @@ type Console struct {
 	hooks    Hooks
 	notify   *notify.Notifier
 	log      *slog.Logger
-	lim      *authn.Limiter
-	pkgDir   string
-	mu       sync.Mutex
-	sessions map[string]*session
-	tpl      map[string]*template.Template
+	lim       *authn.Limiter
+	pkgDir    string
+	agentImage string // 镜像仓库地址(展示用;空 = registry.example 占位)
+	mu        sync.Mutex
+	sessions  map[string]*session
+	tpl       map[string]*template.Template
 }
 
 type session struct {
@@ -114,14 +94,18 @@ type session struct {
 	lastSeen  time.Time
 }
 
-// New 构造控制台并解析模板。
-func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, pkgDir string, logger *slog.Logger) (*Console, error) {
+// New 构造控制台并解析模板。agentImage 是镜像仓库地址(空 = registry.example
+// 占位),仅用于 agent 页展示物料引用。
+func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, pkgDir, agentImage string, logger *slog.Logger) (*Console, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if agentImage == "" {
+		agentImage = "registry.example/zz/zz-agent" // 未配置镜像仓库时的占位
+	}
 	c := &Console{
 		st: st, sg: sg, hooks: hooks, notify: nf, log: logger,
-		lim: authn.NewLimiter(), pkgDir: pkgDir,
+		lim: authn.NewLimiter(), pkgDir: pkgDir, agentImage: agentImage,
 		sessions: make(map[string]*session),
 		tpl:      make(map[string]*template.Template),
 	}
@@ -164,7 +148,7 @@ func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, p
 		},
 	}
 	pages := []string{"login", "dashboard", "channels", "channelform", "channeldetail",
-		"channeldelete", "channelimport", "system", "clouds", "grants", "users", "useredit", "conns", "agent", "agentinstall", "download"}
+		"channeldelete", "channelimport", "system", "clouds", "grants", "users", "useredit", "conns", "agent", "download"}
 	for _, page := range pages {
 		t, err := template.New("layout").Funcs(funcs).ParseFS(templatesFS,
 			"templates/layout.html", "templates/"+page+".html")
@@ -206,7 +190,6 @@ func (c *Console) Handler() http.Handler {
 
 	mux.HandleFunc("GET /clouds", c.auth(c.pageClouds))
 	mux.HandleFunc("POST /clouds/new", c.auth(c.doCloudNew))
-	mux.HandleFunc("POST /clouds/meta", c.auth(c.doCloudMeta))
 	mux.HandleFunc("POST /clouds/del", c.auth(c.doCloudDel))
 
 	mux.HandleFunc("GET /grants", c.auth(c.pageGrants))
@@ -234,11 +217,10 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("POST /alerts/resolve", c.auth(c.doAlertResolve))
 
 	mux.HandleFunc("GET /agent/{cloud}", c.auth(c.pageAgent))
-	mux.HandleFunc("GET /agent/{cloud}/install", c.auth(c.pageAgentInstall))
-	mux.HandleFunc("POST /agent/{cloud}/install", c.auth(c.doAgentInstall))
 	mux.HandleFunc("POST /agent/{cloud}/package", c.auth(c.doAgentPackage))
 	mux.HandleFunc("POST /agent/{cloud}/probe", c.auth(c.doAgentProbe))
 	mux.HandleFunc("POST /agent/{cloud}/rotate", c.auth(c.doAgentRotate))
+	mux.HandleFunc("POST /agent/{cloud}/meta", c.auth(c.doAgentMeta))
 	mux.HandleFunc("POST /rebuild/{cloud}", c.auth(c.doRebuild))
 	mux.HandleFunc("GET /download", c.auth(c.pageDownload))
 	mux.HandleFunc("GET /package/{token}", c.getPackage)

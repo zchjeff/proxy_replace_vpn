@@ -13,8 +13,9 @@
 # 容器内地址:
 #   server:7000   ZZ 网关;agent 由 server 主动拨 agent-a:443 / agent-b:443
 #
-# agent 容器直接执行安装包内的 docker-entrypoint.sh(bootstrap 出包解到
-# /pkg,与真实装机同一脚本):先就位证书再 selfcheck,全绿才 agent run。
+# agent 容器把物料(bootstrap 出物料解到 /pkg/zz-agent-<cloud>/)的
+# etc/zz 复制到 /etc/zz,再执行镜像内标准入口 /usr/local/bin/zz-agent-entrypoint
+# (selfcheck 全绿才 agent run):与真实装机的容器入口完全一致。
 
 name: zz-e2e
 
@@ -74,7 +75,14 @@ services:
 
   agent-a:
     <<: *zz
-    entrypoint: ["/bin/sh", "/pkg/docker-entrypoint.sh"]
+    # 物料就位后用镜像内标准入口:复制物料 etc/zz → /etc/zz,再 selfcheck + 运行
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        mkdir -p /etc/zz
+        cp -a /pkg/zz-agent-a/etc/zz/. /etc/zz/
+        exec /usr/local/bin/zz-agent-entrypoint
     restart: "no"
     environment:
       TZ: Asia/Shanghai
@@ -101,7 +109,14 @@ services:
 
   agent-b:
     <<: *zz
-    entrypoint: ["/bin/sh", "/pkg/docker-entrypoint.sh"]
+    # 物料就位后用镜像内标准入口:复制物料 etc/zz → /etc/zz,再 selfcheck + 运行
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        mkdir -p /etc/zz
+        cp -a /pkg/zz-agent-b/etc/zz/. /etc/zz/
+        exec /usr/local/bin/zz-agent-entrypoint
     restart: "no"
     environment:
       TZ: Asia/Shanghai

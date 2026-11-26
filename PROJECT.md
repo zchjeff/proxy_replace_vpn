@@ -101,14 +101,14 @@ zz client / zz server / zz agent 是同一套代码的三种角色，便于统�
 | 云标识 | `a` / `b` / `c` | 小写字母，2–8 位；同时决定通道名前缀与 `channel_id` 的 `ch-<cloud>-` 段 |
 | 显示名 | 阿里云① / 阿里云③ | 客户端与服务端展示用，可随时改 |
 | 归属 | 账号 / region / 备注 | 只给运维看 |
-| 网段 cap | `192.168.0.0/16` | 本云 VPC 网段（A / B / C 可能同段）；出包时写进 agent 本地 `cap_cidrs`，装机后只能上机改 |
+| 网段 cap | `192.168.0.0/16` | 本云 VPC 网段（A / B / C 可能同段）；出物料时写进 agent 本地 `cap_cidrs`，装机后只能上机改 |
 | agent | 一个（endpoint + 指纹 + 版本 + 状态） | 本设计不做 agent 高可用，一云一 agent |
 
 每朵云一份独立配置，规则模板一致；端口不再出现在通道定义里。新增云 C 时通道前缀 `c-`、`channel_id` 自动 `ch-c-01`，其余照抄。
 
 三朵云同属 `192.168.0.0/16`，但子网不重叠：办公室 `192.168.1.0/24`、A `192.168.11.0/24`、B `192.168.20.0/24`、C 待定（示例 `192.168.30.0/24`）。cap 统一 `192.168.0.0/16`，`allowed_cidrs` 各自收到自己的 `/24`。
 
-这张表的**唯一编辑入口是 S11「云登记表」**：新增一行就是加一朵云。通道表单与安装包表单里的「所属云」只能从表里下拉选，不允许手填、也不允许内联造数据。
+这张表的**唯一编辑入口是 S11「云登记表」**：新增一行就是加一朵云。通道表单里的「所属云」只能从表里下拉选，不允许手填、也不允许内联造数据；每朵云的元数据（账号 / endpoint）在该云 agent 页维护。
 
 **阿里云①（A 侧）**
 
@@ -250,7 +250,7 @@ agent 执行 ZZ 下发的配置，因此必须防止它沦为中心端的傀儡�
 
 | 层 | 字段 | 存在哪 | 谁能改 | 换它的代价 |
 | --- | --- | --- | --- | --- |
-| 网段上限 cap | `cap_cidrs` | agent 本地 `/etc/zz/cap.yaml`（root 0600） | 只能上机 `zz agent cap set` | `scp` + `restart`，不换证书、不换 `agent_id` |
+| 网段上限 cap | `cap_cidrs` | agent 本地 `/etc/zz/cap.yaml`（root 0600） | 只能上机改：编辑 `etc/zz/cap.yaml` 或 `docker compose exec zz-agent zz-agent agent cap set …` 后 `docker compose restart` | `scp` + `restart`，不换证书、不换 `agent_id` |
 | 目标授权 allowed | `allowed_cidrs` / `allowed_ports` | 包内初始值 + 签名配置覆盖 | 控制台「提升白名单」+ 变更留痕 | 签名下发 + ACK，秒级 |
 | 服务通道 channel | `target` / `groups` / `limits` | ZZ 通道表（SQLite） | 控制台日常操作 | 改一行数据 + 下发 |
 
@@ -286,10 +286,10 @@ agent 执行 ZZ 下发的配置，因此必须防止它沦为中心端的傀儡�
 ② IP 在 cap 内，端口不在 allowed_ports
    → 控制台「提升该云白名单」→ 签名下发 → ACK（不重装、不换指纹）
 ③ IP 超出 cap（新增 VPC / 跨账号）
-   → 上机 zz agent cap set 192.168.0.0/16,10.8.0.0/16 + restart → 再走 ②
+   → 上机改 cap（编辑 etc/zz/cap.yaml 或 docker compose exec … cap set）+ docker compose restart → 再走 ②
 ```
 
-**重出包 ≠ 重装**：包里三样东西寿命不同——二进制跟版本走、`certs/` 是身份（换 = 新 `agent_id` 与新指纹）、`policy.yaml` 只是边界参数。换 `policy.yaml` 就是 `scp` + `restart`，两分钟。
+**重出物料 ≠ 重装**：物料里三样东西寿命不同——`certs/` 是身份（换 = 新 `agent_id` 与新指纹）、`policy.yaml` 只是边界参数、`cap.yaml` 装机后归上机管。换 `policy.yaml` 就是 `scp` + `restart`，两分钟；二进制在镜像里跟 tag 走，升级是 `compose pull` 滚动替换。
 
 出方向按**每个后端 IP:端口一条**（见下文安全组），所以严格说：**新后端 = 一条安全组规则 + 一条通道**，这是唯一仍落在网络层的动作。顺序永远先放行、后加通道；反了就是「已下发但连不通」，表现为连后端超时。
 
@@ -402,47 +402,46 @@ sha256sum dist/zz-0.1.0-linux-amd64 > dist/zz-0.1.0-linux-amd64.sha256
 
 产物分成两个：ZZ 侧（能加载签发私钥、能算授权）与 A/B 侧 agent 包（用 build tag 去掉签发与授权代码）。**配置签名私钥绝不进入 A/B 的二进制**——ZZ 被攻破时 agent 仍要靠本地白名单自保，这个边界必须从编译期就切开。
 
-二进制由 CI 产出放对象存储；`zz agent package` 取当前构建产物放进包内，并在 `manifest.json` 记 `sha256`。
+二进制由 CI 产出并打进镜像（`make build-agent-image && make push-agent-image` 发布）；`manifest.json` 记镜像完整引用（`image: <registry>/zz-agent:<tag>`），不记二进制哈希。
 
-### 身份在 ZZ 上生成，安装包下发
+### 身份在 ZZ 上生成，安装物料下发
 
-不采用「agent 先 init、人工把指纹抄回 ZZ」的流程：那是整条链路上唯一需要人眼比对、也最容易抄错的一步。改为**由 ZZ 生成每台 agent 的身份**，打成安装包下发。
+不采用「agent 先 init、人工把指纹抄回 ZZ」的流程：那是整条链路上唯一需要人眼比对、也最容易抄错的一步。改为**由 ZZ 生成每台 agent 的身份**，打成安装物料下发。
 
-**生成的动作在控制台上做**（S11 登记云 → S10 出包），不需要登 ECS、也不需要敲命令：
+**生成的动作在控制台上做**（S11 登记云 → 该云 agent 页出物料），不需要登 ECS、也不需要敲命令：
 
 ```
 S11 云登记表 → 「新增云」登记标识 c（A / B 只是最早两行）
-→ S10 填表：所属云（下拉来自登记表）· endpoint · 允许目标 CIDR · 允许端口
-→ 生成 → 右侧一次性下载链接（24h） + agent_id + 证书指纹
+→ 云 a/b/c 的 agent 页填表：镜像 tag · endpoint · 允许目标 CIDR · 允许端口
+→ 生成 → 结果区一次性下载链接（24h） + agent_id + 证书指纹 + 三段装机命令
 ```
 
-两个入口在页面上必须都显式可见：S9「安装包与上线」卡里的「新增云」、S10「所属云」下拉末项与旁边的「云登记表」按钮。**不允许把新增云做成一个隐藏手势或一句「去命令行加」**——否则第一台 C 就装不起来。
+新增云的入口在页面上必须显式可见：S9「安装物料与上线」卡里的新增云、S11 云登记表。**不允许把新增云做成一个隐藏手势或一句「去命令行加」**——否则第一台 C 就装不起来。
 
 页面按钮背后就是一条子命令，两者必须参数与产物一致：
 
 ```bash
-zz agent package --cloud a --endpoint 47.100.12.8:443 \
-  --allowed-cidrs 192.168.11.0/24 --allowed-ports 3306,6379,22,53 \
-  --out zz-agent-a-0.1.0.tgz
+zz server admin package a --tag <tag> --endpoint 47.100.12.8:443 \
+  --out <目录>          # 初始 allowed 在页面上填;CLI 同表单
 ```
 
 CLI 只用于批量或没有浏览器时；**它不提供任何页面上没有的能力**（否则会出现「命令行能改白名单、页面不能」的认知分裂）。
 
-包内容（docker compose 部署物料，共 10 件）：
+物料内容（解压即 docker compose 项目，共 6 件；**不含二进制、不含 install.sh**——镜像分发）：
 
 ```
-zz-agent-a-0.1.0.tgz
-├── zz-agent                 # agent 二进制（sha256 记在 manifest）
-├── manifest.json             # agent_id / cloud / endpoint / 二进制 sha / 证书指纹 / 版本
-├── agent.crt
-├── agent.key                 # 0600，一次性
-├── policy.yaml               # 已预填 zz.sha256 / sign_pubkey / listen / refuse；certs 与 cap 在 /etc/zz
-├── cap.yaml                  # 登记表预填的 cap 上限（上机可改，重装保留）
-├── install.sh                # 幂等安装脚本（docker compose 部署）
-├── Dockerfile                # agent 运行镜像（构建上下文 = 解包目录）
-├── compose.yaml              # host 网络 + /etc/zz 挂载 + restart: unless-stopped
-└── docker-entrypoint.sh      # 容器入口：先就位证书，再 selfcheck，全绿才运行
+zz-agent-a.tar.gz
+└── zz-agent-a/              # 解压即 compose 项目（tar 顶层目录）
+    ├── compose.yaml          # image 写死 <registry>/zz-agent:<tag>；host 网络 + ./etc/zz 挂载 + restart: unless-stopped
+    ├── manifest.json         # agent_id / cloud / 证书指纹 / zz_tunnel_sha256 / 镜像引用 / 版本
+    └── etc/zz/
+        ├── certs/agent.crt
+        ├── certs/agent.key   # 0600，一次性
+        ├── policy.yaml       # 已预填 zz.sha256 / sign_pubkey / listen / refuse
+        └── cap.yaml          # 登记表预填的 cap 上限（上机可改，重装保留）
 ```
+
+镜像 `zz-agent:<tag>` 只含二进制与容器入口（无任何敏感物，可公开拉），由 `make build-agent-image && make push-agent-image` 发布；compose.yaml 里写死的镜像引用即物料的「版本」。
 
 方向没变（仍是 ZZ 连 agent），变的只是**谁持有什么**：
 
@@ -455,7 +454,7 @@ zz-agent-a-0.1.0.tgz
 
 | 约束 | 原因 |
 | --- | --- |
-| 安装包 = 一次性凭据 | 包里是 agent 私钥。下载链接一次性、24h 过期，包用 age/gpg 加密传输 |
+| 安装物料 = 一次性凭据 | 物料里是 agent 私钥。下载链接一次性、24h 过期，物料用 age/gpg 加密传输 |
 | 一机一份 | 两台共用身份等于把 A 的私钥放在 B 上；`agent_id` 与指纹必须唯一 |
 | 不做 TOFU | 不搞「第一次连上来就信任」——首次启动正是最容易被抢跑的时刻；指纹必须来自 ZZ 生成，而不是 agent 自报 |
 
@@ -481,19 +480,26 @@ zz-agent-a-0.1.0.tgz
 
 ZZ 的隧道表、客户端的云标签都由登记表驱动，**加云不改代码、不发客户端版本**。反过来，删除一朵云走 S11 登记行的「清理」按钮或 CLI `del-cloud`：前置是该云通道已全部删除（含停用未删的——否则它们会挂着已清理云的孤儿行）；清理为软删，登记行保留、历史日志的 `cloud` 不变孤儿，标识永久占用不可复用（防新云冒用旧标识）；该云 agent 登记随云一并清理（一云一 agent），控制台清理立即停该云隧道，CLI 清理重启后生效。
 
-### 云上安装步骤（A / B / C 相同，只换包）
+### 云上安装步骤（A / B / C 相同，只换物料）
 
-以 A 为例，Ubuntu 22.04 / Alibaba Cloud Linux 3 均可，1C1G 起，需已装 Docker 与 compose 插件：
+以 A 为例，Ubuntu 22.04 / Alibaba Cloud Linux 3 均可，1C1G 起，需已装 Docker 与 compose 插件。装机**纯手动，无 install.sh**：物料解压即 compose 项目，目标机三条命令：
 
 ```bash
-# 1. 传包（下载链接一次性，过期自毁）
-scp zz-agent-a-0.1.0.tgz root@A_IP:/root/
+# 0.（仅首次）登录镜像仓库；安全组放行 443/tcp+udp（源仅 ZZ 出口 IP）
+docker login <registry>
 
-# 2. 解包 + 安装（幂等，可重复执行）
-ssh root@A_IP 'cd /root && tar xzf zz-agent-a-0.1.0.tgz && sudo ./install.sh'
+# 1. 传物料（管理机；下载链接一次性，过期自毁）
+curl -fL <一次性链接> -o zz-agent-a.tar.gz
+scp zz-agent-a.tar.gz root@A_IP:/opt/
+
+# 2. 起容器（目标机）
+ssh root@A_IP 'tar xzf /opt/zz-agent-a.tar.gz -C /opt/ && cd /opt/zz-agent-a && docker compose up -d'
+
+# 3. 验证（容器 running = selfcheck 全绿；ZZ ≤15s 拨号命中即自动上线）
+ssh root@A_IP 'cd /opt/zz-agent-a && docker compose ps && docker compose logs -f zz-agent'
 ```
 
-`install.sh` 依次完成，任一步失败即退出：root / Docker / compose 前置检查 → 校验二进制 sha256 → 二进制与证书就位宿主（`zz-agent` → `/usr/local/bin`，证书/cap/policy → `/etc/zz`；已有 `cap.yaml` 保留、`policy.yaml` 按 ZZ 指纹决定保留）→ compose 物料就位 `/opt/zz-agent` → `docker compose up -d --build` → 等容器 running（selfcheck 在新容器入口内执行，未全绿容器退出）→ 打印 `agent_id` 与指纹。
+容器入口（镜像内 `/usr/local/bin/zz-agent-entrypoint`）依次完成：校验 `/etc/zz/{certs/agent.crt, certs/agent.key, policy.yaml, cap.yaml}` 齐套 → `selfcheck`（试绑 443，未全绿容器退出）→ 前台 `agent run`。装好后**无需回控制台点任何按钮**：ZZ 下一轮拨号（≤15s，失败退避 5min）命中即自动上线并推配置。
 
 ```yaml
 # /etc/zz/policy.yaml —— 包里预填，之后可在本机改；白名单不接受下发
@@ -531,7 +537,7 @@ services:
       - /var/log/zz-agent:/var/log/zz-agent
 ```
 
-Dockerfile 把 `zz-agent` 与 `docker-entrypoint.sh` 烧进镜像（基础镜像可 `ZZ_AGENT_BASE_IMAGE` 覆盖）。入口脚本在安装包布局时先把证书/cap/policy 复制到 `/etc/zz`，再 `zz-agent agent selfcheck --config /etc/zz/policy.yaml`（此时候旧容器已被 compose 替换、443 空闲），全绿才 `exec zz-agent agent run`。
+镜像（`docker/agent/Dockerfile`，基础镜像可 `ZZ_AGENT_BASE_IMAGE` 覆盖）烧进 `zz-agent` 与容器入口 `/usr/local/bin/zz-agent-entrypoint`，不含任何敏感物。入口脚本校验 `/etc/zz` 齐套（证书/policy/cap 由物料 compose 挂载 `./etc/zz:/etc/zz` 注入），再 `zz-agent agent selfcheck --config /etc/zz/policy.yaml`（此时候旧容器已被 compose 替换、443 空闲），全绿才 `exec zz-agent agent run`。
 
 ```bash
 # 3. 确认容器与隧道，剩下的交给 ZZ 自己发现
@@ -540,10 +546,10 @@ ss -lunp | grep ':443'                        # QUIC 走 UDP，应看到 udp 监
 docker compose logs -f zz-agent               # 等到 control channel ready
 ```
 
-4. **ZZ 侧什么都不用做**：这条 agent 在生成包时就已经以 `pending` 登记在 S9；探测命中后自动变「已连接」，并主动下发当前配置（`version` 可能已 > 1），agent 验签回 ACK
+4. **ZZ 侧什么都不用做**：这条 agent 在出物料时就已经以 `pending` 登记在 S9；拨号命中后自动变「已连接」，并主动下发当前配置（`version` 可能已 > 1），agent 验签回 ACK
 5. **第一条通道验收**：S4 新建 `a-prod-mysql-ro` → 下发 → agent 日志出现 `hot reload` → 本机 `mysql -h 127.0.0.1 -P 13306` 连通
 
-B 侧只换包：`zz agent package --cloud b --endpoint B_IP:443 --allowed-cidrs 192.168.20.0/24`，装机命令一模一样。
+B 侧只换物料：`zz server admin package b --endpoint B_IP:443`，装机命令一模一样。
 
 ### 上线发现与心跳
 
@@ -583,17 +589,20 @@ B 侧只换包：`zz agent package --cloud b --endpoint B_IP:443 --allowed-cidrs
 ### 升级与回滚
 
 ```bash
-# 重新出包（控制台 S9 或 zz server admin package），目标机重跑：
-tar xzf zz-agent-a-0.2.0.tgz && sudo ./install.sh
-# install.sh 幂等：cap.yaml 保留、policy 指纹未变保留，
-# compose up -d --build 滚动替换（先停旧容器再启新，期间通道短暂中断）
+# 1. 管理机：先发布新镜像（tag 用新版本号）
+make build-agent-image VERSION=<新> && make push-agent-image
+# 2. 控制台：同一表单换 tag 出新物料 → scp 到目标机
+# 3. 目标机：覆盖解压 + 滚动替换（上机改过 cap 的先备份 etc/zz/cap.yaml）
+tar xzf /opt/zz-agent-a.tar.gz -C /opt/
+cd /opt/zz-agent-a && docker compose pull && docker compose up -d
+# compose 滚动替换（先停旧容器再启新，期间通道短暂中断）
 ```
 
 配置**永远由 ZZ 下发**，升级不动通道；二进制回滚不影响通道表。但配置包版本只增不减，旧二进制遇到不认识的字段必须**拒绝并告警**，绝不能静默忽略——所以回滚前先确认旧版本兼容当前配置包的字段。
 
 重启期间该云全部通道中断（无备机），挑低峰做；客户端会自动重连，但存量业务连接必然断。
 
-**证书轮换走同一入口**：`zz agent package --rotate --cloud a` 生成带新身份的新包，新私钥不进配置下发通道；两端先同时接受新旧两张指纹，装新包重启后观察 ≥24h 且旧指纹无握手，才从 ZZ 移除旧指纹。
+**证书轮换走同一入口**：控制台 agent 页「轮换身份」出带新身份的新物料，新私钥不进配置下发通道；两端先同时接受新旧两张指纹，装新物料重启后观察 ≥24h 且旧指纹无握手，才从 ZZ 移除旧指纹。
 
 ### 容易踩的坑
 
@@ -601,12 +610,12 @@ tar xzf zz-agent-a-0.2.0.tgz && sudo ./install.sh
 | --- | --- |
 | `ss` 看到监听，ZZ 侧握手超时 | 安全组只放了 TCP 443、没放 UDP 443。双端口都要开（QUIC 走 UDP，fallback 走 TCP），源仅 ZZ 出口 IP |
 | 指纹校验失败但指纹看起来一样 | 控制台与本地一个用冒号分隔一个用裸 hex，或大小写不一致；统一由控制台规范化 |
-| 包丢了想重下 | 安装包是一次性凭据，下载链接 24h 过期且私钥已从 ZZ 销毁；只能重新生成（会得到新身份与新指纹） |
+| 包丢了想重下 | 安装物料是一次性凭据，下载链接 24h 过期且私钥已从 ZZ 销毁；只能重新生成（会得到新身份与新指纹） |
 | 证书报错 `certificate is not yet valid` | 服务器时间漂移，装 chrony |
 | 业务全拒、日志 `E2010` | 首启还没有落盘的签名配置，或配置 version 回退 |
 | 业务全拒、日志说 target 越界 | 只改了安全组没改 `allowed_ports`（或 UDP 通道只放了 TCP）；先进控制台「提升白名单」再重试 |
 | 白名单提升了还是连不通 | 安全组出方向按**后端 IP:端口**逐条放行，新后端必须单独加一条；规则顺序要先放行再加通道 |
-| 下发配置被 agent 整包拒绝，日志提 `cap_cidrs` | 有人把 cap 放进了签名配置。cap 只能在本地用 `zz agent cap set` 改 |
+| 下发配置被 agent 整包拒绝，日志提 `cap_cidrs` | 有人把 cap 放进了签名配置。cap 只能上机改（编辑 `etc/zz/cap.yaml` 或 `docker compose exec`） |
 | 控制台报「配置漂移」 | 有人在 agent 上手工改了配置；手工改动会被下一次下发覆盖 |
 | 配了 UDP 通道连不通 | 安全组出方向与 `allowed_ports` 都要放行 **UDP**，缺一个就整包拒绝 |
 
@@ -713,10 +722,10 @@ stateDiagram-v2
 | 配置版本 | 控制台必须展示**期望版本 vs agent 实际版本**与验签结果，不允许出现「以为下发成功」 |
 | agent 不可达 | 通道卡显示「暂不可用」，客户端错误码 `E3001` 指向 S9 隧道状态；ZZ 自动重连隧道，不要求员工重装 |
 | agent 无配置 | 业务流被拒时给 `E2010`，指向 S9 该云的配置版本与 ACK 状态，不提示员工重装 |
-| agent 上线 | S9 必须有「等待上线」态：装完由 ZZ 探测命中自动变「已连接」，不需要人点确认；安装包一次性、24h 过期，界面要写明私钥已销毁 |
-| 云登记 | 所属云只能从**云登记表**下拉选；新增云走 S11 的独立入口（S9 卡片、S10 下拉末项、「云登记表」按钮三处都要能到），不得藏在命令行里，也不得在安装包表单里内联造数据；清理入口同样显式可见（S11 行内「清理」+ CLI `del-cloud`：前置=该云通道已全部删除，软删+标识永久占用，agent 随云清理） |
+| agent 上线 | S9 必须有「等待上线」态：装完由 ZZ 拨号命中自动变「已连接」，不需要人点确认；安装物料一次性、24h 过期，界面要写明私钥已销毁 |
+| 云登记 | 所属云只能从**云登记表**下拉选；新增云走 S11 的独立入口（S9 卡片、S11 登记表两处都要能到），不得藏在命令行里；每云元数据（账号 / endpoint）在该云 agent 页维护；清理入口同样显式可见（S11 行内「清理」+ CLI `del-cloud`：前置=该云通道已全部删除，软删+标识永久占用，agent 随云清理） |
 | 白名单提升 | S4 预检必须分三种结局：「已放行可保存」/「端口不在 allowed_ports，一键提升后保存」/「IP 超出 cap，只能上机改」；提升后仍要提示「新后端还需一条安全组出方向」 |
-| 生成安装包 | 在 S10 填 endpoint 与白名单就能出包，不要求登 ECS 敲命令；生成后只展示一次链接与指纹，页面不得提供「再次下载」 |
+| 生成安装物料 | 在该云 agent 页填 endpoint 与白名单就能出物料，不要求登 ECS 敲命令；生成后只展示一次链接与指纹，页面不得提供「再次下载」；装机纯手动（无 install.sh），控制台不经 SSH 接触目标机 |
 | 云标签 | 标识 + 显示名由服务端下发，客户端与服务端都**不得硬编码 A / B**；新增一朵云不发客户端版本，颜色按标识自动分配 |
 | 证书轮换 | 双指纹并存：两端先同时接受新旧两张，观察 ≥24h 且旧指纹无握手后再删旧；控制台展示当前有效指纹与到期日 |
 | 下发 vs 可见 | 「已下发（agent ACK）」与「客户端已刷新 22/24」分开表述，不用一个「已生效」盖住两件事 |
@@ -730,7 +739,7 @@ stateDiagram-v2
 
 | 端 | 屏幕 |
 | --- | --- |
-| 服务端 | S1 登录 · S2 总览告警 · S3 通道列表 · S4 新增/编辑通道 · S5 通道详情（会话 / 配置与验签 / 日志 / 变更）· S6 删除向导 · S7 用户组与权限矩阵 · S8 日志与留痕 · S9 agent 与四层防护 · S10 安装 agent（生成安装包）· S11 云登记表（新增云与清理，云是数据不是枚举） |
+| 服务端 | S1 登录 · S2 总览告警 · S3 通道列表 · S4 新增/编辑通道 · S5 通道详情（会话 / 配置与验签 / 日志 / 变更）· S6 删除向导 · S7 用户组与权限矩阵 · S8 日志与留痕 · S9 agent 与四层防护 · S10 agent 页（安装与升级，镜像分发）· S11 云登记表（新增云与清理，云是数据不是枚举） |
 | 客户端 | C1 登录 · C2 通道列表 · C3 连接串 · C4 断链重连 · C5 托盘 · C6 设置与证书 · C7 本地诊断 · C8 权限变更/被踢 |
 
 分工原则：控制台只负责「改配置 + 看记录」，客户端只负责「监听端口 + 保持连线」，同一动作不在两端重复实现。
@@ -738,7 +747,7 @@ stateDiagram-v2
 ## 实施顺序
 
 1. 通道表 + 控制面 API（登录、通道列表、开通道鉴权）
-2. zz agent：QUIC 服务端、配置验签、白名单、热加载、ACK 上报（含 UDP 会话映射）；`agent package` 生成安装包与 `install.sh`（docker compose 部署），控制台 S10 复用同一条路径；S11 云登记表 CRUD（通道前缀与 `channel_id` 由标识派生）；cap / allowed 两级白名单（cap 本地 root 持有、allowed 签名下发，`allowed ⊆ cap`）
+2. zz agent：QUIC 服务端、配置验签、白名单、热加载、ACK 上报（含 UDP 会话映射）；`zz server admin package` 生成安装物料（镜像分发：物料 = 解压即 compose 项目，无 install.sh），控制台 S10 复用同一条路径；S11 云登记表 CRUD（通道前缀与 `channel_id` 由标识派生）；cap / allowed 两级白名单（cap 本地 root 持有、allowed 签名下发，`allowed ⊆ cap`）
 3. ZZ 服务端：中继转发、配置签名与下发、连接日志、限速与踢人
 4. ZZ 客户端：本地端口映射（TCP / UDP）、QUIC 连接、心跳重连
 5. 安全组双向收紧 + 证书指纹固定（打通四层防护）
@@ -752,10 +761,10 @@ stateDiagram-v2
 2. **UDP 放行确认（已定：一期实现）**：双栈常开——agent 与 ZZ 同端口同时监听 UDP（QUIC）与 TCP（fallback）；拨号 QUIC 优先（3s 超时自动回退 TCP + TLS + 多连接池，last-good 记忆 1h），安全组入方向 UDP:443 与 TCP:443 两条都要开
 3. **证书轮换策略（已定口径）**：自签 10 年有效；轮换走双指纹并存——先在两端同时接受新旧两张指纹，观察 ≥24h 且旧指纹无握手后再删除旧指纹，任何时刻至少有一张能连上
 4. **通道表存储（已定）**：SQLite——30 人规模、写入单点、元数据量小，WAL + 每日 `VACUUM INTO` 备份足够；不引入 PostgreSQL 的运维面
-5. **控制台形态（已定）**：做 Web 控制台，按 `ui/prototype.html` 的 S1–S11 落地；第一期做 S1–S6 + S10 + S11（登录 / 总览 / 通道列表 / 新增编辑 / 详情 / 删除 / 云登记 / 生成安装包），S7–S9 先用 CLI 与 YAML 顶住——S10、S11 必须在一期，否则第一次装机还得敲命令
+5. **控制台形态（已定）**：做 Web 控制台，按 `ui/prototype.html` 的 S1–S11 落地；第一期做 S1–S6 + S10 + S11（登录 / 总览 / 通道列表 / 新增编辑 / 详情 / 删除 / 云登记 / 生成安装物料），S7–S9 先用 CLI 与 YAML 顶住——S10、S11 必须在一期，否则第一次装机还得敲命令
 6. **UDP 通道（已定：支持）**：`proto: udp`，QUIC DATAGRAM 帧保留报文边界、不重传；需确认办公室出口与各云安全组出方向放行 UDP
 7. **agent 高可用（已定：不做）**：A、B 分属不同阿里云账号，各自单 agent；整机故障接受该云中断，不做第二台与选路
 8. ~~`zz.endpoint` 字段~~（已定：删除）：方向是 ZZ 主动连 agent，agent 不监听控制面，配置中只保留 `zz.sha256` 用于校验连入方
-9. **安装包加密方式**：age 或 gpg 二选一（配合一次性链接 + 24h 过期）；包内私钥仅传输中加密，落地即 0600
+9. **安装物料加密方式**：age 或 gpg 二选一（配合一次性链接 + 24h 过期）；物料内私钥仅传输中加密，落地即 0600
 10. **各云 cap 网段与初始 allowed_ports**：cap 统一 `192.168.0.0/16`（本云 VPC）；`allowed_cidrs` 按子网收到 `/24`（办公室 `192.168.1.0/24`、A `192.168.11.0/24`、B `192.168.20.0/24`、C 待定）；`allowed_ports` 初始按现有服务列（3306 / 6379 / 22 / 53），以后靠「提升白名单」扩，不再重装
 11. **客户端形态（已定：Fyne，win + mac）**：Go 单仓单 module；核心逻辑在无 GUI 的 `clientcore`（可独立集成测试），壳是 Fyne（登录 C1 / 通道卡 C2 / 托盘 C5 / 系统通知 C8）；CI 在 macOS 与 Windows runner 上原生 `fyne package`（.app 与 NSIS 安装包），不做交叉编译；内部分发不购买代码签名证书（Windows SmartScreen「仍要运行」、macOS 首次右键打开），控制台提供下载页；每账号设备证书上限 2 张，正好覆盖 win + mac 各一台

@@ -1,6 +1,6 @@
 {{define "content"}}
 <h1>云登记表</h1>
-<p class="sub">登记行只是数据:云标识永久占用,是通道名前缀与 channel_id 的约束来源。证书与密钥在「生成安装包」时才产生。</p>
+<p class="sub">登记行只是数据:云标识永久占用,是通道名前缀与 channel_id 的约束来源。证书与密钥在 agent 页「生成安装物料」时才产生。</p>
 
 <div class="grid side">
   <div class="card">
@@ -16,19 +16,11 @@
           <td>{{if .Agent}}<span class="chip {{if eq .Agent.Status "online"}}ok{{else}}warn{{end}}">{{statusText .Agent.Status}}</span><div class="hint mono">{{.AgentID}}</div>{{else}}<span class="chip warn">等待上线</span><div class="hint mono">{{.AgentID}}</div>{{end}}</td>
           <td>{{.Enabled}} 启用 / {{.Total}} 总数</td>
           <td class="nowrap">
-            <a class="btn sm" href="/agent/{{.Cloud.ID}}">安装 / 详情</a>
+            <a class="btn sm" href="/agent/{{.Cloud.ID}}">agent</a>
             <a class="btn sm" href="/channels?cloud={{.Cloud.ID}}">通道</a>
             <form class="inline" method="post" action="/clouds/del" onsubmit="return confirm('清理云 {{.Cloud.ID}}?标识将永久占用,且要求该云已无未删除通道。')"><input type="hidden" name="id" value="{{.Cloud.ID}}"><button class="btn sm danger" type="submit">清理</button></form>
           </td>
         </tr>
-        <tr><td colspan="7" style="background:#fafbfc">
-          <form class="row" method="post" action="/clouds/meta">
-            <input type="hidden" name="id" value="{{.Cloud.ID}}">
-            <div class="field" style="flex:1;min-width:180px;margin:0"><label>阿里云账号</label><input type="text" name="account" value="{{.Cloud.Account}}" placeholder="账号 / 别名"></div>
-            <div class="field" style="flex:1;min-width:200px;margin:0"><label>agent endpoint(公网 IP:port)</label><input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443"></div>
-            <button class="btn sm" type="submit">保存元数据</button>
-          </form>
-        </td></tr>
       {{else}}<tr><td colspan="7" class="empty">还没有云。用右侧表单登记第一朵。</td></tr>{{end}}
       </tbody>
     </table>
@@ -45,7 +37,7 @@
         <div class="field"><label>默认 endpoint</label><input type="text" name="endpoint" placeholder="1.2.3.4:443(可留空,出包时填)"></div>
         <button class="btn primary" type="submit">登记</button>
       </form>
-      <p class="footer">登记后跳到该云页面生成安装包;安装完成由 ZZ 探测/隧道自动上线。</p>
+      <p class="footer">登记后跳到该云 agent 页生成安装物料;镜像先 make build-agent-image && make push-agent-image。装机后 ZZ 拨号命中,自动上线。</p>
     </div>
     <div class="card tight">
       <h3>命名规则</h3>

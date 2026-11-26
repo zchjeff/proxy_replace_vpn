@@ -1,4 +1,4 @@
-// S9 / S10 agent 页、安装包一次性下载、SSH 装机表单校验。
+// S9 / S10 agent 页、安装物料一次性下载、元数据编辑。
 const { test, expect } = require('@playwright/test');
 const { goto, shot, expectFlash } = require('../support/ui');
 
@@ -6,39 +6,44 @@ test.describe.configure({ mode: 'serial' });
 
 let packageHref = '';
 
-test('agent 页展示运行状态、白名单、已登记 agent、隧道指纹', async ({ page }) => {
+test('agent 页展示生命周期、云信息、运行状态、白名单、隧道指纹', async ({ page }) => {
   await goto(page, '/agent/cloud1', '演示云 · agent 与安装');
   const body = page.locator('body');
   await expect(body).toContainText('zz-cloud1-01');
   await expect(body).toContainText('10.9.9.9:7443');
+  await expect(body).toContainText('登记云');
+  await expect(body).toContainText('生成安装物料');
+  await expect(body).toContainText('装机上线');
+  await expect(body).toContainText('云信息');
   await expect(body).toContainText('cap_cidrs');
   await expect(body).toContainText('allowed_cidrs');
+  await expect(body).toContainText('安装与升级');
+  await expect(body).toContainText('镜像分发');
   await expect(body).toContainText('隧道固定');
-  await expect(body).toContainText('生成安装包');
   await expect(body).toContainText('重新下发');
+  await expect(body).toContainText('轮换身份');
   await shot(page, 'S9-agent');
 });
 
-test('SSH 远程安装表单预填 endpoint / cap,缺主机被拦', async ({ page }) => {
-  await goto(page, '/agent/cloud1/install', 'SSH 远程安装');
-  await expect(page.locator('input[name="host"]')).toHaveValue('10.9.9.9');
-  await expect(page.locator('input[name="port"]')).toHaveValue('22');
-  // 摘掉 host 的 required,让空值直达服务端校验(浏览器校验会拦住提交)。
-  await page.$eval('input[name="host"]', (el) => el.removeAttribute('required'));
-  await page.fill('input[name="host"]', '');
-  await page.click('button:has-text("生成安装包并 SSH 安装")');
-  await expect(page.locator('body')).toContainText('请填写 SSH 主机与 agent endpoint');
-  await shot(page, 'S10-agent-install');
+test('云信息卡保存元数据(承接 /clouds 行内编辑)', async ({ page }) => {
+  await goto(page, '/agent/cloud1', '演示云 · agent 与安装');
+  await page.fill('input[name="account"]', 'aliyun-e2e');
+  await page.click('button:has-text("保存元数据")');
+  await expectFlash(page, /登记信息已更新/);
+  await expect(page.locator('input[name="account"]')).toHaveValue('aliyun-e2e');
+  await shot(page, 'S10-agent-meta');
 });
 
-test('生成 agent 安装包:一次性链接与指纹/ manifest 展示', async ({ page }) => {
+test('生成安装物料:一次性链接与指纹 / manifest 展示', async ({ page }) => {
   await goto(page, '/agent/cloud1', '演示云 · agent 与安装');
   const form = page.locator('#package');
   await expect(form.locator('input[name="endpoint"]')).toHaveValue('10.9.9.9:8443');
-  await form.locator('button:has-text("生成安装包")').click();
+  const tagVal = await form.locator('input[name="tag"]').inputValue();
+  expect(tagVal.length).toBeGreaterThan(0);
+  await form.locator('button:has-text("生成安装物料")').click();
 
   await expect(page).toHaveURL(/\/agent\/cloud1\?token=/);
-  await expectFlash(page, /安装包已生成/);
+  await expectFlash(page, /安装物料已生成/);
   const notice = page.locator('#package .notice');
   await expect(notice).toContainText('一次性下载(24 小时有效)');
   packageHref = await notice.locator('a').getAttribute('href');
@@ -48,10 +53,12 @@ test('生成 agent 安装包:一次性链接与指纹/ manifest 展示', async (
   await expect(body).toContainText('zz-cloud1-01');
   await expect(body).toContainText('证书指纹');
   await expect(body).toContainText('manifest sha256');
+  await expect(body).toContainText('docker compose up -d');
+  await expect(body).toContainText('make build-agent-image');
   await shot(page, 'S9-package');
 });
 
-test('安装包链接只能下载一次,之后返回 410', async ({ page }) => {
+test('安装物料链接只能下载一次,之后返回 410', async ({ page }) => {
   expect(packageHref).not.toBe('');
   const first = await page.request.get(packageHref);
   expect(first.status()).toBe(200);

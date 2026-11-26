@@ -1107,18 +1107,18 @@ func (c *Console) doCloudNew(w http.ResponseWriter, r *http.Request, user string
 	}
 	_ = c.st.SetCloudMeta(ctx, id, account, endpoint)
 	_ = c.st.Log(ctx, user, "cloud.add", id, fmt.Sprintf("display=%q account=%q endpoint=%q cap=%v", display, account, endpoint, caps))
-	c.flash(w, "云 "+id+"("+display+")已登记。下一步:进入该云页面生成安装包,装机后 15 秒探测自动上线;通道名前缀 "+id+"-、channel_id 前缀 ch-"+id+"-")
+	c.flash(w, "云 "+id+"("+display+")已登记。下一步:进入该云页面生成安装物料,装机后 ZZ 拨号命中(≤15s)自动上线;通道名前缀 "+id+"-、channel_id 前缀 ch-"+id+"-")
 	http.Redirect(w, r, "/agent/"+id, http.StatusSeeOther)
 }
 
-func (c *Console) doCloudMeta(w http.ResponseWriter, r *http.Request, user string) {
+func (c *Console) doAgentMeta(w http.ResponseWriter, r *http.Request, user string) {
 	ctx := r.Context()
-	id := formValue(r, "id")
+	id := r.PathValue("cloud")
 	account, endpoint := formValue(r, "account"), formValue(r, "endpoint")
 	if endpoint != "" {
 		if host, port, err := net.SplitHostPort(endpoint); err != nil || host == "" || port == "0" {
 			c.flash(w, "endpoint 格式应为 公网IP:端口")
-			http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+			http.Redirect(w, r, "/agent/"+id, http.StatusSeeOther)
 			return
 		}
 	}
@@ -1128,7 +1128,7 @@ func (c *Console) doCloudMeta(w http.ResponseWriter, r *http.Request, user strin
 		_ = c.st.Log(ctx, user, "cloud.meta", id, fmt.Sprintf("account=%q endpoint=%q", account, endpoint))
 		c.flash(w, "云 "+id+" 登记信息已更新")
 	}
-	http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+	http.Redirect(w, r, "/agent/"+id, http.StatusSeeOther)
 }
 
 func (c *Console) doCloudDel(w http.ResponseWriter, r *http.Request, user string) {
@@ -1152,7 +1152,7 @@ func (c *Console) doCloudDel(w http.ResponseWriter, r *http.Request, user string
 	http.Redirect(w, r, "/clouds", http.StatusSeeOther)
 }
 
-// ---- S9/S10 agent 与安装包 ----
+// ---- S9/S10 agent 与安装物料 ----
 
 type packageResult struct {
 	Token, Archive, Manifest, Link string
@@ -1209,6 +1209,7 @@ func (c *Console) pageAgent(w http.ResponseWriter, r *http.Request, user string)
 		"Agents": agentsOf, "Alerts": cloudAlerts, "Pkg": pkg,
 		"TunnelPin": c.sg.TunnelPin().Colons(), "SignPub": c.sg.ConfigPubHex(),
 		"AgentID": cloudAgentID(cloudID), "AgentVersion": buildinfo.Version,
+		"Image": c.agentImage,
 	})
 }
 
@@ -1222,31 +1223,24 @@ func statsOf(a *store.Agent) store.AgentStats {
 func (c *Console) doAgentPackage(w http.ResponseWriter, r *http.Request, user string) {
 	ctx := r.Context()
 	cloudID := r.PathValue("cloud")
-	name := formValue(r, "name")
-	if name == "" {
-		name = cloudAgentID(cloudID)
-	}
-	listen := formValue(r, "listen")
-	if listen == "" {
-		listen = "0.0.0.0:443"
-	}
+	tag := formValue(r, "tag")
 	endpoint := formValue(r, "endpoint")
 	recipient := formValue(r, "recipient")
 	cidrs := splitList(formValue(r, "cidrs"))
 	ports := parsePorts(formValue(r, "ports"))
 	if c.hooks.BuildPackage == nil {
-		c.flash(w, "服务端未接入安装包生成")
+		c.flash(w, "服务端未接入安装物料生成")
 		http.Redirect(w, r, "/agent/"+cloudID, http.StatusSeeOther)
 		return
 	}
-	token, archive, manifest, err := c.hooks.BuildPackage(cloudID, name, listen, endpoint, cidrs, ports)
+	token, archive, manifest, err := c.hooks.BuildPackage(cloudID, tag, endpoint, cidrs, ports)
 	if err != nil {
-		c.flash(w, "生成安装包失败: "+err.Error())
+		c.flash(w, "生成安装物料失败: "+err.Error())
 		http.Redirect(w, r, "/agent/"+cloudID, http.StatusSeeOther)
 		return
 	}
-	_ = c.st.Log(ctx, user, "agent.package", cloudID, fmt.Sprintf("name=%s listen=%s endpoint=%s recipient=%q cidrs=%v ports=%v", name, listen, endpoint, recipient, cidrs, ports))
-	c.flash(w, "安装包已生成:一次性下载链接 24 小时内有效;私钥打包后已销毁。装完 15 秒内探测自动上线。")
+	_ = c.st.Log(ctx, user, "agent.package", cloudID, fmt.Sprintf("tag=%s endpoint=%s recipient=%q cidrs=%v ports=%v", tag, endpoint, recipient, cidrs, ports))
+	c.flash(w, "安装物料已生成:一次性下载链接 24 小时内有效;私钥打包后已销毁。装机后无需回控制台,ZZ 下一轮拨号(≤15s)命中即自动上线。")
 	q := url.QueryEscape(token)
 	http.Redirect(w, r, "/agent/"+cloudID+"?token="+q+"&archive="+url.QueryEscape(archive)+"&manifest="+url.QueryEscape(manifest), http.StatusSeeOther)
 }
@@ -1312,32 +1306,6 @@ func (c *Console) doAgentProbe(w http.ResponseWriter, r *http.Request, user stri
 	http.Redirect(w, r, "/agent/"+cloudID, http.StatusSeeOther)
 }
 
-// ---- S10 SSH 远程安装 ----
-
-type installForm struct {
-	Host, User, Dir        string
-	Port                   int
-	Name, Listen, Endpoint string
-	CIDRs, Ports, HostKey  string
-}
-
-func installDefaults(cloud *store.Cloud, pol store.CloudPolicy) installForm {
-	f := installForm{Port: 22, User: "root", Dir: "/root/zz-install",
-		Name: cloudAgentID(cloud.ID), Listen: "0.0.0.0:443", Endpoint: cloud.Endpoint,
-		CIDRs: strings.Join(pol.AllowedCIDRs, ",")}
-	var ports []string
-	for _, p := range pol.AllowedPorts {
-		ports = append(ports, fmt.Sprint(p))
-	}
-	f.Ports = strings.Join(ports, ",")
-	if h, _, err := net.SplitHostPort(cloud.Endpoint); err == nil {
-		f.Host = h
-	} else {
-		f.Host = cloud.Endpoint
-	}
-	return f
-}
-
 func (c *Console) findCloud(ctx context.Context, id string) *store.Cloud {
 	clouds, _ := c.st.ListClouds(ctx)
 	for i := range clouds {
@@ -1346,96 +1314,6 @@ func (c *Console) findCloud(ctx context.Context, id string) *store.Cloud {
 		}
 	}
 	return nil
-}
-
-func (c *Console) pageAgentInstall(w http.ResponseWriter, r *http.Request, user string) {
-	ctx := r.Context()
-	cloudID := r.PathValue("cloud")
-	cloud := c.findCloud(ctx, cloudID)
-	if cloud == nil {
-		c.flash(w, "云不存在: "+cloudID)
-		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
-		return
-	}
-	pol, _ := c.st.GetCloudPolicy(ctx, cloudID)
-	c.render(w, "agentinstall", map[string]any{
-		"User": user, "Flash": c.readFlash(r), "Cloud": cloud,
-		"Form": installDefaults(cloud, pol),
-	})
-}
-
-func (c *Console) doAgentInstall(w http.ResponseWriter, r *http.Request, user string) {
-	ctx := r.Context()
-	cloudID := r.PathValue("cloud")
-	cloud := c.findCloud(ctx, cloudID)
-	if cloud == nil {
-		c.flash(w, "云不存在: "+cloudID)
-		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
-		return
-	}
-	port, _ := strconvAtoi(formValue(r, "port"), 22)
-	f := installForm{
-		Host: formValue(r, "host"), Port: port,
-		User: formValue(r, "user"), Dir: formValue(r, "dir"),
-		Name: formValue(r, "name"), Listen: formValue(r, "listen"), Endpoint: formValue(r, "endpoint"),
-		CIDRs: formValue(r, "cidrs"), Ports: formValue(r, "ports"), HostKey: formValue(r, "host_key"),
-	}
-	if f.User == "" {
-		f.User = "root"
-	}
-	if f.Dir == "" {
-		f.Dir = "/root/zz-install"
-	}
-	if f.Port == 0 {
-		f.Port = 22
-	}
-	errText := ""
-	done := false
-	var steps []InstallStep
-	render := func() {
-		c.render(w, "agentinstall", map[string]any{
-			"User": user, "Flash": c.readFlash(r), "Cloud": cloud,
-			"Form": f, "Steps": steps, "Err": errText, "Done": done,
-		})
-	}
-	if c.hooks.BuildPackage == nil || c.hooks.SSHInstall == nil {
-		errText = "服务端未接入 SSH 装机"
-		render()
-		return
-	}
-	if f.Host == "" || f.Endpoint == "" {
-		errText = "请填写 SSH 主机与 agent endpoint(公网 IP:443)"
-		render()
-		return
-	}
-	token, archive, _, err := c.hooks.BuildPackage(cloudID, f.Name, f.Listen, f.Endpoint, splitList(f.CIDRs), parsePorts(f.Ports))
-	if err != nil {
-		errText = "生成安装包失败: " + err.Error()
-		render()
-		return
-	}
-	steps = append(steps, InstallStep{Label: "生成安装包", Detail: f.Endpoint + " · " + f.Name, OK: true})
-	req := InstallRequest{
-		Host: f.Host, Port: f.Port, User: f.User, Dir: f.Dir, HostKey: f.HostKey,
-		Password: formValue(r, "password"), PrivateKey: formValue(r, "private_key"),
-		Passphrase: formValue(r, "passphrase"),
-	}
-	more, ierr := c.hooks.SSHInstall(req, archive)
-	steps = append(steps, more...)
-	if ierr != nil {
-		errText = "SSH 装机失败: " + ierr.Error()
-		_ = c.st.Log(ctx, user, "agent.install", cloudID, "失败: "+ierr.Error())
-		render()
-		return
-	}
-	// 装成功后该一次性链接已无意义:消费并删除归档(私钥随之销毁)。
-	if path, cerr := c.st.ConsumePackage(ctx, authn.HashToken(token)); cerr == nil && path != "" {
-		_ = os.Remove(path)
-	}
-	_ = c.st.Log(ctx, user, "agent.install", cloudID,
-		fmt.Sprintf("host=%s port=%d user=%s dir=%s", f.Host, f.Port, f.User, f.Dir))
-	done = true
-	render()
 }
 
 func (c *Console) doRebuild(w http.ResponseWriter, r *http.Request, user string) {
@@ -1453,12 +1331,12 @@ func (c *Console) getPackage(w http.ResponseWriter, r *http.Request) {
 	token := authn.HashToken(r.PathValue("token"))
 	path, err := c.st.ConsumePackage(r.Context(), token)
 	if err != nil || path == "" {
-		http.Error(w, "链接无效或已使用(安装包一次性,24 小时有效)", http.StatusGone)
+		http.Error(w, "链接无效或已使用(安装物料一次性,24 小时有效)", http.StatusGone)
 		return
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		http.Error(w, "安装包已不可用", http.StatusGone)
+		http.Error(w, "安装物料已不可用", http.StatusGone)
 		return
 	}
 	_ = os.Remove(path)

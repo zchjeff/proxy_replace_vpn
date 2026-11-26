@@ -43,9 +43,7 @@
       </div>
       <div class="row" style="margin-top:12px">
         <form class="inline" method="post" action="/rebuild/{{.Cloud.ID}}"><button class="btn sm" type="submit">重新下发</button></form>
-        <a class="btn sm" href="/agent/{{.Cloud.ID}}">agent 详情</a>
-        {{if .Agent}}<a class="btn sm" href="/agent/{{.Cloud.ID}}/install">生成安装包</a>{{end}}
-        <form class="inline" method="post" action="/agent/{{.Cloud.ID}}/rotate" onsubmit="return confirm('重新生成 agent 身份?旧指纹保留 24 小时,新包安装后新指纹生效。')"><button class="btn sm" type="submit">轮换身份</button></form>
+        <a class="btn sm" href="/agent/{{.Cloud.ID}}">agent 与安装</a>
       </div>
       {{if .Agent}}{{if lt .Agent.AppliedVersion .ExpVer}}<div class="notice" style="border-color:#f5d08a;background:#fff8e8;margin-top:10px"><b>配置下发中</b>:期望 v{{.ExpVer}},agent 实际 v{{.Agent.AppliedVersion}};等待验签 ACK。</div>{{end}}{{end}}
     </div>
@@ -54,16 +52,16 @@
 
   <div>
     <div class="card">
-      <div class="card-h"><h2>安装包与上线</h2><span class="hint">包 = 一次性凭据</span></div>
+      <div class="card-h"><h2>安装物料与上线</h2><span class="hint">物料 = 一次性凭据(镜像分发)</span></div>
       <table>
         <thead><tr><th>agent</th><th>endpoint</th><th>状态</th><th>配置</th><th>最后心跳</th></tr></thead>
         <tbody>
         {{range .Agents}}
           <tr><td>{{.CloudID}}<div class="hint mono">{{.Name}}</div></td><td class="mono">{{.Endpoint}}</td><td><span class="chip {{if eq .Status "online"}}ok{{else if eq .Status "degraded"}}error{{else}}warn{{end}}">{{statusText .Status}}</span></td><td>v{{.AppliedVersion}}</td><td class="mono">{{fmtTime .LastSeen}}</td></tr>
-        {{else}}<tr><td colspan="5" class="empty">还没有 agent;生成安装包后登记为等待上线。</td></tr>{{end}}
+        {{else}}<tr><td colspan="5" class="empty">还没有 agent;生成安装物料后登记为等待上线。</td></tr>{{end}}
         </tbody>
       </table>
-      <p class="footer">等待上线:ZZ 每 15s 探测一次,命中即变「已连接」并主动下发;连续失败退避到 5min。云登记 {{.Clouds}} 朵。</p>
+      <p class="footer">等待上线:ZZ 每 15s 拨号一次,命中即变「已连接」并主动下发;连续失败退避到 5min。云登记 {{.Clouds}} 朵。</p>
     </div>
 
     <div class="card">
@@ -91,7 +89,7 @@
           {{range .Cards}}{{if .Agent}}<tr><td>ZZ ↔ {{.Cloud.ID}} agent</td><td class="mono" style="word-break:break-all">{{.Agent.CertFP}}</td><td>{{.CertExpiry}}</td></tr>{{end}}{{end}}
         </tbody>
       </table>
-      <p class="footer">轮换顺序:生成新身份安装包 → 新旧指纹同时接受(24h) → 观察旧指纹无握手 → 自动失效。自签证书 10 年。</p>
+      <p class="footer">轮换顺序:生成新身份安装物料 → 新旧指纹同时接受(24h) → 观察旧指纹无握手 → 自动失效。自签证书 10 年。</p>
     </div>
   </div>
 </div>

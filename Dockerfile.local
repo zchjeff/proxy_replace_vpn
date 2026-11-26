@@ -11,8 +11,9 @@ COPY dist/docker/zz-agent /usr/local/bin/zz-agent
 COPY dist/docker/zzselftest /usr/local/bin/zzselftest
 COPY dist/docker/zz-testbackend /usr/local/bin/zz-testbackend
 COPY deploy/docker/bootstrap.sh /usr/local/bin/zz-bootstrap
+COPY docker/agent/docker-entrypoint.sh /usr/local/bin/zz-agent-entrypoint
 RUN chmod 0755 /usr/local/bin/zz /usr/local/bin/zz-agent /usr/local/bin/zzselftest \
-      /usr/local/bin/zz-testbackend /usr/local/bin/zz-bootstrap
+      /usr/local/bin/zz-testbackend /usr/local/bin/zz-bootstrap /usr/local/bin/zz-agent-entrypoint
 
 ENTRYPOINT ["/usr/local/bin/zz"]
 CMD ["--help"]

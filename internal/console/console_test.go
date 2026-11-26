@@ -56,7 +56,7 @@ func newTestConsole(t *testing.T) (*Console, *store.Store, string, string) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	c, err := New(st, sg, Hooks{}, notify.New(""), t.TempDir(), nil)
+	c, err := New(st, sg, Hooks{}, notify.New(""), t.TempDir(), "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestConsoleAllPagesRender(t *testing.T) {
 		"/clouds", "/grants", "/users", "/users?tab=matrix",
 		"/users?tab=derive&target=boss", "/users/edit?name=boss",
 		"/conns", "/conns?tab=audit", "/conns?tab=alerts",
-		"/agent/a", "/agent/a/install", "/download",
+		"/agent/a", "/download",
 	} {
 		status, body := getWith(t, ts, sess, path)
 		if status != http.StatusOK {
@@ -685,25 +685,45 @@ func mustListClouds(t *testing.T, st *store.Store, ctx context.Context) []store.
 	return clouds
 }
 
-// SSH 装机入口:GET 渲染表单;未接服务端时 POST 必须明确报错而不是 500。
-func TestAgentInstallPageAndValidation(t *testing.T) {
-	c, _, user, pass := newTestConsole(t)
+// agent 页的元数据编辑(承接原 /clouds 行内编辑):保存后回跳 /agent/<cloud>。
+func TestAgentMetaSave(t *testing.T) {
+	c, st, user, pass := newTestConsole(t)
 	ts := httptest.NewServer(c.Handler())
 	defer ts.Close()
 	sess := login(t, ts, user, pass)
 
-	code, body := getWith(t, ts, sess, "/agent/a/install")
-	if code != 200 || !strings.Contains(body, "SSH 远程安装") {
-		t.Fatalf("SSH 安装页: %d %s", code, body)
+	code, body := getWith(t, ts, sess, "/agent/a")
+	if code != 200 || !strings.Contains(body, "云信息") {
+		t.Fatalf("agent 页应含云信息卡: %d %s", code, body)
 	}
-	resp := postWith(t, ts, sess, "/agent/a/install", map[string][]string{
-		"host": {"127.0.0.1"}, "port": {"22"}, "user": {"root"},
-		"endpoint": {"127.0.0.1:443"}, "name": {"zz-a-01"},
+	resp := postWith(t, ts, sess, "/agent/a/meta", map[string][]string{
+		"account": {"aliyun-main"}, "endpoint": {"10.9.9.9:8443"},
 	})
-	bodyBytes, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(string(bodyBytes), "未接入 SSH 装机") {
-		t.Fatalf("未接服务端应明确报错: %d %s", resp.StatusCode, bodyBytes)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("保存元数据应 303: %d", resp.StatusCode)
+	}
+	clouds := mustListClouds(t, st, context.Background())
+	filtered := []store.Cloud{}
+	for _, cl := range clouds {
+		if cl.ID == "a" {
+			filtered = append(filtered, cl)
+		}
+	}
+	if len(filtered) != 1 || filtered[0].Account != "aliyun-main" || filtered[0].Endpoint != "10.9.9.9:8443" {
+		t.Fatalf("元数据未生效: %+v", filtered)
+	}
+	// 非法 endpoint 明确拒绝
+	resp = postWith(t, ts, sess, "/agent/a/meta", map[string][]string{
+		"account": {"aliyun-main"}, "endpoint": {"not-a-hostport"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("非法 endpoint 也应 303 回跳: %d", resp.StatusCode)
+	}
+	clouds = mustListClouds(t, st, context.Background())
+	for _, cl := range clouds {
+		if cl.ID == "a" && cl.Endpoint != "10.9.9.9:8443" {
+			t.Fatalf("非法 endpoint 不应生效: %+v", cl)
+		}
 	}
 }
 

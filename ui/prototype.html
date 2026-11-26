@@ -243,7 +243,7 @@
     <button data-go="s-users" data-f="server">S7 用户 / 组 / 权限矩阵</button>
     <button data-go="s-logs" data-f="server">S8 连接日志 · 变更留痕</button>
     <button data-go="s-sys" data-f="server">S9 agent 与四层防护</button>
-    <button data-go="s-agent" data-f="server">S10 安装 agent · 生成安装包</button>
+    <button data-go="s-agent" data-f="server">S10 agent 页 · 安装与升级</button>
     <button data-go="s-cloud" data-f="server">S11 云登记表 · 新增云</button>
 
     <h5>ZZ 员工客户端（桌面）</h5>
@@ -735,15 +735,15 @@
       <div class="app">
         <aside class="appnav"><span>总览</span><span>通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span class="cur">系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
         <div class="appbody">
-          <div class="pagehead"><div><h4>系统状态</h4><p>只看三件事：隧道通不通、agent 配置是否等于通道表、四层防护齐不齐</p></div><div class="ph-r"><button class="btn sm" data-go="s-agent">生成安装包</button><button class="btn sm">全部重新下发</button><button class="btn sm">连通性自检</button></div></div>
+          <div class="pagehead"><div><h4>系统状态</h4><p>只看三件事：隧道通不通、agent 配置是否等于通道表、四层防护齐不齐</p></div><div class="ph-r"><button class="btn sm" data-go="s-agent">去 agent 页</button><button class="btn sm">全部重新下发</button><button class="btn sm">连通性自检</button></div></div>
           <div class="grid2">
             <div>
               <div class="card">
                 <h4>zz agent A <span>47.100.12.8:443 · 阿里云①</span></h4>
                 <div class="kv2"><div><dt>进程</dt><dd><span class="st ok">运行中</span> 12d 4h</dd></div><div><dt>配置版本</dt><dd>v42 · 已验签</dd></div><div><dt>隧道 RTT</dt><dd>18 ms</dd></div><div><dt>并发 stream</dt><dd>21 / 200</dd></div><div><dt>fd / 内存</dt><dd>1.2k / 86 MB</dd></div><div><dt>后端失败率</dt><dd>0.2%</dd></div></div>
-                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">agent_id <code>zz-a-01</code> · 指纹 <code>AB:CD:EF:…</code> · 12:40 由 ZZ 生成打包，装完 18s 自动上线</p>
+                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">agent_id <code>zz-a-01</code> · 指纹 <code>AB:CD:EF:…</code> · 12:40 由 ZZ 生成物料，装完 18s 自动上线</p>
                 <p style="font-size:11.5px;color:#9aa1ab;margin:6px 0 0">白名单 <code>cap 192.168.0.0/16</code>（本地写死，签名配置碰不到）· <code>allowed 192.168.11.0/24</code> · 端口 <code>3306,6379,22,53</code> · 上次提升 11-02</p>
-                <div class="tb" style="margin:10px 0 0"><button class="btn sm">重新下发</button><button class="btn sm">查看配置包</button><button class="btn sm" data-toast="已提升 A 云 allowed_ports：5432 · 签名下发 v43 · 等 agent ACK">提升白名单</button></div>
+                <div class="tb" style="margin:10px 0 0"><button class="btn sm">重新下发</button><button class="btn sm" data-go="s-agent">agent 与安装</button></div>
               </div>
               <div class="card">
                 <h4>zz agent B <span>47.100.24.31:443 · 阿里云②</span></h4>
@@ -757,14 +757,14 @@
             </div>
             <div>
               <div class="card">
-                <h4>安装包与上线 <span>包 = 一次性凭据</span></h4>
+                <h4>安装物料与上线 <span>物料 = 一次性凭据（镜像分发）</span></h4>
                 <table class="tbl">
-                  <tr><td>agent A</td><td><code>zz-agent-a-0.1.0.tgz</code></td><td><span class="st ok">已安装 · 已连接</span></td></tr>
-                  <tr><td>agent B</td><td><code>zz-agent-b-0.1.0.tgz</code></td><td><span class="st ok">已安装 · 已连接</span></td></tr>
-                  <tr><td>等待上线</td><td>0 台</td><td><span class="st idle">探测 15s</span></td></tr>
+                  <tr><td>agent A</td><td><code>zz-a-01</code> · 镜像 tag <code>a83f932</code></td><td><span class="st ok">已安装 · 已连接</span></td></tr>
+                  <tr><td>agent B</td><td><code>zz-b-01</code> · 镜像 tag <code>a83f932</code></td><td><span class="st ok">已安装 · 已连接</span></td></tr>
+                  <tr><td>等待上线</td><td>0 台</td><td><span class="st idle">拨号 15s</span></td></tr>
                   <tr><td>云登记表</td><td>a、b · 共 2 朵</td><td><a data-go="s-cloud" style="color:#1d4ed8">新增云 →</a></td></tr>
                 </table>
-                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">身份在 ZZ 上生成，私钥打包后即销毁，下载链接一次性、24h 过期。装完不用人点上线：ZZ 按登记的指纹每 15s 探测，命中即变「已连接」。<a data-go="s-agent" style="display:inline-block;margin-top:4px">生成新包（在页面上填地址） →</a></p>
+                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">身份在 ZZ 上生成，私钥打包后即销毁，下载链接一次性、24h 过期。装完不用人点上线：ZZ 按登记的指纹每 15s 拨号，命中即变「已连接」。<a data-go="s-agent" style="display:inline-block;margin-top:4px">去 agent 页出物料 →</a></p>
               </div>
               <div class="card">
                 <h4>四层防护 <span>缺一环等于没有</span></h4>
@@ -793,7 +793,7 @@
                   <tr><td>ZZ ↔ agent B</td><td><code>12:34:56:…</code></td><td>2036-11-01</td></tr>
                   <tr><td>控制面证书</td><td><code>7F:0A:…</code></td><td>2027-03-11</td></tr>
                 </table>
-                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">轮换顺序：ZZ 重新生成身份并出包 → 两端同时接受新旧两张 → 观察 ≥24h 且旧指纹无握手 → 删旧指纹。</p>
+                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">轮换顺序：ZZ 重新生成身份并出物料 → 两端同时接受新旧两张 → 观察 ≥24h 且旧指纹无握手 → 删旧指纹。</p>
               </div>
             </div>
           </div>
@@ -815,7 +815,7 @@
         <li>控制台<b>不提供 SSH 到 agent</b> 的能力，只提供下发、查看配置包与自检——否则控制台会变成万能跳板。</li>
         <li>证书：自签 10 年，轮换走双指纹并存，观察 ≥24h 且旧指纹无握手后再删除旧指纹。</li>
         <li>每云<b>单个 agent，不做备机</b>：容器 <code>restart: unless-stopped</code> 只兜进程级故障；整机故障该云通道全断，客户端显示「暂不可用」并给 <code>E3001</code>，不做第二台与选路。</li>
-        <li>agent 身份<b>在 ZZ 上生成</b>，安装包一次性、24h 过期、私钥打包后销毁；不搞「agent 自报 + 人抄指纹」，更不做 TOFU。</li>
+        <li>agent 身份<b>在 ZZ 上生成</b>，安装物料一次性、24h 过期、私钥打包后销毁；不搞「agent 自报 + 人抄指纹」，更不做 TOFU。</li>
       </ul>
     </div>
   </article>
@@ -1136,56 +1136,96 @@
 
   <!-- ================= S10 安装 agent ================= -->
   <article class="screen" id="s-agent" data-f="server">
-    <div class="scr-head"><span class="scr-no">S10</span><h2>安装 agent · 生成安装包</h2><span class="scr-tag">填地址 → 出包 → 自动上线</span></div>
+    <div class="scr-head"><span class="scr-no">S10</span><h2>agent 页 · 安装与升级</h2><span class="scr-tag">登记 → 出物料 → 装机拨号上线 → 建通道</span></div>
     <div class="win">
-      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 系统状态 · 生成安装包</b></div>
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 云 A · agent 与安装</b></div>
       <div class="app">
         <aside class="appnav"><span>总览</span><span>通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span class="cur">系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
         <div class="appbody">
-          <div class="pagehead"><div><h4>生成安装包</h4><p>填 A / B 的公网地址与允许目标，身份由 ZZ 生成并写进包里</p></div><div class="ph-r"><button class="btn sm" data-go="s-sys">返回系统状态</button></div></div>
+          <div class="pagehead"><div><h4>云 A · agent 与安装</h4><p>a · endpoint 47.100.12.8:443 · agent_id zz-a-01</p></div><div class="ph-r"><button class="btn sm" data-go="s-cloud">返回云登记表</button></div></div>
+          <div class="steps"><span class="step done">✓ 登记云（数据，无实体）</span><span class="step done">✓ 生成安装物料（签证书 · 等待上线）</span><span class="step on">● 装机上线（docker compose up -d）</span><span class="step">建通道（人工，挂在本 agent 上）</span></div>
           <div class="grid2">
-            <div class="card" style="padding:14px">
-              <h4>基本信息</h4>
-              <div class="field"><label class="lbl">所属云 <b>*</b> 下拉内容来自云登记表，客户端与代码都不硬编码 A / B</label><div class="tb" style="margin:0"><select class="inp" id="pkg-cloud" style="flex:1;min-width:130px"><option>A · 阿里云①</option><option>B · 阿里云②</option><option>+ 新增云…（去登记表）</option></select><button class="btn sm" data-go="s-cloud">云登记表</button></div><p style="font-size:11px;color:#9aa1ab;margin:6px 0 0">C、D… 不在这张表里，就在云登记表加一行再回来——加云不改代码、不发客户端版本。</p></div>
-              <div class="field"><label class="lbl">endpoint <b>*</b> agent 的公网 IP:端口，ZZ 主动连这个地址（安全组未放行时探测会超时）</label><div class="tb" style="margin:0"><input class="inp" style="flex:1;min-width:130px" value="47.100.36.9:443"><button class="btn sm">探测可达</button><span class="st ok" style="align-self:center">已登记</span></div></div>
-              <div class="field"><label class="lbl">允许目标 CIDR <b>*</b> 初始 allowed_cidrs，必须是本云 cap（192.168.0.0/16）的子集</label><input class="inp" value="192.168.11.0/24"></div>
-              <div class="field"><label class="lbl">允许端口 <b>*</b> 初始 allowed_ports，装机后可「提升白名单」扩，不重装</label><input class="inp" value="3306, 6379, 22, 53"></div>
-              <div class="row2">
-                <div class="field"><label class="lbl">agent 版本</label><input class="inp" value="0.1.0（当前发布版）" disabled></div>
-                <div class="field"><label class="lbl">agent_id</label><input class="inp" id="pkg-agent-id" value="登记云后分配" disabled></div>
+            <div>
+              <div class="card" style="padding:14px">
+                <h4>云信息 <span>云登记表只读；该云元数据在此维护</span></h4>
+                <div class="field"><label class="lbl">显示名（登记时定）</label><input class="inp" value="阿里云①" disabled></div>
+                <div class="field"><label class="lbl">阿里云账号（可选，用于对账）</label><input class="inp" value="" placeholder="账号 / 别名"></div>
+                <div class="field"><label class="lbl">agent endpoint（公网 IP:port）</label><div class="tb" style="margin:0"><input class="inp" style="flex:1;min-width:130px" value="47.100.12.8:443"><button class="btn sm">探测可达</button></div></div>
+                <div class="field"><label class="lbl">cap（VPC 网段，只能上机改）</label><input class="inp" value="192.168.11.0/24" disabled></div>
+                <div class="tb" style="margin:8px 0 0"><button class="btn sm">保存元数据</button></div>
               </div>
-              <div class="field"><label class="lbl">接收人</label><input class="inp" value="ops@company.com"></div>
-              <div class="alert" style="margin:4px 0 0;border-color:#c7d9fb;background:#f2f7ff"><div>生成后 agent 立即以「等待上线」登记，装完由 ZZ 探测命中自动变「已连接」。不需要人录指纹，也不需要 agent 主动上报。</div></div>
-              <div class="tb" style="margin:12px 0 0"><button class="btn sm pri" id="pkg-gen">生成安装包</button><button class="btn sm">复制等价命令</button></div>
+              <div class="card" style="padding:14px">
+                <h4>运行状态 <span class="st ok">在线</span></h4>
+                <table class="tbl">
+                  <tr><td>agent</td><td><code>zz-a-01</code>（系统派生，一云一个）</td></tr>
+                  <tr><td>endpoint</td><td><code>47.100.12.8:443</code></td></tr>
+                  <tr><td>指纹</td><td><code>8F:64:4B:…:79</code></td></tr>
+                  <tr><td>进程 uptime / RTT</td><td>2498 秒 · 6 ms</td></tr>
+                  <tr><td>最后上报</td><td>11-26 11:45:08</td></tr>
+                </table>
+                <div class="tb" style="margin:10px 0 0"><button class="btn sm">重新下发</button><button class="btn sm" data-go="s-agent">升级 / 重装</button><button class="btn sm">轮换身份</button></div>
+              </div>
+              <div class="card" style="padding:14px">
+                <h4>白名单 <span>cap 只能上机改；allowed 由控制台维护</span></h4>
+                <table class="tbl">
+                  <tr><td>cap_cidrs</td><td><code>192.168.11.0/24</code></td></tr>
+                  <tr><td>allowed_cidrs</td><td><code>192.168.11.0/24</code></td></tr>
+                  <tr><td>allowed_ports</td><td><code>3306, 22</code></td></tr>
+                </table>
+                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">提升走「通道」的白名单编辑；cap 上机改：编辑 <code>etc/zz/cap.yaml</code> 或 <code>docker compose exec zz-agent zz-agent agent cap set …</code>，再 <code>docker compose restart</code>。</p>
+              </div>
             </div>
             <div>
+              <div class="card" id="package" style="padding:14px">
+                <h4>安装与升级 <span>镜像分发</span></h4>
+                <table class="tbl">
+                  <tr><td>agent_id</td><td><code>zz-a-01</code>（系统派生）</td></tr>
+                  <tr><td>镜像仓库</td><td><code>registry.example/zz/zz-agent</code>（占位，部署时配置）</td></tr>
+                </table>
+                <div class="field"><label class="lbl">镜像 tag（默认 = 当前 agent 版本；升级填新 tag）</label><input class="inp" value="a83f932"></div>
+                <div class="field"><label class="lbl">endpoint（ZZ 拨号用公网 IP:port）</label><div class="tb" style="margin:0"><input class="inp" style="flex:1;min-width:130px" value="47.100.12.8:443"><button class="btn sm">探测可达</button></div></div>
+                <div class="field"><label class="lbl">初始 allowed CIDR（⊆ cap，逗号分隔）</label><input class="inp" value="192.168.11.0/24"></div>
+                <div class="field"><label class="lbl">初始 allowed ports</label><input class="inp" value="3306, 22"></div>
+                <div class="field"><label class="lbl">接收人（留痕用）</label><input class="inp" value="ops-liu"></div>
+                <div class="tb" style="margin:12px 0 0"><button class="btn sm pri" id="pkg-gen">生成安装物料</button></div>
+                <div class="alert" style="margin:10px 0 0;border-color:#c7d9fb;background:#f2f7ff"><div><b>装机前置（仅首次）</b>：目标机已装 Docker + compose 插件；<code>docker login</code> 镜像仓库一次；安全组放行 443/tcp+udp。</div></div>
+              </div>
               <div class="card" id="pkg-empty">
-                <h4>生成结果 <span>等待生成</span></h4>
-                <p style="font-size:11.5px;color:#9aa1ab;margin:0;line-height:1.6">包里有 agent 私钥，所以链接<b>只展示一次</b>、24h 过期。关掉页面就没法再下，只能重新生成（那会是一套新身份）。</p>
-                <table class="tbl" style="margin-top:8px">
-                  <tr><td>打包命令</td><td><code>zz agent package --cloud a …</code></td></tr>
-                  <tr><td>网页与 CLI</td><td>同一条代码路径，页面只是把参数填好</td></tr>
+                <h4>装机命令 <span>生成后展示</span></h4>
+                <table class="tbl">
+                  <tr><td>CLI 同路径</td><td><code>zz server admin package a --tag &lt;tag&gt; --endpoint 1.2.3.4:443</code></td></tr>
+                  <tr><td>物料构成</td><td>解压即 compose 项目：<code>zz-agent-a/{compose.yaml, manifest.json, etc/zz/…}</code></td></tr>
+                  <tr><td>镜像</td><td>只含二进制与容器入口，无敏感物；<code>make build-agent-image &amp;&amp; make push-agent-image</code> 先发布</td></tr>
                 </table>
               </div>
               <div class="card" id="pkg-done" style="display:none">
                 <h4>生成成功 <span>私钥只出现这一次</span></h4>
                 <table class="tbl">
-                  <tr><td>文件</td><td><code id="pkg-file">zz-agent-c-0.1.0.tgz</code></td><td>2.1 MB</td></tr>
-                  <tr><td>agent_id</td><td><code id="pkg-agentid">zz-c-01</code></td><td id="pkg-cloudtag">C 云</td></tr>
-                  <tr><td>证书指纹</td><td><code>AB:CD:EF:…</code></td><td><span class="st ok">已登记</span></td></tr>
-                  <tr><td>下载链接</td><td><code>https://zz.internal/dl/8f3k…</code></td><td><span class="st warn">一次性 · 24h</span></td></tr>
+                  <tr><td>文件</td><td><code id="pkg-file">zz-agent-a.tar.gz</code></td><td>18 KB</td></tr>
+                  <tr><td>agent_id</td><td><code id="pkg-agentid">zz-a-01</code></td><td id="pkg-cloudtag">A 云</td></tr>
+                  <tr><td>下载链接</td><td><code>https://zz.internal/package/8f3k…</code></td><td><span class="st warn">一次性 · 24h</span></td></tr>
                 </table>
-                <div class="alert warn" style="margin:10px 0 0"><div><b>agent 私钥已从 ZZ 销毁</b>，只存在于这个包里。<br>链接失效后只能重新生成，会得到新的 agent_id 与指纹，旧的登记作废。</div></div>
-                <div class="tb" style="margin:10px 0 0"><button class="btn sm pri" data-copy="https://zz.internal/dl/8f3k" data-cmd="curl -O https://zz.internal/dl/8f3k7c2p/zz-agent-a-0.1.0.tgz">复制链接</button><button class="btn sm">下载</button><button class="btn sm" data-go="s-sys">去看上线状态</button></div>
+                <pre style="font-size:11px;line-height:1.7;overflow-x:auto;white-space:pre-wrap;word-break:break-all;background:#f7f9fb;border:1px solid var(--line);border-radius:8px;padding:10px;margin:10px 0 0"><code># 1) 传物料（管理机）
+curl -fL https://zz.internal/package/8f3k… -o zz-agent-a.tar.gz
+scp zz-agent-a.tar.gz root@47.100.12.8:/opt/
+
+# 2) 起容器（目标机）
+tar xzf /opt/zz-agent-a.tar.gz -C /opt/
+cd /opt/zz-agent-a &amp;&amp; docker compose up -d
+
+# 3) 验证（容器 running = selfcheck 全绿）
+docker compose ps &amp;&amp; docker compose logs -f zz-agent</code></pre>
+                <div class="alert warn" style="margin:10px 0 0"><div>装好后<b>无需回控制台点任何按钮</b>：ZZ 下一轮拨号（≤15s）命中即自动上线并推配置。物料内私钥打包即毁，链接下载一次即删。</div></div>
               </div>
-              <div class="card">
-                <h4>已登记 agent <span>上线由探测负责</span></h4>
-                <table class="tbl">
-                  <tr><td>zz-a-01</td><td><span class="chip a">A</span></td><td>47.100.12.8:443</td><td><span class="st ok">已连接</span></td></tr>
-                  <tr><td>zz-b-01</td><td><span class="chip b">B</span></td><td>47.100.24.31:443</td><td><span class="st ok">已连接</span></td></tr>
-                  <tr id="pkg-agent-c" style="display:none"><td>zz-c-01</td><td><span class="chip c">C</span></td><td>47.100.36.9:443</td><td><span class="st warn">等待上线</span></td></tr>
-                </table>
-                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">云标签由登记表下发，客户端不硬编码 A / B。在 S11 登记、回本页出包后，<b>zz-c-01</b> 会出现在这里，状态为「等待上线」；每 15s 探测一次，退避到 5min 后转离线。</p>
+              <div class="card" style="padding:14px">
+                <h4>升级 / 重装</h4>
+                <pre style="font-size:11px;line-height:1.7;overflow-x:auto;white-space:pre-wrap;word-break:break-all;background:#f7f9fb;border:1px solid var(--line);border-radius:8px;padding:10px;margin:0 0 8px"><code># 管理机：先发布新镜像
+make build-agent-image VERSION=&lt;新&gt; &amp;&amp; make push-agent-image
+# 控制台：上表单换 tag → 生成新物料 → scp
+# 目标机：覆盖解压 + 滚动替换
+tar xzf /opt/zz-agent-a.tar.gz -C /opt/
+cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -d</code></pre>
+                <p style="font-size:11.5px;color:#9aa1ab;margin:0">上机改过 cap 的，覆盖解压前先备份 <code>etc/zz/cap.yaml</code>；compose 滚动替换，通道短暂中断，建议低峰。</p>
               </div>
             </div>
           </div>
@@ -1195,18 +1235,21 @@
     <div class="notes">
       <h3>交互说明</h3>
       <ol>
-        <li>这是「装 agent」的直接入口：地址、白名单都在页面上填，不用登录 ECS 手敲命令。</li>
-        <li><b>云是数据，不是枚举</b>：所属云下拉框由云登记表填充，末项「+ 新增云」直接登记新标识（C、D…），不需要改代码、不需要发客户端版本。</li>
-        <li>生成后先看结果再关页：链接一次性、24h 过期，关掉就不再展示；但 agent 还在「等待上线」，可重新生成。</li>
-        <li>「探测可达」只验证 endpoint 的 TCP/UDP 能否握手，不代表安全组已放行；未放行时先装后放行也来得及。</li>
-        <li>页面上不展示配置签名私钥与 agent 私钥，只展示证书指纹与一次性链接。</li>
+        <li>agent 页<b>按云进入</b>：云登记表点「agent 与安装」进到该云页面，不再有云下拉——一云一 agent，agent_id 系统派生 <code>zz-&lt;cloud&gt;-01</code>。</li>
+        <li>表单只填四样：镜像 tag、endpoint、初始白名单、接收人。<b>agent 名称与监听地址不再可填</b>（名称由 agent_id 派生；host 网络下监听恒 0.0.0.0:443）。</li>
+        <li>生成结果区给<b>三段命令</b>：传物料（管理机 curl+scp）→ 起容器（目标机 tar+compose up）→ 验证（compose ps+logs）。装机纯手动，<b>无 install.sh</b>：物料解压即 compose 项目。</li>
+        <li>装好后<b>无需回控制台点任何按钮</b>：ZZ 下一轮拨号（≤15s）命中即自动上线并推配置；失败退避到 5min。</li>
+        <li>「探测可达」只验证 endpoint 的握手，不代表安全组已放行；未放行时先装后放行也来得及。</li>
+        <li>轮换身份、云元数据编辑（账号 / endpoint）都在本页：运行状态卡负责轮换，云信息卡负责元数据。</li>
       </ol>
       <h3>已定</h3>
       <ul>
-        <li>安装包<b>在控制台生成</b>，<code>zz agent package</code> 是同一条路径的 CLI 入口（批量 / 无浏览器时用），两者参数与产物必须一致。</li>
-        <li>白名单在这里只填<b>初始值</b>：装机后端口可以「提升白名单」下发扩（秒级、不重装、不换指纹），网段受 cap 限制只能上机改。</li>
-        <li>生成即登记为「等待上线」，装完自动连接，不需要在页面上再点任何「激活」按钮。</li>
-        <li>云标识写进通道名前缀与 <code>channel_id</code>，建完不可改；删除一朵云必须先停全部通道，不允许直接删登记行。</li>
+        <li><b>镜像分发</b>：镜像只含二进制与容器入口（无敏感物，可公开拉），<code>make build-agent-image &amp;&amp; make push-agent-image</code> 发布；物料 = 解压即 compose 项目，compose.yaml 写死完整镜像引用；目标机首次 <code>docker login</code> 一次。</li>
+        <li>升级 / 重装：换 tag 出新物料 → 覆盖解压 + <code>docker compose pull &amp;&amp; up -d</code> 滚动替换（通道短暂中断，建议低峰）；上机改过 cap 先备份 <code>etc/zz/cap.yaml</code>。</li>
+        <li>cap 上机改：编辑 <code>etc/zz/cap.yaml</code> 或 <code>docker compose exec zz-agent zz-agent agent cap set …</code> 后 <code>docker compose restart</code>（宿主不再装 zz 二进制）。</li>
+        <li><b>SSH 远程安装已移除</b>：控制台不通过 SSH 接触目标机（root 凭据不出 ZZ）；装机命令由运维手动执行。</li>
+        <li>出物料即登记为「等待上线」，装完自动上线，不需要页面上再点任何「激活」按钮。</li>
+        <li><code>zz server admin package &lt;cloud&gt; --tag &lt;tag&gt;</code> 是同一条路径的 CLI 入口（批量 / 无浏览器时用），两者参数与产物必须一致。</li>
       </ul>
     </div>
   </article>
@@ -1219,7 +1262,7 @@
       <div class="app">
         <aside class="appnav"><span>总览</span><span>通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span class="cur">系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
         <div class="appbody">
-          <div class="pagehead"><div><h4>云登记表</h4><p>每一行就是一朵云：标识决定通道名前缀与 channel_id，一云一个 agent</p></div><div class="ph-r"><button class="btn sm" data-go="s-sys">返回系统状态</button><button class="btn sm" data-go="s-agent">去生成安装包</button></div></div>
+          <div class="pagehead"><div><h4>云登记表</h4><p>每一行就是一朵云：标识决定通道名前缀与 channel_id，一云一个 agent</p></div><div class="ph-r"><button class="btn sm" data-go="s-sys">返回系统状态</button><button class="btn sm" data-go="s-agent">去 agent 页</button></div></div>
           <div class="card">
             <h4>已登记云 <span>A / B 只是最早两行</span></h4>
             <table class="tbl">
@@ -1238,18 +1281,18 @@
                 <tr><td>通道前缀</td><td>与标识一致，如 <code>c-prod-mysql</code></td></tr>
                 <tr><td>channel_id</td><td>系统分配 <code>ch-c-01</code>，不手填</td></tr>
                 <tr><td>agent_id</td><td>系统分配 <code>zz-c-01</code>，一云一台</td></tr>
-                <tr><td>网段</td><td>cap 填本云 VPC 网段（三朵云可同段 <code>192.168.0.0/16</code>），allowed 收到服务所在子网；出包写进 agent 本地，装机后只能上机改</td></tr>
+                <tr><td>网段</td><td>cap 填本云 VPC 网段（三朵云可同段 <code>192.168.0.0/16</code>），allowed 收到服务所在子网；出物料写进 agent 本地，装机后只能上机改</td></tr>
                 <tr><td>删除云</td><td>先删该云全部通道（含停用未删的），再在登记行点「清理」：软删、标识永久占用、agent 随云清理；历史日志的 <code>cloud</code> 不变孤儿</td></tr>
               </table>
             </div>
             <div class="card" style="margin-bottom:0">
-              <h4>新增云 <span>登记 → 出包 → 装机</span></h4>
+              <h4>新增云 <span>登记 → 出物料 → 装机</span></h4>
               <div class="field" style="margin-bottom:8px"><label class="lbl">云标识 <b>*</b></label><input class="inp" value="c"></div>
               <div class="field" style="margin-bottom:8px"><label class="lbl">显示名 <b>*</b></label><input class="inp" value="阿里云③"></div>
               <div class="field" style="margin-bottom:8px"><label class="lbl">阿里云账号 <b>*</b> 与 A / B 各自独立</label><input class="inp" value="acct-90***13"></div>
               <div class="field" style="margin-bottom:8px"><label class="lbl">本云 VPC 网段 cap <b>*</b> 写进 agent 本地，装机后只能上机改</label><input class="inp" value="192.168.0.0/16"></div>
               <div class="field" style="margin-bottom:8px"><label class="lbl">默认 endpoint <b>*</b></label><input class="inp" value="47.100.36.9:443"></div>
-              <div class="tb" style="margin:10px 0 0"><button class="btn sm pri" data-reg>登记并继续</button><span style="font-size:11px;color:#9aa1ab;align-self:center" id="reg-hint">证书与私钥在出包时才生成</span></div>
+              <div class="tb" style="margin:10px 0 0"><button class="btn sm pri" data-reg>登记并继续</button><span style="font-size:11px;color:#9aa1ab;align-self:center" id="reg-hint">证书与私钥在出物料时才生成</span></div>
             </div>
           </div>
         </div>
@@ -1259,8 +1302,8 @@
       <h3>交互说明</h3>
       <ol>
         <li><b>所属云不是枚举</b>：A / B 只是这张表最早的两行，C、D… 都从「新增云」进来；加云不改代码、不发客户端版本。</li>
-        <li>登记只写一行数据；<b>证书、私钥、指纹在出包时才生成</b>，所以这一步不会多出任何密钥。</li>
-        <li>登记后回 S10 出包、装到 C 的 ECS，ZZ 探测命中即自动上线——中间不需要人再点「激活」。</li>
+        <li>登记只写一行数据；<b>证书、私钥、指纹在出物料时才生成</b>，所以这一步不会多出任何密钥。</li>
+        <li>登记后回 S10 出物料、装到 C 的 ECS（镜像先 make build-agent-image && make push-agent-image），ZZ 拨号命中即自动上线——中间不需要人再点「激活」。</li>
         <li>标识即前缀：登记时定下 <code>c</code>，通道名就必须以 <code>c-</code> 开头，这是外键约束，不是命名建议。</li>
       </ol>
       <h3>已定</h3>
@@ -1268,7 +1311,7 @@
         <li>云是登记表里的一行数据，不是代码里的 <code>a|b</code> 枚举；ZZ 的隧道表、客户端的云标签都由它驱动。</li>
         <li>标识建完不可改（会连带改通道名与历史日志里的 <code>cloud</code>），要改只能停通道、删登记、重建。</li>
         <li>一云一 agent：本页不提供「加第二台」入口，agent 高可用不做。</li>
-        <li>网段分两层：C 的 cap 是 <code>192.168.0.0/16</code>（VPC），allowed 收 <code>192.168.30.0/24</code>（子网），出包写进 agent 本地。以后加服务只扩 allowed，不动 cap、不重装。</li>
+        <li>网段分两层：C 的 cap 是 <code>192.168.0.0/16</code>（VPC），allowed 收 <code>192.168.30.0/24</code>（子网），出物料写进 agent 本地。以后加服务只扩 allowed，不动 cap、不重装。</li>
       </ul>
     </div>
   </article>
@@ -1333,47 +1376,24 @@
     if (pk) { pk.parentElement.querySelectorAll('[data-pick]').forEach(x => x.classList.remove('sel')); pk.classList.add('sel'); return; }
     const reg = e.target.closest('[data-reg]');
     if (reg) {
-      const sel = document.getElementById('pkg-cloud');
-      if (![...sel.options].some(o => o.text === 'C · 阿里云③')) {
-        const o = document.createElement('option');
-        o.textContent = 'C · 阿里云③';
-        sel.insertBefore(o, sel.lastElementChild);
-      }
-      sel.value = 'C · 阿里云③';
       document.getElementById('reg-row-c').style.display = '';
-      document.getElementById('pkg-agent-c').style.display = '';
-      document.getElementById('pkg-agent-id').value = 'zz-c-01';
-      document.getElementById('reg-hint').textContent = '已登记 · S10 下拉里已可选 c';
-      toast('已登记云 c · 阿里云③：前缀 c- · channel_id ch-c-01 · 去 S10 出包');
+      document.getElementById('reg-hint').textContent = '已登记 · 去 S10（agent 页）生成安装物料';
+      toast('已登记云 c · 阿里云③：前缀 c- · channel_id ch-c-01 · agent_id zz-c-01 · 去 S10 出物料');
       return;
     }
     if (e.target.closest('#pkg-gen')) {
-      const sel = document.getElementById('pkg-cloud');
-      const label = sel.options[sel.selectedIndex].text;
-      if (label.indexOf('+') === 0) { toast('先在下拉里选一朵云，或点「登记并继续」新增一朵'); return; }
-      const letter = label.trim().charAt(0).toLowerCase();
-      const opt = [...sel.options].find(o => o.text === label);
-      document.getElementById('pkg-file').textContent = 'zz-agent-' + letter + '-0.1.0.tgz';
-      document.getElementById('pkg-agentid').textContent = 'zz-' + letter + '-01';
-      document.getElementById('pkg-cloudtag').textContent = letter.toUpperCase() + ' 云';
+      document.getElementById('pkg-file').textContent = 'zz-agent-a.tar.gz';
+      document.getElementById('pkg-agentid').textContent = 'zz-a-01';
+      document.getElementById('pkg-cloudtag').textContent = 'A 云';
       document.getElementById('pkg-empty').style.display = 'none';
       document.getElementById('pkg-done').style.display = '';
-      document.querySelector('#pkg-done [data-copy]').dataset.cmd = 'curl -O https://zz.internal/dl/8f3k7c2p/zz-agent-' + letter + '-0.1.0.tgz';
-      toast('已生成 zz-agent-' + letter + '-0.1.0.tgz · 链接一次性 24h · agent 私钥已销毁');
+      toast('已生成 zz-agent-a.tar.gz · 链接一次性 24h · 私钥打包即毁 · ZZ ≤15s 拨号命中即上线');
       return;
     }
     const cp = e.target.closest('[data-copy]');
     if (cp) { const cmd = cp.dataset.cmd || ('mysql -h 127.0.0.1 -P ' + cp.dataset.copy + ' -u <你的账号> -p'); toast('已复制：' + cmd); return; }
     const ts = e.target.closest('[data-toast]');
     if (ts) { toast(ts.dataset.toast); return; }
-  });
-  // 所属云下拉：末项是「去登记表」入口
-  const cloudSel = document.getElementById('pkg-cloud');
-  if (cloudSel) cloudSel.addEventListener('change', () => {
-    const t = cloudSel.selectedOptions[0].text;
-    if (t.indexOf('+') !== 0) return;
-    toast('所属云来自登记表：C / D… 先在云登记表加一行');
-    go('s-cloud');
   });
   // 过滤
   document.querySelectorAll('#filter .tbtn').forEach(b => b.onclick = () => {

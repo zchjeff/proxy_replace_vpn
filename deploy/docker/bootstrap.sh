@@ -1,5 +1,5 @@
 #!/bin/sh
-# 一次性初始化 ZZ 测试环境:server config/keys/db、两朵云、通道、用户、策略、安装包。
+# 一次性初始化 ZZ 测试环境:server config/keys/db、两朵云、通道、用户、策略、安装物料。
 # 只在 compose 的 bootstrap 服务里运行;可重复执行(store 的 upsert 是幂等的)。
 set -eu
 
@@ -29,12 +29,13 @@ else
   log "server 配置已存在,跳过 init"
 fi
 
-# server init 不写 console 段;测试环境需要控制台和出包目录。
+# server init 不写 console 段;测试环境需要控制台和出物料目录。
+# agent_image 留空 = registry.example 占位(联合栈的 agent 直接跑本镜像
+# 内入口,不按物料里的镜像引用拉取)。
 if grep -q '^console:' "$CONF"; then
   sed -i \
     -e 's/^    listen:.*/    listen: 0.0.0.0:7001/' \
     -e 's/^    package_dir:.*/    package_dir: \/var\/lib\/zz\/packages/' \
-    -e 's/^    agent_binary:.*/    agent_binary: \/usr\/local\/bin\/zz-agent/' \
     "$CONF"
 else
   log "追加 console 配置"
@@ -42,7 +43,6 @@ else
 console:
   listen: 0.0.0.0:7001
   package_dir: /var/lib/zz/packages
-  agent_binary: /usr/local/bin/zz-agent
 EOF
 fi
 
@@ -84,31 +84,28 @@ build_agent_pkg() {
   endpoint=$3
   dest=$4
 
-  log "生成 $cloud 的安装包"
+  log "生成 $cloud 的安装物料"
   admin package "$cloud" \
-    --name "agent-$cloud" \
     --endpoint "$endpoint" \
-    --out "$out" \
-    --agent-binary /usr/local/bin/zz-agent
+    --out "$out"
 
   mkdir -p "$dest"
   rm -rf "$dest"/*
-  tar -xzf "$out.tar.gz" -C "$dest"
-  test -f "$dest/policy.yaml"
-  test -f "$dest/agent.crt"
-  test -f "$dest/agent.key"
-  test -f "$dest/cap.yaml"
-  test -f "$dest/Dockerfile"
-  test -f "$dest/compose.yaml"
-  test -x "$dest/docker-entrypoint.sh"
-  test -x "$dest/install.sh"
+  # 物料 = 解压即 compose 项目,顶层目录 zz-agent-<cloud>/
+  tar -xzf "$out/zz-agent-$cloud.tar.gz" -C "$dest"
+  test -f "$dest/zz-agent-$cloud/etc/zz/policy.yaml"
+  test -f "$dest/zz-agent-$cloud/etc/zz/certs/agent.crt"
+  test -f "$dest/zz-agent-$cloud/etc/zz/certs/agent.key"
+  test -f "$dest/zz-agent-$cloud/etc/zz/cap.yaml"
+  test -f "$dest/zz-agent-$cloud/compose.yaml"
+  test -f "$dest/zz-agent-$cloud/manifest.json"
 }
 
 build_agent_pkg a "$DATA/packages/agent-a" agent-a:443 "$PKG_A"
 build_agent_pkg b "$DATA/packages/agent-b" agent-b:443 "$PKG_B"
 
 # 客户端需要 ZZ 隧道指纹。manifest 的 zz_tunnel_sha256 与 policy.yaml 的 zz.sha256 相同。
-PIN=$(sed -n 's/.*"zz_tunnel_sha256": "\([^"]*\)".*/\1/p' "$PKG_A/manifest.json")
+PIN=$(sed -n 's/.*"zz_tunnel_sha256": "\([^"]*\)".*/\1/p' "$PKG_A/zz-agent-a/manifest.json")
 if [ -z "$PIN" ]; then
   log "无法从 manifest 读取 zz_tunnel_sha256"
   exit 1

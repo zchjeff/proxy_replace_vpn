@@ -18,7 +18,7 @@
 #
 # network_mode: host 直通宿主端口:7000(tcp+udp)网关、7001 控制台
 # (server.yaml 的 console.listen 仍建议 127.0.0.1 或内网 IP)。
-# 镜像内已带 zz 与 zz-agent:控制台出包(console.agent_binary)开箱可用。
+# 镜像内已带 zz 与 zz-agent-entrypoint:agent 装机走镜像分发(console.agent_image),本镜像即物料引用的镜像。
 
 name: zz-server
 

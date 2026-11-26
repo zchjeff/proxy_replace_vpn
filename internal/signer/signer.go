@@ -7,9 +7,10 @@
 //	config.ed25519   配置签名对(公钥进 agent policy.yaml)
 //	device-ca.crt/key 设备 CA(Ed25519 自签,10 年)
 //
-// agent 安装包:生成一次性 agent 证书对 + policy.yaml + docker compose
-// 物料(install.sh / Dockerfile / compose.yaml / docker-entrypoint.sh)+
+// agent 安装物料(镜像分发):生成一次性 agent 证书对 + policy.yaml +
+// cap.yaml + compose.yaml(解压即 compose 项目,镜像写死完整引用)+
 // manifest.json,打包 tar.gz;一次性下载 token(24h,sha256 入库)。
+// 物料不含二进制与安装脚本——镜像由 make build-agent-image 预先发布。
 package signer
 
 import (
@@ -17,7 +18,6 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -28,7 +28,6 @@ import (
 	"fmt"
 	"math/big"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -190,44 +189,44 @@ type AgentPackage struct {
 	CertNotAfter time.Time // agent 证书到期时间(S9 展示/轮换)
 }
 
-// BuildAgentPackage 为云上 agent 生成一次性安装包:agent 证书对只在包
-// 内出现,ZZ 侧构建后即删私钥文件。listen 形如 "0.0.0.0:443"。
-// capCIDRs 来自云登记表,预填进包内 cap.yaml(装机后只能上机改)。
-func (s *Signer) BuildAgentPackage(outDir, cloudID, agentName, listen string, capCIDRs []string, agentBinary string) (*AgentPackage, error) {
-	if err := os.MkdirAll(outDir, 0o700); err != nil {
-		return nil, err
+// BuildAgentPackage 为云上 agent 生成一次性安装物料(镜像分发模型):
+// 物料解压即 docker compose 项目 zz-agent-<cloud>/{compose.yaml,
+// manifest.json, etc/zz/{certs/{agent.crt,agent.key},policy.yaml,
+// cap.yaml}},不含二进制与安装脚本——镜像 <image>:<tag> 由
+// make build-agent-image / push-agent-image 预先发布,目标机
+// docker compose up -d 即装机。agent 证书对只在物料内出现,ZZ 侧
+// 打包后即删私钥文件。capCIDRs 来自云登记表,预填进物料 cap.yaml
+// (装机后只能上机改)。listen 恒为 0.0.0.0:443(host 网络)。
+func (s *Signer) BuildAgentPackage(outDir, cloudID string, capCIDRs []string, image, tag string) (*AgentPackage, error) {
+	if image == "" {
+		// 未配置镜像仓库时的占位(部署方应在 server.yaml 配置真实地址)。
+		image = "registry.example/zz/zz-agent"
 	}
-	// 安装包里必须带可执行的 zz-agent;找不到就直接报错,绝不产出一个
-	// install.sh 装不了的空包。
-	binPath, err := findAgentBinary(agentBinary)
-	if err != nil {
-		return nil, err
+	if tag == "" {
+		tag = buildinfo.Version
 	}
-	binBytes, err := os.ReadFile(binPath)
-	if err != nil {
-		return nil, fmt.Errorf("signer: read agent binary: %w", err)
-	}
-	binSum := sha256.Sum256(binBytes)
-	if err := os.WriteFile(filepath.Join(outDir, "zz-agent"), binBytes, 0o755); err != nil {
+	imageRef := image + ":" + tag
+	root := filepath.Join(outDir, "zz-agent-"+cloudID)
+	if err := os.MkdirAll(filepath.Join(root, "etc", "zz", "certs"), 0o700); err != nil {
 		return nil, err
 	}
 	cert, der, keyDER, err := newSelfSignedEC("zz-agent-"+cloudID, 10*365*24*time.Hour)
 	if err != nil {
 		return nil, err
 	}
-	if err := writePEM(filepath.Join(outDir, "agent.crt"), "CERTIFICATE", der, 0o644); err != nil {
+	if err := writePEM(filepath.Join(root, "etc/zz/certs/agent.crt"), "CERTIFICATE", der, 0o644); err != nil {
 		return nil, err
 	}
-	if err := writePEM(filepath.Join(outDir, "agent.key"), "PRIVATE KEY", keyDER, 0o600); err != nil {
+	if err := writePEM(filepath.Join(root, "etc/zz/certs/agent.key"), "PRIVATE KEY", keyDER, 0o600); err != nil {
 		return nil, err
 	}
 
-	policyYAML := fmt.Sprintf(`# zz-agent 策略(安装包生成,勿手改 zz.* 字段)
+	policyYAML := fmt.Sprintf(`# zz-agent 策略(安装物料生成,勿手改 zz.* 字段)
 zz:
   sha256: "%s"
   sign_pubkey: "%s"
 tunnel:
-  listen: "%s"
+  listen: "0.0.0.0:443"
   cert: /etc/zz/certs/agent.crt
   key: /etc/zz/certs/agent.key
 state:
@@ -237,15 +236,15 @@ log:
   level: info
   file: ""
 cap: /etc/zz/cap.yaml
-`, s.TunnelPin(), s.ConfigPubHex(), listen)
-	if err := os.WriteFile(filepath.Join(outDir, "policy.yaml"), []byte(policyYAML), 0o600); err != nil {
+`, s.TunnelPin(), s.ConfigPubHex())
+	if err := os.WriteFile(filepath.Join(root, "etc/zz/policy.yaml"), []byte(policyYAML), 0o600); err != nil {
 		return nil, err
 	}
 
-	// cap.yaml:按云登记表预填(0600;装机后只能上机改 zz agent cap set)
+	// cap.yaml:按云登记表预填(0600;装机后只能上机改)
 	capYAML := &strings.Builder{}
 	capYAML.WriteString("# 本云 VPC 网段 cap(来自 ZZ 云登记表,装机后只能上机改)\n")
-	capYAML.WriteString("# 调整: zz agent cap set 10.0.0.0/8,172.16.0.0/12\n")
+	capYAML.WriteString("# 调整: 编辑本文件,或 docker compose exec zz-agent zz-agent agent cap set 10.0.0.0/8,172.16.0.0/12\n")
 	capYAML.WriteString("cap_cidrs:\n")
 	for _, cidr := range capCIDRs {
 		capYAML.WriteString("  - " + cidr + "\n")
@@ -253,78 +252,47 @@ cap: /etc/zz/cap.yaml
 	if len(capCIDRs) == 0 {
 		capYAML.WriteString("  - 10.0.0.0/8\n")
 	}
-	if err := writeFileStr(filepath.Join(outDir, "cap.yaml"), capYAML.String(), 0o600); err != nil {
+	if err := writeFileStr(filepath.Join(root, "etc/zz/cap.yaml"), capYAML.String(), 0o600); err != nil {
 		return nil, err
 	}
-	// docker compose 物料 + 安装脚本(证书/cap/policy 落宿主 /etc/zz,镜像挂载)
-	if err := writeFileStr(filepath.Join(outDir, "docker-entrypoint.sh"), dockerEntrypoint, 0o755); err != nil {
-		return nil, err
-	}
-	if err := writeFileStr(filepath.Join(outDir, "Dockerfile"), agentDockerfile, 0o644); err != nil {
-		return nil, err
-	}
-	if err := writeFileStr(filepath.Join(outDir, "compose.yaml"), agentCompose, 0o644); err != nil {
-		return nil, err
-	}
-	if err := writeFileStr(filepath.Join(outDir, "install.sh"), installScript, 0o755); err != nil {
+	// compose.yaml:镜像写死完整引用(解压即 compose 项目)
+	if err := writeFileStr(filepath.Join(root, "compose.yaml"), agentCompose(cloudID, imageRef), 0o644); err != nil {
 		return nil, err
 	}
 
 	agentID := "zz-" + cloudID + "-01"
 	manifest := map[string]any{
-		"cloud":              cloudID,
-		"agent":              agentName,
-		"agent_id":           agentID,
-		"cert_fp":            transport.Fingerprint(der).String(),
-		"tunnel_cert_sha256": transport.Fingerprint(der).String(),
-		"zz_tunnel_sha256":   s.TunnelPin().String(),
-		"binary_sha256":      hex.EncodeToString(binSum[:]),
-		"version":            buildinfo.Version,
-		"created_at":         time.Now().UTC().Format(time.RFC3339),
+		"cloud":            cloudID,
+		"agent_id":         agentID,
+		"cert_fp":          transport.Fingerprint(der).String(),
+		"zz_tunnel_sha256": s.TunnelPin().String(),
+		"image":            imageRef,
+		"version":          buildinfo.Version,
+		"created_at":       time.Now().UTC().Format(time.RFC3339),
 	}
 	manifestJSON, _ := json.MarshalIndent(manifest, "", "  ")
-	if err := os.WriteFile(filepath.Join(outDir, "manifest.json"), manifestJSON, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "manifest.json"), manifestJSON, 0o644); err != nil {
 		return nil, err
 	}
 
-	// 打包 tar.gz;随后删除明文目录——私钥只存在于一次性归档里。
-	archive, err := tarDir(outDir)
+	// 打包 tar.gz(归档保留 zz-agent-<cloud>/ 顶层目录);随后删除明文
+	// 目录——私钥只存在于一次性归档里。
+	archive, err := tarChild(outDir, "zz-agent-"+cloudID)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.RemoveAll(outDir); err != nil {
+	if err := os.RemoveAll(root); err != nil {
 		return nil, fmt.Errorf("signer: destroy plaintext package dir: %w", err)
 	}
 
 	return &AgentPackage{
+		Dir:          root,
 		ArchivePath:  archive,
 		ManifestSHA:  config.SumHex(manifestJSON),
 		AgentID:      agentID,
 		AgentCertFP:  transport.Fingerprint(cert.Certificate[0]),
 		CertNotAfter: cert.Leaf.NotAfter,
 	}, nil
-}
-
-// findAgentBinary 定位 zz-agent:显式路径 > 与当前可执行文件同目录 >
-// PATH > 当前目录。服务端产物与 agent 产物在发行包里同目录。
-func findAgentBinary(explicit string) (string, error) {
-	candidates := []string{}
-	if explicit != "" {
-		candidates = append(candidates, explicit)
-	}
-	if exe, err := os.Executable(); err == nil {
-		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "zz-agent"))
-	}
-	if p, err := exec.LookPath("zz-agent"); err == nil {
-		candidates = append(candidates, p)
-	}
-	candidates = append(candidates, "zz-agent")
-	for _, p := range candidates {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
-			return p, nil
-		}
-	}
-	return "", fmt.Errorf("找不到 zz-agent 可执行文件(用 --agent-binary 指定,或放在 zz 同目录/PATH)")
 }
 
 // ---- 内部辅助 ----

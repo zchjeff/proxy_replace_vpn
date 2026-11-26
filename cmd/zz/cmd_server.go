@@ -19,6 +19,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"zz/internal/authn"
+	"zz/internal/buildinfo"
 	"zz/internal/notify"
 	"zz/internal/server"
 	"zz/internal/signer"
@@ -36,9 +37,9 @@ type ServerConfig struct {
 		File  string `yaml:"file"`
 	} `yaml:"log"`
 	Console struct {
-		Listen      string `yaml:"listen"`       // 如 127.0.0.1:7001;空 = 不启控制台
-		PackageDir  string `yaml:"package_dir"`  // 安装包生成目录
-		AgentBinary string `yaml:"agent_binary"` // zz-agent 路径;空 = 自动查找
+		Listen     string `yaml:"listen"`      // 如 127.0.0.1:7001;空 = 不启控制台
+		PackageDir string `yaml:"package_dir"` // 安装物料生成目录
+		AgentImage string `yaml:"agent_image"` // agent 镜像仓库,如 registry.example/zz/zz-agent;空 = registry.example 占位
 	} `yaml:"console"`
 	Notify struct {
 		Webhook string `yaml:"webhook"` // 企业微信机器人 webhook;空 = 不告警
@@ -65,8 +66,9 @@ const serverUsage = `用法: zz server <子命令> [参数]
     grant <group> <channel_id>               组授权
     set-policy <cloud> --cidrs a,b --ports 1,2   云级 allowed 白名单
     rebuild <cloud>                          构建+保存签名配置(running server 会推)
-    package <cloud> [--name ag] [--listen 0.0.0.0:443] [--out DIR]
-                                             生成 agent 安装包(一次性 token 只显示一次)
+    package <cloud> [--endpoint 1.2.3.4:443] [--tag v] [--out DIR]
+                                             生成 agent 安装物料(一次性 token 只显示一次;
+                                             镜像 tag 空 = 当前 agent 版本)
 `
 
 func cmdServer(args []string) error {
@@ -219,7 +221,7 @@ func serverRun(args []string) error {
 			Listen:     cfg.Console.Listen,
 			PackageDir: cfg.Console.PackageDir,
 		},
-		AgentBinary: cfg.Console.AgentBinary,
+		AgentImage: cfg.Console.AgentImage,
 	})
 	if err != nil {
 		return err
@@ -478,15 +480,21 @@ func serverAdmin(args []string) error {
 		fmt.Printf("云 %s 配置版本 %d 已构建(running server 将在下次推送/重连时下发)\n", cloud, version)
 	case "package":
 		cloud := argAt(rest, 0)
-		name := flagString(rest, "--name", "agent-"+cloud)
-		listen := flagString(rest, "--listen", "0.0.0.0:443")
+		tag := flagString(rest, "--tag", "")
 		out := flagString(rest, "--out", "")
 		endpoint := flagString(rest, "--endpoint", "")
-		agentBin := flagString(rest, "--agent-binary", "")
 		if out == "" {
 			out = cfg.DataDir + "/packages/" + time.Now().Format("20060102-150405") + "-" + cloud
 		}
-		// cap 取自云登记表(ListClouds),预填进包内 cap.yaml
+		// 镜像引用:仓库取配置(空 = 占位),tag 空 = 当前 agent 版本。
+		image := cfg.Console.AgentImage
+		if image == "" {
+			image = "registry.example/zz/zz-agent"
+		}
+		if tag == "" {
+			tag = buildinfo.Version
+		}
+		// cap 取自云登记表(ListClouds),预填进物料 cap.yaml
 		var capCIDRs []string
 		account := ""
 		clouds, _ := st.ListClouds(ctx)
@@ -511,13 +519,13 @@ func serverAdmin(args []string) error {
 		if host, port, e := net.SplitHostPort(endpoint); e != nil || host == "" || port == "0" {
 			return fmt.Errorf("--endpoint 格式应为 公网IP:端口: %q", endpoint)
 		}
-		// 同一云重新出包即作废旧一次性链接,并删除旧归档(私钥随包销毁)。
+		// 同一云重新出物料即作废旧一次性链接,并删除旧归档(私钥随包销毁)。
 		if olds, e := st.DeletePackagesForCloud(ctx, cloud); e == nil {
 			for _, p := range olds {
 				_ = os.Remove(p)
 			}
 		}
-		pkg, err := sg.BuildAgentPackage(out, cloud, name, listen, capCIDRs, agentBin)
+		pkg, err := sg.BuildAgentPackage(out, cloud, capCIDRs, image, tag)
 		if err != nil {
 			return err
 		}
@@ -525,7 +533,7 @@ func serverAdmin(args []string) error {
 		if err != nil {
 			return err
 		}
-		agentID, err := st.UpsertAgent(ctx, cloud, name, endpoint, string(pkg.AgentCertFP))
+		agentID, err := st.UpsertAgent(ctx, cloud, "zz-"+cloud+"-01", endpoint, string(pkg.AgentCertFP))
 		if err != nil {
 			return err
 		}
@@ -533,9 +541,9 @@ func serverAdmin(args []string) error {
 		if err := st.SavePackage(ctx, agentID, tokenHash, pkg.ArchivePath, pkg.ManifestSHA, time.Now().Add(24*time.Hour).Unix()); err != nil {
 			return err
 		}
-		fmt.Printf("安装包: %s\nagent_id: %s\nagent 证书指纹(add-agent 时用):\n  %s\n一次性下载 token(只显示一次,24h 内有效):\n  %s\n",
-			pkg.ArchivePath, pkg.AgentID, pkg.AgentCertFP.Colons(), token)
-		fmt.Println("注意: 运行中的 server 不会自动加载本命令修改的 endpoint/指纹;请重启 server,或改用控制台出包。")
+		fmt.Printf("安装物料: %s\n镜像: %s:%s\nagent_id: %s\nagent 证书指纹:\n  %s\n一次性下载 token(只显示一次,24h 内有效):\n  %s\n",
+			pkg.ArchivePath, image, tag, pkg.AgentID, pkg.AgentCertFP.Colons(), token)
+		fmt.Println("注意: 运行中的 server 不会自动加载本命令修改的 endpoint/指纹;请重启 server,或改用控制台出物料。")
 	default:
 		fmt.Fprintf(os.Stderr, "zz server admin: 未知子命令 %q\n\n", cmd)
 		fmt.Fprint(os.Stderr, serverUsage)

@@ -8,9 +8,14 @@ GUI_VERSION ?= 0.1.0
 DOCKER_COMPOSE ?= docker compose
 DOCKER_GOARCH ?= $(or $(shell docker info --format '{{.Architecture}}' 2>/dev/null | sed 's/aarch64/arm64/;s/x86_64/amd64/'),arm64)
 LDFLAGS := -s -w -X zz/internal/buildinfo.Version=$(VERSION)
+REGISTRY ?= registry.example
+ZZ_AGENT_BASE_IMAGE ?= alpine:3.20
+AGENT_IMAGE_CTX ?= .build/agent-image
+AGENT_IMAGE_REF ?= $(REGISTRY)/zz/zz-agent:$(VERSION)
 
 .PHONY: build-server build-agent build-client build-gui test test-gui test-ui test-ui-console test-e2e lint fyne-tool clean \
 	package-linux package-windows package-macos \
+	build-agent-image push-agent-image \
 	docker-build docker-up docker-down docker-test docker-logs docker-local-bin docker-build-local docker-test-local
 
 # ZZ 服务端全量产物(含签发私钥加载、控制台;部署在办公室 KVM)
@@ -24,6 +29,18 @@ build-agent:
 	CGO_ENABLED=0 GOOS=$(GOOS_SERVER) GOARCH=$(GOARCH) $(GO) build -tags agent -trimpath -ldflags "$(LDFLAGS)" \
 		-o dist/zz-agent-$(VERSION)-$(GOOS_SERVER)-$(GOARCH) ./cmd/zz
 	cd dist && shasum -a 256 zz-agent-$(VERSION)-$(GOOS_SERVER)-$(GOARCH) > zz-agent-$(VERSION)-$(GOOS_SERVER)-$(GOARCH).sha256
+
+# zz-agent 运行镜像(二进制 + 容器入口,无敏感物;安装物料的 compose
+# 写死完整镜像引用)。构建上下文在 .build/agent-image/(git 忽略)。
+build-agent-image:
+	CGO_ENABLED=0 GOOS=$(GOOS_SERVER) GOARCH=$(GOARCH) $(GO) build -tags agent -trimpath -ldflags "$(LDFLAGS)" \
+		-o $(AGENT_IMAGE_CTX)/zz-agent ./cmd/zz
+	cp docker/agent/Dockerfile docker/agent/docker-entrypoint.sh $(AGENT_IMAGE_CTX)/
+	docker build --build-arg ZZ_AGENT_BASE_IMAGE=$(ZZ_AGENT_BASE_IMAGE) -t $(REGISTRY)/zz/zz-agent:$(VERSION) $(AGENT_IMAGE_CTX)
+
+# 推送 zz-agent 驱动镜像(目标机 docker login 后可拉;先 build-agent-image)
+push-agent-image: build-agent-image
+	docker push $(REGISTRY)/zz/zz-agent:$(VERSION)
 
 # 无 GUI 客户端(CI 机场景,可选)
 build-client:

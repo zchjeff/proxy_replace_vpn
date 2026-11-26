@@ -35,9 +35,6 @@ async function main() {
   run('go', ['build', '-trimpath', '-o', paths.serverBin, './cmd/zz'], {
     env: { ...process.env, CGO_ENABLED: '0' },
   });
-  run('go', ['build', '-trimpath', '-tags', 'agent', '-o', paths.agentBin, './cmd/zz'], {
-    env: { ...process.env, CGO_ENABLED: '0' },
-  });
 
   const env = { ...process.env };
   if (!env.ZZ_E2E_CONSOLE_PORT) env.ZZ_E2E_CONSOLE_PORT = String(await freePort());

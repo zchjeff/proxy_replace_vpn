@@ -68,7 +68,7 @@ log:
 console:
     listen: 127.0.0.1:7001     # 空 = 不启动控制台
     package_dir: /var/lib/zz/packages   # 建议显式填绝对路径
-    agent_binary: /usr/local/bin/zz-agent  # 出包时打进安装包;空 = 找 zz 同目录/ PATH
+    agent_image: registry.example/zz/zz-agent  # agent 镜像仓库;写进物料 compose.yaml;空 = registry.example 占位
 notify:
     webhook: ""                # 企业微信机器人 webhook（告警外推）
 ```
@@ -76,8 +76,8 @@ notify:
 **四个坑（实测踩过）：**
 
 - `init` 生成的 yaml **默认没有 `console` 段**，直接 `run` 控制台不会启动，必须手工补 `console.listen`；
-- `console.package_dir` 为空时安装包曾写到**进程工作目录**（实测污染当前目录）——**已修复**：留空默认 `<data_dir>/packages`；仍建议显式配置；
-- 镜像内已带 `/usr/local/bin/zz-agent`，`console.agent_binary` 留空（默认按「zz 同目录的 zz-agent → PATH → ./zz-agent」查找）即可出包，也可显式配置；
+- `console.package_dir` 为空时安装物料曾写到**进程工作目录**（实测污染当前目录）——**已修复**：留空默认 `<data_dir>/packages`；仍建议显式配置；
+- `console.agent_image` 是 agent 镜像仓库地址（如 `registry.example/zz/zz-agent`），写进安装物料的 `compose.yaml` 与 agent 页展示；留空 = `registry.example` 占位。镜像先 `make build-agent-image VERSION=<tag> && make push-agent-image` 发布；
 - `listen` 默认 `0.0.0.0:7000`，7000 端口在部分网络环境可能被占（无关紧要，但测试机上注意）。
 
 ## 5. docker compose 部署
@@ -94,10 +94,9 @@ docker compose -f deploy/compose.server.yaml logs -f zz-server
 
 1. 浏览器打开 `http://<内网IP>:7001`，admin 登录；失败 5 次锁 10 分钟，限速按用户名隔离，15 分钟无操作自动退出。
 2. 「云登记」登记第一朵云：标识（小写字母开头、2-8 位字母数字，如 `clouda`）+ 显示名 + **cap 网段**（本云 VPC 网段上限，如 `10.0.0.0/16`，可逗号分隔多个）+ 阿里云账号（可选）+ agent 公网 endpoint（可选，出包时补）。
-3. 「云登记 → 该云」生成 agent 安装包：填 endpoint（公网 `IP:443`）、初始 allowed CIDR/端口、agent 名称与监听地址（默认 `agent-<云>` / `0.0.0.0:443`）。包内 10 件：`zz-agent / agent.crt / agent.key / cap.yaml / install.sh / manifest.json / policy.yaml / Dockerfile / compose.yaml / docker-entrypoint.sh`。install.sh 会用 manifest 里的 `binary_sha256` 校验二进制，把证书/cap/policy 就位到宿主 `/etc/zz`（cap 已存在保留、policy 按 ZZ 指纹决定保留）、compose 物料就位到 `/opt/zz-agent`，再 `docker compose up -d --build`（selfcheck 在新容器入口内执行，未全绿容器退出）；安装完成打印 `agent_id` 与证书指纹；**下载链接一次性、24h 有效、用后即焚**，重新出包会立即作废旧链接、删旧归档（私钥随包销毁）。
-4. 把包安全送到云上 ECS，`sudo ./install.sh` 即可；cap 已由登记表预填，不再需要手工 `zz agent cap set`。安装脚本幂等，会保留已有的 `cap.yaml` 和（指纹未变的）`policy.yaml`。
-5. 也可以走「agent 页面 → SSH 远程安装」：填 SSH 主机/端口/用户 + 密码或私钥（只用于本次请求，不落库、不写日志）提交；控制台会生成该云专属安装包、上传、解压并执行 install.sh，然后确认 agent 容器 running。装完后可立即关闭 22 端口——数据面只走 443，由 ZZ 主动拨入。建议填写 SSH 主机指纹（`SHA256:…`）防中间人；留空则首次信任并在结果里显示实际指纹。
-5. agent 上线由 ZZ 每 15s 探测命中自动变「已连接」，**不需要人点确认**；控制台看到隧道状态从 pending → online。重装/换包在运行期即可生效（服务端会读取新 endpoint/指纹重新拨号），无需重启 server。
+3. 「云登记 → 该云 agent 页」生成安装物料（镜像分发）：填镜像 tag（默认 = 当前 agent 版本）、endpoint（公网 `IP:443`）、初始 allowed CIDR/端口、接收人。物料解压即 compose 项目，共 6 件：`zz-agent-<云>/{compose.yaml, manifest.json, etc/zz/{certs/agent.crt, certs/agent.key, policy.yaml, cap.yaml}}`，不含二进制与 install.sh——compose.yaml 写死完整镜像引用 `<registry>/zz-agent:<tag>`；**下载链接一次性、24h 有效、用后即焚**，重新出物料会立即作废旧链接、删旧归档（私钥随包销毁）。
+4. 把物料送到云上 ECS 并手动装机（三段命令，agent 页生成后直接展示）：管理机 `curl -fL <链接> -o zz-agent-a.tar.gz && scp … root@A_IP:/opt/`；目标机 `tar xzf /opt/zz-agent-a.tar.gz -C /opt/ && cd /opt/zz-agent-a && docker compose up -d`；验证 `docker compose ps && docker compose logs -f zz-agent`（容器 running = 入口 selfcheck 全绿）。cap 已由登记表预填进物料 `etc/zz/cap.yaml`；目标机首次需 `docker login <registry>`、安全组放行 443/tcp+udp。
+5. agent 上线由 ZZ 每 15s 拨号命中自动变「已连接」，**不需要人点确认**；控制台看到隧道状态从 pending → online。重装/换物料在运行期即可生效（服务端会读取新 endpoint/指纹重新拨号），无需重启 server。
 6. 建通道（名称须 `<云>-` 前缀；channel_id 留空自动分配 `ch-<云>-NN`）、建用户组、授权、`rebuild + 推送` 下发签名配置。
 
 ## 7. 日常运维
@@ -105,7 +104,8 @@ docker compose -f deploy/compose.server.yaml logs -f zz-server
 - **备份**：服务端每 12h 自动 `Backup()`（SQLite `VACUUM INTO` 到 data_dir）；`deploy/backup.sh` 可挂 cron 做异地备份。
 - **日志**：容器部署建议 `log.file` 留空走 stdout（`docker compose -f deploy/compose.server.yaml logs -f zz-server`）；审计（谁改了什么）在控制台「操作留痕」，连接记录在「连接日志」。
 - **升级**：重新构建镜像 → `docker compose -f deploy/compose.server.yaml up -d --build`。SQLite 数据兼容；先备份再升级。
-- **改 cap 网段**：cap 只能在装机时写进包内 `cap.yaml`，超 cap 的目标机器上机改（allowed ⊆ cap 由 ZZ 侧强制）。
+- **改 cap 网段**：cap 只能在物料/装机时写进 `etc/zz/cap.yaml`，超 cap 的目标机器上机改（编辑 `etc/zz/cap.yaml` 或 `docker compose exec zz-agent zz-agent agent cap set …` 后 `docker compose restart`；allowed ⊆ cap 由 ZZ 侧强制）。
+- **agent 升级**：管理机 `make build-agent-image VERSION=<新> && make push-agent-image` → agent 页换 tag 出新物料 → 目标机覆盖解压 + `docker compose pull && docker compose up -d`（滚动替换，挑低峰；上机改过 cap 先备份 `etc/zz/cap.yaml`）。
 - **CLI 备用通道**：`zz server admin -config /etc/zz/server.yaml <子命令>`（`add-cloud / add-agent / add-channel / add-group / add-user / user-group / grant / set-policy / rebuild / package` 等）。
   ⚠ flag 必须放在子命令**前面**；已知易用性问题：子命令把 `-h` 当位置参数（`add-group -h` 会真建一个叫 `-h` 的组），且无 `del-group/del-user/del-cloud`，误建只能改库——能走控制台就别走 CLI。
 
@@ -113,7 +113,7 @@ docker compose -f deploy/compose.server.yaml logs -f zz-server
 
 - [ ] `docker compose -f deploy/compose.server.yaml ps` 显示 running，`:7000`（UDP+TCP）与 `:7001` 监听
 - [ ] 浏览器打开控制台登录成功，首页「接入信息」卡显示隧道证书指纹与签名公钥（与 init 输出一致）
-- [ ] 云登记 → 生成安装包 → 下载得到 tar.gz（10 个文件）→ 链接二次访问 404（用后即焚生效）；SSH 远程安装成功后 22 可关闭
+- [ ] 云登记 → 生成安装物料 → 下载得到 tar.gz（解压出 `zz-agent-<云>/` compose 项目）→ 链接二次访问 404（用后即焚生效）；目标机手动 `docker compose up -d` 后 15s 内自动上线
 - [ ] agent 容器入口自检全绿（容器保持 running；日志 `docker compose logs zz-agent`）；总览隧道状态 online、配置版本 ACK
 - [ ] 通道 rebuild 后，通道详情「期望版本 vs 实际版本」一致
 - [ ] `scripts/selftest.sh`（如需端到端自测，另配 `scripts/zzselftest / zzecho` 模拟三端）

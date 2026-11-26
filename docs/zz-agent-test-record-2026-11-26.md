@@ -162,7 +162,7 @@ E2E 覆盖：S1 登录/TOTP、S2 总览、S3 通道列表、S4 新建/编辑/预
 
 - S1 登录失败 5 次锁 10 分钟已实现，但没有“剩余次数/倒计时”提示。
 - S11 云 ID 正则为 `^[a-z][a-z0-9]{0,7}$`，允许 1 位；原型要求 2–8 位。
-- 原型 S9 明确“不提供 SSH 直连 agent”，实现额外提供了 SSH 远程安装（装完提示关闭 22 端口）。这是超出原型的能力，需确认是否保留。
+- ~~原型 S9 明确“不提供 SSH 直连 agent”，实现额外提供了 SSH 远程安装~~（**已关闭**：2026-11-26 装机改为镜像分发，SSH 远程安装整体移除——控制台不经 SSH 接触目标机，装机命令由运维手动执行；见 `docs/zz-test-automation.md` §4.4）。
 
 ### D13（P4）测试工具小问题
 
@@ -211,7 +211,7 @@ E2E 覆盖：S1 登录/TOTP、S2 总览、S3 通道列表、S4 新建/编辑/预
 1. 服务端不主动发 `CHANNELS_CHANGED` / `FORCE_LOGOUT`，客户端依赖重连或本地刷新。
 2. GUI 只做本地刷新，无周期性通道拉取；`RefreshChannels` 存在竞态。
 3. E4001 分支几乎不可达。
-4. `deploy/install.sh.tmpl` 与安装包内 `install.sh` 不一致。
+4. ~~`deploy/install.sh.tmpl` 与安装包内 `install.sh` 不一致~~（**已关闭**：2026-11-26 装机改为镜像分发，install.sh 不复存在；物料解压即 compose 项目，镜像由 `docker/agent/Dockerfile` 构建）。
 5. ~~CLI 变更不热下发~~（已在 §8 修复：TunnelMgr 每 3s 轮询配置版本，WatchAgents 每 10s 补登记 agent）。
 
 ---

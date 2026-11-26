@@ -51,33 +51,40 @@ ZZS set-policy a --cidrs 127.0.0.0/8,::1/128 --ports "$ECHO_TCP,$ECHO_UDP"
 ZZS rebuild a
 echo "PASS server admin"
 
-step "生成 agent 安装包(真 tar.gz + 一次性 token)"
+step "生成 agent 安装物料(真 tar.gz + 一次性 token)"
 mkdir -p "$ST/pkgout"
-"$ST/zz" server admin --config "$ST/server.yaml" package a --listen "127.0.0.1:$AGENT_PORT" --endpoint "127.0.0.1:$AGENT_PORT" --out "$ST/pkgout" > "$ST/pkg.log" 2>&1 || { cat "$ST/pkg.log"; fail "package"; }
-TARBALL=$(ls "$ST"/pkgout*.tar.gz 2>/dev/null | head -1) || fail "无 tar.gz(tarDir 产出在目录旁)"
+"$ST/zz" server admin --config "$ST/server.yaml" package a --endpoint "127.0.0.1:$AGENT_PORT" --out "$ST/pkgout" > "$ST/pkg.log" 2>&1 || { cat "$ST/pkg.log"; fail "package"; }
+TARBALL="$ST/pkgout/zz-agent-a.tar.gz"
+[ -f "$TARBALL" ] || fail "无 $TARBALL(镜像分发物料)"
 echo "PASS package: $(basename "$TARBALL")"
 
-step "登记 agent 端点(出包时已 UpsertAgent;add-agent 为幂等复核)"
+step "登记 agent 端点(出物料时已 UpsertAgent;add-agent 为幂等复核)"
 AGENT_FP=$(grep -A1 "agent 证书指纹" "$ST/pkg.log" | tail -1 | tr -d ' ')
-ZZS add-agent a agent-a "127.0.0.1:$AGENT_PORT" "$AGENT_FP" || fail "add-agent"
+ZZS add-agent a zz-a-01 "127.0.0.1:$AGENT_PORT" "$AGENT_FP" || fail "add-agent"
 echo "PASS add-agent(endpoint=127.0.0.1:$AGENT_PORT)"
 
-step "解包 + 本地化路径 + cap 写入 + selfcheck"
+step "解物料 + 本地化路径 + cap 写入 + selfcheck"
 mkdir -p "$ST/agent-install"
 tar -xzf "$TARBALL" -C "$ST/agent-install"
-AG="$ST/agent-install"
-# cap.yaml 应按云登记表预填(127.0.0.0/8)——验证 cap→包 链路
-grep -q "127.0.0.0/8" "$AG/cap.yaml" || { cat "$AG/cap.yaml"; fail "安装包 cap.yaml 未预填云登记表 cap"; }
+AG="$ST/agent-install/zz-agent-a"
+# 物料 = 解压即 compose 项目:zz-agent-a/{compose.yaml, manifest.json, etc/zz/…}
+grep -q "image:" "$AG/compose.yaml" || { cat "$AG/compose.yaml"; fail "物料 compose.yaml 未写死镜像引用"; }
+grep -q '"image":' "$AG/manifest.json" || fail "manifest 未记镜像引用"
+echo "PASS 物料构成(compose 项目 + 镜像引用)"
+# cap.yaml 应按云登记表预填(127.0.0.0/8)——验证 cap→物料 链路
+grep -q "127.0.0.0/8" "$AG/etc/zz/cap.yaml" || { cat "$AG/etc/zz/cap.yaml"; fail "安装物料 cap.yaml 未预填云登记表 cap"; }
 echo "PASS cap.yaml 预填(云登记表 cap)"
 mkdir -p "$AG/state" "$AG/logs"
-# 安装包按 /etc/zz 布局渲染;自测在临时目录就地运行(生产走 install.sh)
-sed -i '' -e "s|/etc/zz/certs/agent.crt|$AG/agent.crt|g" \
-  -e "s|/etc/zz/certs/agent.key|$AG/agent.key|g" \
-  -e "s|/etc/zz/cap.yaml|$AG/cap.yaml|g" \
+# 物料按 /etc/zz 布局渲染;自测在临时目录就地运行(生产由 compose 挂载 /etc/zz)
+sed -i '' -e "s|/etc/zz/certs/agent.crt|$AG/etc/zz/certs/agent.crt|g" \
+  -e "s|/etc/zz/certs/agent.key|$AG/etc/zz/certs/agent.key|g" \
+  -e "s|/etc/zz/cap.yaml|$AG/etc/zz/cap.yaml|g" \
   -e "s|/var/lib/zz-agent|$AG/state|g" \
-  -e "s|/var/log/zz-agent|$AG/logs/agent.log|g" "$AG/policy.yaml"
-"$ST/zz-agent" agent cap set --config "$AG/policy.yaml" 127.0.0.0/8,::1/128
-"$ST/zz-agent" agent selfcheck --config "$AG/policy.yaml" || fail "selfcheck"
+  -e "s|/var/log/zz-agent|$AG/logs/agent.log|g" "$AG/etc/zz/policy.yaml"
+# 监听地址:生产恒 0.0.0.0:443(host 网络);自测改本地端口避免占用
+sed -i '' -e "s|listen: \"0.0.0.0:443\"|listen: \"127.0.0.1:$AGENT_PORT\"|" "$AG/etc/zz/policy.yaml"
+"$ST/zz-agent" agent cap set --config "$AG/etc/zz/policy.yaml" 127.0.0.0/8,::1/128
+"$ST/zz-agent" agent selfcheck --config "$AG/etc/zz/policy.yaml" || fail "selfcheck"
 echo "PASS agent selfcheck"
 
 step "启动回声后端 / 服务端(含控制台)/ agent(真进程)"
@@ -91,7 +98,7 @@ PIDS+=($!)
 PIDS+=($!)
 sleep 1
 curl -sf "http://$CON/login" > /dev/null || fail "控制台未起来"
-"$ST/zz-agent" agent run --config "$AG/policy.yaml" > "$ST/agent.log" 2>&1 &
+"$ST/zz-agent" agent run --config "$AG/etc/zz/policy.yaml" > "$ST/agent.log" 2>&1 &
 PIDS+=($!)
 echo "PASS 进程启动(echo/server/agent)"
 
@@ -145,10 +152,10 @@ step "agent show-config(已收到验签下发的配置)"
 # 服务端重连退避 5s→30s,首个配置下发可能要等一个退避周期:轮询最长 40s
 CFG=0
 for i in $(seq 1 80); do
-  if "$ST/zz-agent" agent show-config --config "$AG/policy.yaml" 2>/dev/null | grep -q "ch-a-01"; then CFG=1; break; fi
+  if "$ST/zz-agent" agent show-config --config "$AG/etc/zz/policy.yaml" 2>/dev/null | grep -q "ch-a-01"; then CFG=1; break; fi
   sleep 0.5
 done
-[ "$CFG" = 1 ] || { "$ST/zz-agent" agent show-config --config "$AG/policy.yaml"; fail "agent 未生效配置"; }
+[ "$CFG" = 1 ] || { "$ST/zz-agent" agent show-config --config "$AG/etc/zz/policy.yaml"; fail "agent 未生效配置"; }
 echo "PASS agent 已应用配置"
 
 step "真客户端全链路(登录 → 本地端口 → TCP/UDP 回声)"

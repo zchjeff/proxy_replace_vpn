@@ -54,14 +54,15 @@ type Config struct {
 	// Console 是控制台配置;Listen 为空则不启控制台。
 	Console ConsoleConfig
 
-	// AgentBinary 是打进安装包的 zz-agent 路径;空 = 自动在 zz 同目录/PATH 查找。
-	AgentBinary string
+	// AgentImage 是 agent 镜像仓库地址(如 registry.example/zz/zz-agent),
+	// 写进物料 compose.yaml 的完整镜像引用;空 = registry.example 占位。
+	AgentImage string
 }
 
 // ConsoleConfig 是控制台 SSR 配置。
 type ConsoleConfig struct {
 	Listen     string // 如 127.0.0.1:7001(仅办公室内网)
-	PackageDir string // 安装包生成目录
+	PackageDir string // 安装物料生成目录
 }
 
 // Server 是 ZZ 服务端实例。
@@ -159,8 +160,7 @@ func (srv *Server) Run(ctx context.Context) error {
 			KickUser:             srv.KickUser,
 			NotifyChannelRemoved: srv.NotifyChannelRemoved,
 			SystemMetrics:        srv.SystemMetrics,
-			SSHInstall:           srv.SSHInstall,
-		}, srv.cfg.Notify, srv.cfg.Console.PackageDir, srv.log)
+		}, srv.cfg.Notify, srv.cfg.Console.PackageDir, srv.cfg.AgentImage, srv.log)
 		if err != nil {
 			return err
 		}
@@ -215,13 +215,14 @@ func (srv *Server) purgeOnce(ctx context.Context) {
 	}
 }
 
-// BuildAgentPackage 生成某云 agent 安装包(控制台/CLI 共用)。
+// BuildAgentPackage 生成某云 agent 安装物料(镜像分发,控制台/CLI 共用)。
 // cap 网段取自云登记表;endpoint 是 ZZ 拨号用的公网 IP:port(留空则沿用
-// 已登记值);cidrs/ports 为初始白名单(必须 ⊆ cap)。每次出包都会换新
-// agent 证书,因此必须同步更新 agents.cert_fp 并重开隧道,否则新包一装
-// 就因指纹不匹配被拒绝。
-func (srv *Server) BuildAgentPackage(cloudID, name, listen, endpoint string, cidrs []string, ports []uint16) (token, archivePath, manifestSHA string, err error) {
+// 已登记值);tag 是镜像 tag(空 = 当前 agent 版本);cidrs/ports 为初始
+// 白名单(必须 ⊆ cap)。每次出物料都会换新 agent 证书,因此必须同步更新
+// agents.cert_fp 并重开隧道,否则新机一装就因指纹不匹配被拒绝。
+func (srv *Server) BuildAgentPackage(cloudID, tag, endpoint string, cidrs []string, ports []uint16) (token, archivePath, manifestSHA string, err error) {
 	ctx := context.Background()
+	name := "zz-" + cloudID + "-01" // agent_id 由系统派生,一云一个
 	clouds, err := srv.st.ListClouds(ctx)
 	if err != nil {
 		return "", "", "", err
@@ -284,7 +285,7 @@ func (srv *Server) BuildAgentPackage(cloudID, name, listen, endpoint string, cid
 	}
 
 	outDir := filepath.Join(srv.cfg.Console.PackageDir, time.Now().Format("20060102-150405")+"-"+cloudID)
-	pkg, err := srv.cfg.Signer.BuildAgentPackage(outDir, cloudID, name, listen, cloud.CapCIDRs, srv.cfg.AgentBinary)
+	pkg, err := srv.cfg.Signer.BuildAgentPackage(outDir, cloudID, cloud.CapCIDRs, srv.cfg.AgentImage, tag)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -314,8 +315,19 @@ func (srv *Server) BuildAgentPackage(cloudID, name, listen, endpoint string, cid
 		srv.tunnels.Apply(ctx, store.Agent{ID: agentID, CloudID: cloudID, Name: name, Endpoint: endpoint, CertFP: string(pkg.AgentCertFP)})
 	}
 	// 审计只由调用方记,这里不重复写。
-	srv.cfg.Notify.Info("package", "为云 "+cloudID+" 生成了 agent 安装包")
+	srv.cfg.Notify.Info("package", "为云 "+cloudID+" 生成了 agent 安装物料(镜像 "+pkgImage(srv.cfg.AgentImage, tag)+")")
 	return token, pkg.ArchivePath, pkg.ManifestSHA, nil
+}
+
+// pkgImage 返回物料使用的完整镜像引用(与 signer 的回退规则一致)。
+func pkgImage(image, tag string) string {
+	if image == "" {
+		image = "registry.example/zz/zz-agent"
+	}
+	if tag == "" {
+		tag = buildinfo.Version
+	}
+	return image + ":" + tag
 }
 
 // serveClient 处理一条客户端连接:数据流 + 控制流 + 数据报。

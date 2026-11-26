@@ -30,7 +30,6 @@ const paths = {
   pidFile: path.join(resultsDir, '.auth', 'server.pid'),
   serverLog: path.join(resultsDir, 'server.log'),
   serverBin: process.env.ZZ_E2E_BIN || path.join(REPO, 'dist', 'e2e', 'zz'),
-  agentBin: process.env.ZZ_E2E_AGENT_BIN || path.join(REPO, 'dist', 'e2e', 'zz-agent'),
   configFile: path.join(resultsDir, 'server', 'server.yaml'),
   consolePort: Number(process.env.ZZ_E2E_CONSOLE_PORT || 17801),
   tunnelPort: Number(process.env.ZZ_E2E_TUNNEL_PORT || 17802),

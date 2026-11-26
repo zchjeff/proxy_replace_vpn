@@ -30,15 +30,16 @@ function initServer() {
     '--admin-user', paths.adminUser,
     '--admin-password', paths.adminPass,
   ]);
-  // init 已写空的 console 段;填入控制台监听、包目录与已构建的 agent 二进制。
+  // init 已写空的 console 段;填入控制台监听与物料目录(agent_image 留空 =
+  // registry.example 占位,物料里的镜像引用在联合测试中不实际拉取)。
   const yaml = fs.readFileSync(paths.configFile, 'utf8');
   const filled = yaml.replace(
-    /console:\n {4}listen: ""\n {4}package_dir: ""\n {4}agent_binary: ""/,
+    /console:\n {4}listen: ""\n {4}package_dir: ""\n {4}agent_image: ""/,
     [
       'console:',
       `    listen: "127.0.0.1:${paths.consolePort}"`,
       `    package_dir: "${path.join(paths.workDir, 'packages')}"`,
-      `    agent_binary: "${paths.agentBin}"`,
+      '    agent_image: ""',
     ].join('\n'),
   );
   if (filled === yaml) throw new Error('未能在 server.yaml 中写入 console 段');

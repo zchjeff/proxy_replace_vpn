@@ -187,7 +187,7 @@ func (c *Console) doSystemProbeAll(w http.ResponseWriter, r *http.Request, user 
 	http.Redirect(w, r, "/system", http.StatusSeeOther)
 }
 
-// doAgentRotate 重新出包换 agent 证书;旧指纹保留 24h(双指纹并存)。
+// doAgentRotate 重新出物料换 agent 证书;旧指纹保留 24h(双指纹并存)。
 func (c *Console) doAgentRotate(w http.ResponseWriter, r *http.Request, user string) {
 	ctx := r.Context()
 	cloudID := r.PathValue("cloud")
@@ -198,29 +198,19 @@ func (c *Console) doAgentRotate(w http.ResponseWriter, r *http.Request, user str
 		return
 	}
 	if c.hooks.BuildPackage == nil {
-		c.flash(w, "服务端未接入安装包生成")
+		c.flash(w, "服务端未接入安装物料生成")
 		http.Redirect(w, r, "/system", http.StatusSeeOther)
 		return
 	}
-	agents, _ := c.st.ListAgents(ctx)
-	name, listen := cloudAgentID(cloudID), "0.0.0.0:443"
-	if len(agents) > 0 {
-		for _, a := range agents {
-			if a.CloudID == cloudID {
-				name = a.Name
-				break
-			}
-		}
-	}
 	endpoint := cloud.Endpoint
 	pol, _ := c.st.GetCloudPolicy(ctx, cloudID)
-	token, archive, manifest, err := c.hooks.BuildPackage(cloudID, name, listen, endpoint, pol.AllowedCIDRs, pol.AllowedPorts)
+	token, archive, manifest, err := c.hooks.BuildPackage(cloudID, "", endpoint, pol.AllowedCIDRs, pol.AllowedPorts)
 	if err != nil {
 		c.flash(w, "轮换失败: "+err.Error())
 		http.Redirect(w, r, "/system", http.StatusSeeOther)
 		return
 	}
 	_ = c.st.Log(ctx, user, "agent.rotate", cloudID, "双指纹并存:旧指纹保留 24h")
-	c.flash(w, fmt.Sprintf("已生成新身份安装包(旧指纹保留 24h):一次性链接 /package/%s;archive=%s;manifest=%s", token, archive, manifest))
+	c.flash(w, fmt.Sprintf("已生成新身份安装物料(旧指纹保留 24h):一次性链接 /package/%s;archive=%s;manifest=%s", token, archive, manifest))
 	http.Redirect(w, r, "/agent/"+cloudID, http.StatusSeeOther)
 }

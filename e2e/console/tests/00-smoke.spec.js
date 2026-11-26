@@ -26,7 +26,6 @@ const PAGES = [
   ['S11-clouds', '/clouds', '云登记表'],
   ['S9-system', '/system', '系统状态'],
   ['S9-agent', '/agent/cloud1', '演示云 · agent 与安装'],
-  ['S10-agent-install', '/agent/cloud1/install', 'SSH 远程安装'],
   ['download', '/download', '下载'],
 ];
 
