@@ -21,6 +21,34 @@ jobs:
       - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags agent ./...
       - run: CGO_ENABLED=0 go build -tags client ./...
 
+  # 控制台浏览器级 UI 自动化(S1–S11):真实 zz 服务端 + Playwright
+  ui-console:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: e2e/console/package-lock.json
+      - name: 安装依赖与 Chromium
+        run: |
+          cd e2e/console
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: 控制台 UI E2E
+        run: node e2e/console/run.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zz-ui-console
+          path: test-results/
+          if-no-files-found: warn
+
   # GUI 原生构建(Fyne 依赖 OpenGL,不做交叉编译)
   gui-macos:
     runs-on: macos-latest

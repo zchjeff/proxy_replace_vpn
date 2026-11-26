@@ -25,6 +25,11 @@ make test
 # Fyne 控件树离屏测试(需 cgo,在 macOS/Windows 原生跑)
 make test-gui
 
+# 控制台浏览器级 E2E(S1–S11):真实 server + Playwright Chromium
+make test-ui-console
+# 控制台 E2E + GUI 离屏测试
+make test-ui
+
 # Docker 联合测试:构建 + 起 server/两 agent/两后端 + 跑双云 TCP/UDP 客户端
 make docker-test
 
@@ -230,6 +235,7 @@ macOS 由 `scripts/packaging/macos/build-dmg.sh` 生成 DMG（含 Applications �
 ## 6. CI 接入
 
 - `test` job：`CGO_ENABLED=0 go test ./...` + `go vet` + 三种构建标签；不依赖 X11/GL。
+- `ui-console`：`npm ci` + `npx playwright install --with-deps chromium`，`node e2e/console/run.js` 用真实 `zz`/`zz-agent` 起临时服务端跑 S1–S11 浏览器 E2E；上传 `test-results/`。
 - `gui-macos`：`go test ./internal/gui -race`；`make build-gui GUI_OS=darwin` + `build-dmg.sh`；上传 `.app`/`.dmg`/`.pkg`。
 - `gui-linux`：apt 安装 `libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev xvfb dpkg-dev rpm`；`xvfb-run -a go test ./internal/gui -race`；`make build-gui GUI_OS=linux` + `build-deb.sh` + `build-rpm.sh`；安装 deb → `zz-gui --version` → 覆盖安装 → 卸载；上传 `.deb`/`.rpm`/`.tar.gz`。
 - `gui-windows`：运行 GUI 测试；安装 MinGW 与 Inno Setup 6；`build.ps1` 产出 setup/exe；有签名 secrets 时执行 Authenticode；静默安装两次（覆盖）→ `--version` → 静默卸载并检查残留；上传两者。
@@ -338,12 +344,25 @@ UI 自动化截图/视频放 `test-results/<date>/ui-<platform>/`，与 `docs/zz
 
 | ID | 级别 | 构造/步骤 | 期望 | 状态 |
 | --- | --- | --- | --- | --- |
-| OPS-001 | P0 | `/login` + 首次 `/totp/setup` + `totpcode` 登录 | 登录成功；15 分钟空闲失效 | A（console 单测）/M |
-| OPS-002 | P0 | 新建/编辑/停用/删除通道，预检三分支 | 已放行可保存；端口可一键提升；IP 超 cap 明确提示上机改 | A（console 单测） |
-| OPS-003 | P1 | 云登记、agent 探测、详情页 | 15s 内显示在线/版本/指纹；离线有原因 | M |
-| OPS-004 | P1 | 控制台出包并下载 `/package/{token}` | 24h 一次性 token；第二次访问失败；包内 8 件齐全 | A/M |
-| OPS-005 | P1 | 连接/审计页 | 每次 ConnStart/ConnEnd 有记录；按用户/通道/结果可查 | M |
+| OPS-001 | P0 | `/login` + 首次 `/totp/setup` + `totpcode` 登录 | 登录成功；15 分钟空闲失效 | A（console 单测 + `e2e/console/01-auth`；空闲失效仍为 console 单测） |
+| OPS-002 | P0 | 新建/编辑/停用/删除通道，预检三分支 | 已放行可保存；端口可一键提升；IP 超 cap 明确提示上机改 | A（console 单测 + `e2e/console/03/04/05`） |
+| OPS-003 | P1 | 云登记、agent 探测、详情页 | 15s 内显示在线/版本/指纹；离线有原因 | A/M（登记/详情页 A：`08/09`；真实 agent 自动上线仍 M） |
+| OPS-004 | P1 | 控制台出包并下载 `/package/{token}` | 24h 一次性 token；第二次访问失败；包内 8 件齐全 | A（`e2e/console/09-agent-package` 验证一次性与 gzip；包内 8 件仍由 selftest 覆盖） |
+| OPS-005 | P1 | 连接/审计页 | 每次 ConnStart/ConnEnd 有记录；按用户/通道/结果可查 | A/M（页面/筛选/CSV/留痕 A：`10-logs`；真实 ConnStart/End 记录仍由 Docker 自测产生） |
 | OPS-006 | P1 | 控制台踢会话/踢通道 | 存量连接立即断开；新连接按规则拒绝 | M/R（客户端推送缺口） |
+
+浏览器级自动化入口（真实 `zz` 二进制 + 临时 SQLite + Chromium，90 个用例）：
+
+```bash
+make test-ui-console
+```
+
+测试代码在 `e2e/console/`，每轮自动 `init`、CLI 播种、绑定管理员 TOTP；截图/HTML 报告/失败 trace/服务端日志写入 `test-results/<date>/ui-console/`。它发现并修复了两个只在浏览器表单路径出现的缺陷：
+
+- 授权矩阵复选框 `value` 用了 `{{$.ID}}`（根数据而非当前组），浏览器一次勾选会误改所有组；
+- 用户组/个人授权表单字段名是 `group`/`channel`，后端只读 `groups`/`channels`，点击保存只闪成功但不落库。
+
+两处均补了 Go 断言/兼容读取，防止回归。
 
 ### 9.6 员工端 GUI
 
@@ -357,7 +376,7 @@ UI 自动化截图/视频放 `test-results/<date>/ui-<platform>/`，与 `docs/zz
 | GUI-006 | P1 | 强制下线事件 | 停监听、回登录页、显示原因 | R（服务端不发 FORCE_LOGOUT） |
 | GUI-007 | P1 | 服务端通道列表变化 | 卡片自动增删/状态更新 | R（无 CHANNELS_CHANGED/周期刷新） |
 | GUI-008 | P1 | 诊断导出 | 生成包含版本/服务器/通道/最近日志的包，脱敏 | A |
-| GUI-009 | P1 | 关闭窗口/托盘 | 关闭隐藏到托盘；托盘退出真正退出 | A |
+| GUI-009 | P1 | 关闭窗口/托盘 | 关闭隐藏到托盘；托盘退出真正退出 | A（托盘状态图标）/M（关闭隐藏、托盘退出仍靠 L3 手工验证） |
 | GUI-010 | P1 | 设置持久化 | 服务器/pin/用户名/端口范围/刷新间隔重启后保留 | A |
 | GUI-011 | P0 | 打包后启动 `.app`/`.exe` | 应用启动、登录、设备登记、通道连接 | M（L3） |
 | GUI-012 | P1 | 打包后升级/重启 | 保留 state，不重复登记设备 | M（L3） |

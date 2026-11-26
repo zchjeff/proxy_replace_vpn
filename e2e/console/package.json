@@ -1,0 +1,13 @@
+{
+  "name": "zz-console-e2e",
+  "private": true,
+  "version": "0.0.0",
+  "description": "ZZ 控制台浏览器级 UI 自动化(S1–S11)",
+  "scripts": {
+    "test": "playwright test",
+    "report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}

@@ -9,7 +9,7 @@ DOCKER_COMPOSE ?= docker compose
 DOCKER_GOARCH ?= $(or $(shell docker info --format '{{.Architecture}}' 2>/dev/null | sed 's/aarch64/arm64/;s/x86_64/amd64/'),arm64)
 LDFLAGS := -s -w -X zz/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build-server build-agent build-client build-gui test test-gui test-e2e lint fyne-tool clean \
+.PHONY: build-server build-agent build-client build-gui test test-gui test-ui test-ui-console test-e2e lint fyne-tool clean \
 	package-linux package-windows package-macos \
 	docker-build docker-up docker-down docker-test docker-logs docker-local-bin docker-build-local docker-test-local
 
@@ -65,6 +65,15 @@ test:
 # GUI 自动化 UI 测试(Fyne test driver,离屏运行;须在目标平台原生跑,需 cgo)
 test-gui:
 	$(GO) test ./internal/gui -race -count=1
+
+# 控制台浏览器级 UI 测试(S1–S11):真实 zz 服务端 + Playwright Chromium。
+# 首次运行会自动 npm ci;截图/报告/服务端日志在 test-results/<日期>/ui-console/。
+test-ui-console:
+	@cd e2e/console && { [ -d node_modules/@playwright/test ] || npm ci; }
+	@node e2e/console/run.js
+
+# 全量 UI:控制台 E2E + GUI 离屏自动化
+test-ui: test-ui-console test-gui
 
 # Docker 联合测试:server + agent-a/b + backend-a/b,再用真 clientcore 跑双云 TCP/UDP。
 docker-build:

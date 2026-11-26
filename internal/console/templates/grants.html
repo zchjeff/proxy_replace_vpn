@@ -11,10 +11,11 @@
         </thead>
         <tbody>
         {{range .Matrix}}
+          {{$gid := .ID}}
           <tr>
             <td><b>{{.Name}}</b><div class="hint">{{join .Members ", "}}</div></td>
             {{range $i, $cell := .Cells}}
-            <td><input type="checkbox" name="cell" value="{{$.ID}}|{{$cell.ChannelRowID}}" {{if $cell.Checked}}checked{{end}}></td>
+            <td><input type="checkbox" name="cell" value="{{$gid}}|{{$cell.ChannelRowID}}" {{if $cell.Checked}}checked{{end}}></td>
             {{end}}
           </tr>
         {{else}}

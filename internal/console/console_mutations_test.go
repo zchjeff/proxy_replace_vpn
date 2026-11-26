@@ -42,7 +42,7 @@ func TestConsoleAdminMutations(t *testing.T) {
 	// 用户入组 / 离组。
 	bobID, _ := st.UpsertUser(ctx, "bob", "hash")
 	postWith(t, ts, sess, "/users/groups", map[string][]string{
-		"name": {"bob"}, "groups": {"dev"},
+		"name": {"bob"}, "group": {"dev"},
 	})
 	if groups, _ := st.UserGroupNames(ctx, bobID); len(groups) != 1 || groups[0] != "dev" {
 		t.Fatalf("入组未生效: %v", groups)
@@ -54,7 +54,7 @@ func TestConsoleAdminMutations(t *testing.T) {
 
 	// 个人授权(优先于组)。
 	postWith(t, ts, sess, "/users/grants", map[string][]string{
-		"name": {"bob"}, "channels": {"ch-a-01"},
+		"name": {"bob"}, "channel": {"ch-a-01"},
 	})
 	if ok, _ := st.UserHasGrant(ctx, bobID, "ch-a-01"); !ok {
 		t.Fatal("个人授权未生效")

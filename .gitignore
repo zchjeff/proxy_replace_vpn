@@ -9,3 +9,7 @@ dist/
 
 # 本机构建产物
 /zz-gui
+
+# UI 自动化产物
+/test-results/
+/e2e/console/node_modules/

@@ -6,6 +6,7 @@ package console
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -591,6 +592,20 @@ func TestGrantWorkflowRoundtrip(t *testing.T) {
 	}
 	if id1 != id2 {
 		t.Fatalf("UpsertGroup 冲突路径返回陈旧 id: %d != %d", id1, id2)
+	}
+
+	// 渲染出的矩阵单元格必须带真实组 id;否则浏览器提交的 value 全是 "|row",
+	// 一次勾选会误改所有组(浏览器 E2E 发现)。
+	req, _ := http.NewRequest("GET", ts.URL+"/grants", nil)
+	req.AddCookie(sess)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(page), fmt.Sprintf(`value="%d|`, id1)) {
+		t.Fatalf("授权矩阵复选框缺少组 id %d: %s", id1, page)
 	}
 
 	// 授权 → 真正入库

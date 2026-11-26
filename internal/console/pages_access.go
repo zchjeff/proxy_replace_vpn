@@ -231,7 +231,12 @@ func (c *Console) doUserGroups(w http.ResponseWriter, r *http.Request, user stri
 	}
 	groups, _ := c.st.ListGroups(ctx)
 	want := map[string]bool{}
-	for _, n := range r.Form["groups"] {
+	// 模板字段名是 group(与 /users/groups 表单一致);兼容旧脚本提交 groups。
+	names := r.Form["group"]
+	if len(names) == 0 {
+		names = r.Form["groups"]
+	}
+	for _, n := range names {
 		want[n] = true
 	}
 	for _, g := range groups {
@@ -261,7 +266,12 @@ func (c *Console) doUserGrants(w http.ResponseWriter, r *http.Request, user stri
 	}
 	channels, _ := c.st.ListChannels(ctx)
 	want := map[string]bool{}
-	for _, cid := range r.Form["channels"] {
+	// 模板字段名是 channel;兼容旧脚本提交 channels。
+	ids := r.Form["channel"]
+	if len(ids) == 0 {
+		ids = r.Form["channels"]
+	}
+	for _, cid := range ids {
 		want[cid] = true
 	}
 	cur, _ := c.st.ListUserGrants(ctx, u.ID)
