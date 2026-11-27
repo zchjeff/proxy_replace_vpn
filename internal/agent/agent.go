@@ -275,6 +275,13 @@ func (a *Agent) handleControl(ctx context.Context, tun *tunnel, s transport.Stre
 		var req proto.UDPClose
 		_ = env.Decode(&req)
 		a.closeUDPSession(tun, req.SID)
+	case proto.TypeTestTarget:
+		var req proto.TestTargetReq
+		if err := env.Decode(&req); err != nil {
+			a.reply(s, env, proto.TypeTestTargetResp, proto.TestTargetResp{ID: req.ID, ChannelID: req.ChannelID, Msg: err.Error()})
+			return false
+		}
+		a.handleTestTarget(tun, s, env, &req)
 	default:
 		a.logger.Warn("unknown control message", "type", env.Type, "key", tun.key)
 	}

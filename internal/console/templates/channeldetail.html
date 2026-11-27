@@ -5,6 +5,7 @@
 <div class="row" style="margin-bottom:16px">
   <a class="btn" href="/channels">返回列表</a>
   <a class="btn" href="/channels/edit?cid={{.Ch.ChannelID}}">编辑</a>
+  <form class="inline" method="post" action="/channels/test"><input type="hidden" name="channel_id" value="{{.Ch.ChannelID}}"><button class="btn" type="submit" title="经隧道让 agent 对目标做一次真实校验/拨号">连接测试</button></form>
   <form class="inline" method="post" action="/channels/toggle"><input type="hidden" name="channel_id" value="{{.Ch.ChannelID}}"><button class="btn" type="submit">{{if .Ch.Enabled}}停用{{else}}启用{{end}}</button></form>
   <form class="inline" method="post" action="/rebuild/{{.Ch.CloudID}}"><button class="btn" type="submit">重新下发</button></form>
   <a class="btn danger" href="/channels/delete/{{.Ch.ChannelID}}">删除通道</a>

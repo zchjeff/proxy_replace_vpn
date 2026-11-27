@@ -25,6 +25,15 @@ test('云登记表展示种子云、cap、allowed 与通道计数', async ({ pag
   await shot(page, 'S11-clouds');
 });
 
+test('云连接测试:无 agent 时报 E3001 离线', async ({ page }) => {
+  await goto(page, '/clouds', '云登记表');
+  const row = page.locator('tr').filter({ hasText: '演示云' });
+  await row.locator('form[action="/clouds/test"] button').click();
+  await expect(page).toHaveURL(/\/clouds$/);
+  await expectFlash(page, /连接测试失败:云 cloud1 E3001 该云隧道不可用/);
+  await shot(page, 'S11-cloud-connect-test');
+});
+
 test('云标识不合法被拒', async ({ page }) => {
   await register(page, { id: 'Bad_ID', display: '坏云', cap: '192.168.0.0/16' });
   await expect(page).toHaveURL(/\/clouds$/);

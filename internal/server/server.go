@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -160,6 +161,31 @@ func (srv *Server) Run(ctx context.Context) error {
 			KickUser:             srv.KickUser,
 			NotifyChannelRemoved: srv.NotifyChannelRemoved,
 			SystemMetrics:        srv.SystemMetrics,
+			TestChannel: func(ctx context.Context, channelID string) (console.TestResult, error) {
+				resp, err := srv.tunnels.TestChannel(ctx, channelID)
+				if err != nil {
+					var pe *proto.Error
+					if errors.As(err, &pe) {
+						return console.TestResult{OK: false, Code: pe.Code, Msg: fmt.Sprintf("E%d %s:%s", pe.Code, proto.ErrText(pe.Code), pe.Msg)}, nil
+					}
+					return console.TestResult{OK: false, Code: proto.E3001, Msg: err.Error()}, nil
+				}
+				if !resp.OK {
+					return console.TestResult{OK: false, Code: resp.Code, Msg: fmt.Sprintf("E%d %s", resp.Code, resp.Msg)}, nil
+				}
+				return console.TestResult{OK: true, Msg: resp.Msg, RTTms: resp.RTTms}, nil
+			},
+			TestCloud: func(ctx context.Context, cloudID string) (console.TestResult, error) {
+				rtt, err := srv.tunnels.TestCloud(ctx, cloudID)
+				if err != nil {
+					var pe *proto.Error
+					if errors.As(err, &pe) {
+						return console.TestResult{OK: false, Code: pe.Code, Msg: fmt.Sprintf("E%d %s:%s", pe.Code, proto.ErrText(pe.Code), pe.Msg)}, nil
+					}
+					return console.TestResult{OK: false, Code: proto.E3001, Msg: err.Error()}, nil
+				}
+				return console.TestResult{OK: true, RTTms: rtt}, nil
+			},
 		}, srv.cfg.Notify, srv.cfg.Console.PackageDir, srv.cfg.AgentImage, srv.log)
 		if err != nil {
 			return err

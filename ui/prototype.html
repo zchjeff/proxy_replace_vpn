@@ -403,6 +403,7 @@
         <li>状态只有四种：正常 / 下发中 / 配置漂移（agent 实际配置 ≠ 通道表）/ 停用。漂移判断靠定时拉取 agent 状态 diff，不靠人看。</li>
         <li>整行可点进详情；列表本身不做编辑，避免误改线上通道。</li>
         <li>YAML 导入 → 先出"差异预览 + 校验结果"，确认后才落库，不直接写。</li>
+        <li><b>连接测试</b>（入口：详情页与列表操作列）：ZZ 经隧道让 agent 对通道目标做一次与业务链路一致的校验/拨号——TCP 真实拨号并测 RTT；UDP 只校验白名单（拨不出「监听不存在」）。结果语义与业务同源：E3001 隧道离线 / E2010 无配置 / E2002 通道未下发 / E3002 目标越白名单 / E3003 后端无监听。</li>
       </ol>
       <h3>需要你拍板</h3>
       <ul>
@@ -501,7 +502,7 @@
         <div class="appbody">
           <div class="pagehead">
             <div><h4>a-prod-mysql-ro <span class="chip a">A 云</span> <span class="st ok">正常</span></h4><p><code>ch-a-01</code> → rds1:3306 · 经 A agent · tcp</p></div>
-            <div class="ph-r"><button class="btn sm">编辑</button><button class="btn sm">停用</button><button class="btn sm danger" data-go="s-del">删除通道</button></div>
+            <div class="ph-r"><button class="btn sm">编辑</button><button class="btn sm" data-toast="连接测试通过:ch-a-01 → rds1:3306 可达,RTT 12 ms">连接测试</button><button class="btn sm">停用</button><button class="btn sm danger" data-go="s-del">删除通道</button></div>
           </div>
           <div class="kv2" style="margin-bottom:12px">
             <div><dt>创建</dt><dd>ops-liu · 2026-09-03</dd></div>
@@ -1266,10 +1267,10 @@ cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -
           <div class="card">
             <h4>已登记云 <span>A / B 只是最早两行</span></h4>
             <table class="tbl">
-              <tr><th>标识</th><th>显示名</th><th>阿里云账号</th><th>网段 cap（allowed）</th><th>agent</th><th>通道</th></tr>
-              <tr><td><code>a</code></td><td>阿里云①</td><td>acct-88***21</td><td><code>192.168.0.0/16</code><span style="display:block;font-size:10.5px;color:#9aa1ab">allowed 192.168.11.0/24</span></td><td>zz-a-01 <span class="st ok">已连接</span></td><td>5</td></tr>
-              <tr><td><code>b</code></td><td>阿里云②</td><td>acct-88***47</td><td><code>192.168.0.0/16</code><span style="display:block;font-size:10.5px;color:#9aa1ab">allowed 192.168.20.0/24</span></td><td>zz-b-01 <span class="st ok">已连接</span></td><td>4</td></tr>
-              <tr id="reg-row-c" style="display:none"><td><code>c</code></td><td>阿里云③</td><td>acct-90***13</td><td><code>192.168.0.0/16</code><span style="display:block;font-size:10.5px;color:#9aa1ab">allowed 192.168.30.0/24</span></td><td>zz-c-01 <span class="st warn">等待上线</span></td><td>0</td></tr>
+              <tr><th>标识</th><th>显示名</th><th>阿里云账号</th><th>网段 cap（allowed）</th><th>agent</th><th>通道</th><th>操作</th></tr>
+              <tr><td><code>a</code></td><td>阿里云①</td><td>acct-88***21</td><td><code>192.168.0.0/16</code><span style="display:block;font-size:10.5px;color:#9aa1ab">allowed 192.168.11.0/24</span></td><td>zz-a-01 <span class="st ok">已连接</span></td><td>5</td><td><button class="btn sm" data-toast="连接测试通过:云 a 隧道在线,RTT 6 ms">连接测试</button></td></tr>
+              <tr><td><code>b</code></td><td>阿里云②</td><td>acct-88***47</td><td><code>192.168.0.0/16</code><span style="display:block;font-size:10.5px;color:#9aa1ab">allowed 192.168.20.0/24</span></td><td>zz-b-01 <span class="st ok">已连接</span></td><td>4</td><td><button class="btn sm" data-toast="连接测试通过:云 b 隧道在线,RTT 8 ms">连接测试</button></td></tr>
+              <tr id="reg-row-c" style="display:none"><td><code>c</code></td><td>阿里云③</td><td>acct-90***13</td><td><code>192.168.0.0/16</code><span style="display:block;font-size:10.5px;color:#9aa1ab">allowed 192.168.30.0/24</span></td><td>zz-c-01 <span class="st warn">等待上线</span></td><td>0</td><td><button class="btn sm" data-toast="连接测试失败:云 c E3001 该云隧道不可用,正在自动重连（尚未上线）">连接测试</button></td></tr>
             </table>
             <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">登记一行只是加数据：S10 的下拉里立刻能选到 <code>c</code>，新建通道时前缀 <code>c-</code>、<code>channel_id</code> 自动 <code>ch-c-01</code>。ZZ 与客户端都不发版。</p>
           </div>
@@ -1305,6 +1306,7 @@ cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -
         <li>登记只写一行数据；<b>证书、私钥、指纹在出物料时才生成</b>，所以这一步不会多出任何密钥。</li>
         <li>登记后回 S10 出物料、装到 C 的 ECS（镜像先 make build-agent-image && make push-agent-image），ZZ 拨号命中即自动上线——中间不需要人再点「激活」。</li>
         <li>标识即前缀：登记时定下 <code>c</code>，通道名就必须以 <code>c-</code> 开头，这是外键约束，不是命名建议。</li>
+        <li>行内「连接测试」= 对该云隧道 ping 一次，测在线与 RTT（离线报 E3001）；通道级连接测试在通道/详情页，语义与业务链路同源（TCP 真实拨号测 RTT；UDP 只校验白名单）。</li>
       </ol>
       <h3>已定</h3>
       <ul>

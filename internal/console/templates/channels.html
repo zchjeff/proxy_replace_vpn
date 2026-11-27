@@ -42,6 +42,7 @@
       <td class="nowrap">
         <a class="btn sm" href="/channel/{{.Ch.ChannelID}}">详情</a>
         <a class="btn sm" href="/channels/edit?cid={{.Ch.ChannelID}}">编辑</a>
+        <form class="inline" method="post" action="/channels/test"><input type="hidden" name="channel_id" value="{{.Ch.ChannelID}}"><button class="btn sm" type="submit" title="经隧道让 agent 对目标做一次真实校验/拨号">连接测试</button></form>
         <form class="inline" method="post" action="/channels/toggle"><input type="hidden" name="channel_id" value="{{.Ch.ChannelID}}"><button class="btn sm" type="submit">{{if .Ch.Enabled}}停用{{else}}启用{{end}}</button></form>
         <a class="btn sm danger" href="/channels/delete/{{.Ch.ChannelID}}">删除</a>
       </td>

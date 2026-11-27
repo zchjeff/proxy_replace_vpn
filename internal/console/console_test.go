@@ -24,6 +24,10 @@ import (
 )
 
 func newTestConsole(t *testing.T) (*Console, *store.Store, string, string) {
+	return newTestConsoleWithHooks(t, Hooks{})
+}
+
+func newTestConsoleWithHooks(t *testing.T, hooks Hooks) (*Console, *store.Store, string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	sg, err := signer.Init(dir)
@@ -56,7 +60,7 @@ func newTestConsole(t *testing.T) (*Console, *store.Store, string, string) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	c, err := New(st, sg, Hooks{}, notify.New(""), t.TempDir(), "", nil)
+	c, err := New(st, sg, hooks, notify.New(""), t.TempDir(), "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -724,6 +728,104 @@ func TestAgentMetaSave(t *testing.T) {
 		if cl.ID == "a" && cl.Endpoint != "10.9.9.9:8443" {
 			t.Fatalf("非法 endpoint 不应生效: %+v", cl)
 		}
+	}
+}
+
+// 连接测试入口:云登记行 ping 一次;通道经 agent 对目标真实校验/拨号。
+func TestConnectTestEntryPoints(t *testing.T) {
+	c, st, user, pass := newTestConsoleWithHooks(t, Hooks{
+		TestChannel: func(ctx context.Context, channelID string) (TestResult, error) {
+			if channelID == "ch-a-01" {
+				return TestResult{OK: true, RTTms: 12}, nil
+			}
+			return TestResult{OK: false, Code: 3002, Msg: "E3002 目标不在白名单内,已被 agent 拒绝:10.99.0.5:3306"}, nil
+		},
+		TestCloud: func(ctx context.Context, cloudID string) (TestResult, error) {
+			return TestResult{OK: true, RTTms: 6}, nil
+		},
+	})
+	ts := httptest.NewServer(c.Handler())
+	defer ts.Close()
+	sess := login(t, ts, user, pass)
+
+	flashOf := func(resp *http.Response) string {
+		t.Helper()
+		raw := ""
+		for _, h := range resp.Header.Values("Set-Cookie") {
+			if strings.HasPrefix(h, "zzflash=") {
+				raw = strings.SplitN(strings.SplitN(h, ";", 2)[0], "=", 2)[1]
+			}
+		}
+		if raw == "" {
+			t.Fatal("响应未写 flash cookie")
+		}
+		v, err := url.QueryUnescape(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	// 通道级:通过(TCP 拨号测 RTT)
+	resp := postWith(t, ts, sess, "/channels/test", map[string][]string{"channel_id": {"ch-a-01"}})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("通道连接测试应 303: %d", resp.StatusCode)
+	}
+	if msg := flashOf(resp); !strings.Contains(msg, "连接测试通过") || !strings.Contains(msg, "RTT 12 ms") {
+		t.Fatalf("通道通过文案不符: %q", msg)
+	}
+	// 通道级:失败(E3002)——先补一条会越界的通道
+	if err := st.UpsertChannel(context.Background(), &store.Channel{
+		ChannelID: "ch-a-02", CloudID: "a", Name: "a-OOB", Proto: "tcp",
+		Target: "10.99.0.5:3306", MaxSessions: 4, IdleTimeoutS: 1800, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp = postWith(t, ts, sess, "/channels/test", map[string][]string{"channel_id": {"ch-a-02"}})
+	if msg := flashOf(resp); !strings.Contains(msg, "连接测试失败") || !strings.Contains(msg, "E3002") {
+		t.Fatalf("通道失败文案不符: %q", msg)
+	}
+	// 通道不存在
+	resp = postWith(t, ts, sess, "/channels/test", map[string][]string{"channel_id": {"ch-a-99"}})
+	if resp.StatusCode != http.StatusSeeOther || !strings.Contains(flashOf(resp), "通道不存在") {
+		t.Fatalf("通道不存在应回 flash: %d", resp.StatusCode)
+	}
+	// 云级:通过
+	resp = postWith(t, ts, sess, "/clouds/test", map[string][]string{"cloud": {"a"}})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("云连接测试应 303: %d", resp.StatusCode)
+	}
+	if msg := flashOf(resp); !strings.Contains(msg, "连接测试通过:云 a 隧道在线,RTT 6 ms") {
+		t.Fatalf("云通过文案不符: %q", msg)
+	}
+	// 云不存在
+	resp = postWith(t, ts, sess, "/clouds/test", map[string][]string{"cloud": {"x"}})
+	if !strings.Contains(flashOf(resp), "云不存在") {
+		t.Fatal("云不存在应回 flash")
+	}
+	// 留痕:channel.test / cloud.test
+	logs, _ := st.ListChangeLogs(context.Background(), 50)
+	var hasCh, hasCloud bool
+	for _, l := range logs {
+		if l.Action == "channel.test" && l.Target == "a" {
+			hasCh = true
+		}
+		if l.Action == "cloud.test" && l.Target == "a" {
+			hasCloud = true
+		}
+	}
+	if !hasCh || !hasCloud {
+		t.Fatalf("连接测试未留痕: channel.test=%v cloud.test=%v", hasCh, hasCloud)
+	}
+
+	// 钩子未接:明确提示而非 500
+	c2, _, _, _ := newTestConsole(t)
+	ts2 := httptest.NewServer(c2.Handler())
+	defer ts2.Close()
+	sess2 := login(t, ts2, user, pass)
+	resp = postWith(t, ts2, sess2, "/channels/test", map[string][]string{"channel_id": {"ch-a-01"}})
+	if resp.StatusCode != http.StatusSeeOther || !strings.Contains(flashOf(resp), "隧道组件不可用") {
+		t.Fatalf("钩子未接应提示不可用: %d", resp.StatusCode)
 	}
 }
 

@@ -15,10 +15,13 @@
           <td class="mono">{{join .Cloud.CapCIDRs ", "}}<div class="hint">allowed: {{.Allowed}} / ports: {{.Ports}}</div></td>
           <td>{{if .Agent}}<span class="chip {{if eq .Agent.Status "online"}}ok{{else}}warn{{end}}">{{statusText .Agent.Status}}</span><div class="hint mono">{{.AgentID}}</div>{{else}}<span class="chip warn">等待上线</span><div class="hint mono">{{.AgentID}}</div>{{end}}</td>
           <td>{{.Enabled}} 启用 / {{.Total}} 总数</td>
-          <td class="nowrap">
-            <a class="btn sm" href="/agent/{{.Cloud.ID}}">agent</a>
-            <a class="btn sm" href="/channels?cloud={{.Cloud.ID}}">通道</a>
-            <form class="inline" method="post" action="/clouds/del" onsubmit="return confirm('清理云 {{.Cloud.ID}}?标识将永久占用,且要求该云已无未删除通道。')"><input type="hidden" name="id" value="{{.Cloud.ID}}"><button class="btn sm danger" type="submit">清理</button></form>
+          <td>
+            <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center">
+              <a class="btn sm" href="/agent/{{.Cloud.ID}}">agent</a>
+              <a class="btn sm" href="/channels?cloud={{.Cloud.ID}}">通道</a>
+              <form class="inline" method="post" action="/clouds/test"><input type="hidden" name="cloud" value="{{.Cloud.ID}}"><button class="btn sm" type="submit" title="对该云隧道 ping 一次,测在线与 RTT">连接测试</button></form>
+              <form class="inline" method="post" action="/clouds/del" onsubmit="return confirm('清理云 {{.Cloud.ID}}?标识将永久占用,且要求该云已无未删除通道。')"><input type="hidden" name="id" value="{{.Cloud.ID}}"><button class="btn sm danger" type="submit">清理</button></form>
+            </div>
           </td>
         </tr>
       {{else}}<tr><td colspan="7" class="empty">还没有云。用右侧表单登记第一朵。</td></tr>{{end}}

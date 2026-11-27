@@ -736,6 +736,47 @@ func (c *Console) doChannelToggle(w http.ResponseWriter, r *http.Request, user s
 	http.Redirect(w, r, "/channel/"+cid+"?tab=config", http.StatusSeeOther)
 }
 
+// doChannelTest 通道级连接测试:经隧道让 agent 对通道目标做一次与业务
+// 链路一致的校验/拨号(TCP 真实拨号测 RTT;UDP 只校验白名单,不验证
+// 后端监听)。结果语义与业务链路同源:E3001 隧道离线 / E2010 无配置 /
+// E2002 通道未下发 / E3002 目标越白名单 / E3003 后端无监听。
+func (c *Console) doChannelTest(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	cid := formValue(r, "channel_id")
+	ch, err := c.st.GetChannel(ctx, cid)
+	if err != nil || ch == nil {
+		c.flash(w, "通道不存在")
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	back := "/channel/" + cid + "?tab=config"
+	if ref := r.Referer(); ref != "" {
+		if u, perr := url.Parse(ref); perr == nil && u.Path == "/channels" {
+			back = "/channels"
+		}
+	}
+	var msg string
+	if c.hooks.TestChannel == nil {
+		msg = "隧道组件不可用,无法测试"
+	} else if res, herr := c.hooks.TestChannel(ctx, cid); herr != nil {
+		msg = fmt.Sprintf("连接测试失败:%s:%v", cid, herr)
+	} else if res.OK && res.Msg == "" {
+		// TCP:agent 真实拨号成功;RTT 不足 1ms 时显示 <1 ms。
+		rtt := fmt.Sprintf("RTT %d ms", res.RTTms)
+		if res.RTTms <= 0 {
+			rtt = "RTT <1 ms"
+		}
+		msg = fmt.Sprintf("连接测试通过:%s 目标 %s 可达,%s", cid, ch.Target, rtt)
+	} else if res.OK {
+		msg = fmt.Sprintf("连接测试通过:%s 目标 %s 在白名单内(%s)", cid, ch.Target, res.Msg)
+	} else {
+		msg = fmt.Sprintf("连接测试失败:%s %s", cid, res.Msg)
+	}
+	_ = c.st.Log(ctx, user, "channel.test", ch.CloudID, cid+" → "+ch.Target+":"+msg)
+	c.flash(w, msg)
+	http.Redirect(w, r, back, http.StatusSeeOther)
+}
+
 func (c *Console) doDisconnect(w http.ResponseWriter, r *http.Request, user string) {
 	id, _ := strconvParseUint(formValue(r, "sid"))
 	ok := false
@@ -1149,6 +1190,34 @@ func (c *Console) doCloudDel(w http.ResponseWriter, r *http.Request, user string
 	} else {
 		c.flash(w, "云 "+id+" 已清理(软删):标识永久占用不可复用;历史日志仍按标识保留")
 	}
+	http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+}
+
+// doCloudTest 云级连接测试:对某云隧道 ping 一次,测在线与 RTT。
+func (c *Console) doCloudTest(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	id := formValue(r, "cloud")
+	if c.findCloud(ctx, id) == nil {
+		c.flash(w, "云不存在")
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	var msg string
+	if c.hooks.TestCloud == nil {
+		msg = "隧道组件不可用,无法测试"
+	} else if res, err := c.hooks.TestCloud(ctx, id); err != nil {
+		msg = fmt.Sprintf("连接测试失败:云 %s:%v", id, err)
+	} else if res.OK {
+		rtt := fmt.Sprintf("RTT %d ms", res.RTTms)
+		if res.RTTms <= 0 {
+			rtt = "RTT <1 ms"
+		}
+		msg = fmt.Sprintf("连接测试通过:云 %s 隧道在线,%s", id, rtt)
+	} else {
+		msg = fmt.Sprintf("连接测试失败:云 %s %s", id, res.Msg)
+	}
+	_ = c.st.Log(ctx, user, "cloud.test", id, msg)
+	c.flash(w, msg)
 	http.Redirect(w, r, "/clouds", http.StatusSeeOther)
 }
 

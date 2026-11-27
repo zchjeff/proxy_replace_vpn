@@ -143,6 +143,72 @@ func (a *Agent) serveData(ctx context.Context, tun *tunnel, s transport.Stream) 
 	a.logger.Info("channel close", "channel", ch.id, "rx", ss.rx.Load(), "tx", ss.tx.Load())
 }
 
+// handleTestTarget 控制台「连接测试」:按与业务链路相同的校验顺序对
+// 通道目标做一次真实校验/拨号(TCP 拨通即关并测 RTT;UDP 只校验白名单,
+// 拨不出「监听不存在」),结果按 TestTargetResp.ID 原路带回。
+// 不占会话名额、不计入业务指标。
+func (a *Agent) handleTestTarget(tun *tunnel, s transport.Stream, env *proto.Envelope, req *proto.TestTargetReq) {
+	resp := proto.TestTargetResp{ID: req.ID, ChannelID: req.ChannelID}
+	fail := func(code uint16, msg string) {
+		resp.OK, resp.Code, resp.Msg = false, code, msg
+		a.reply(s, env, proto.TypeTestTargetResp, resp)
+	}
+	pkg, allowed, _ := a.snapshot()
+	if pkg == nil {
+		fail(proto.E2010, "agent 无生效配置")
+		return
+	}
+	var ch *channelView
+	for i := range pkg.Channels {
+		c := &pkg.Channels[i]
+		if c.ChannelID == req.ChannelID {
+			ch = &channelView{id: c.ChannelID, proto: c.Proto, target: c.Target,
+				maxSess: c.MaxSessions, idleS: c.IdleTimeoutS,
+				timeFrom: c.TimeFrom, timeTo: c.TimeTo, bwKBps: c.BandwidthKBps}
+			break
+		}
+	}
+	if ch == nil {
+		fail(proto.E2002, "通道未下发(不存在或已停用)")
+		return
+	}
+	// 拨号前用当前 allowed 再校验(配置可能已轮转)
+	host, port, err := policy.ParseTarget(ch.target)
+	if err != nil || allowed == nil || allowed.CheckTarget(host, port) != nil {
+		fail(proto.E3002, "目标不在白名单内: "+ch.target)
+		go tun.sendAlarm(a.logger, proto.E3002, "test channel "+ch.id+" target out of allowed set: "+ch.target)
+		return
+	}
+	if !isIPLiteral(host) {
+		if err := resolveAndCheck(host, allowed); err != nil {
+			if errors.Is(err, errTargetOutsideAllowed) {
+				fail(proto.E3002, "解析结果不在白名单内: "+err.Error())
+				go tun.sendAlarm(a.logger, proto.E3002, "test channel "+ch.id+" resolved target rejected: "+err.Error())
+			} else {
+				// 解析失败属于后端不可达,不是白名单越界。
+				fail(proto.E3003, "域名解析失败: "+err.Error())
+			}
+			return
+		}
+	}
+	if ch.proto != "tcp" {
+		resp.OK = true
+		resp.Msg = "UDP 通道仅校验白名单,不验证后端监听"
+		a.reply(s, env, proto.TypeTestTargetResp, resp)
+		return
+	}
+	start := time.Now()
+	conn, err := net.DialTimeout("tcp", ch.target, dialBackendWait)
+	if err != nil {
+		fail(proto.E3003, "后端拨号失败: "+err.Error())
+		return
+	}
+	_ = conn.Close()
+	resp.OK = true
+	resp.RTTms = time.Since(start).Milliseconds()
+	a.reply(s, env, proto.TypeTestTargetResp, resp)
+}
+
 // splice 双向搬运,任一方向出错/空闲超时即结束。
 func splice(ss *streamSess) {
 	var wg sync.WaitGroup

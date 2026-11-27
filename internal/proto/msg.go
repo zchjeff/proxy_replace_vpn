@@ -21,10 +21,12 @@ const (
 	TypeConfigAck   = "config_ack"
 	TypeStatsReq    = "stats_req"
 	TypeStats       = "stats"
-	TypeUDPOpen     = "udp_open"
-	TypeUDPOpenResp = "udp_open_resp"
-	TypeUDPClose    = "udp_close"
-	TypeAlarm       = "alarm"
+	TypeUDPOpen      = "udp_open"
+	TypeUDPOpenResp  = "udp_open_resp"
+	TypeUDPClose     = "udp_close"
+	TypeTestTarget   = "test_target"      // 控制台连接测试:让 agent 对通道目标做一次真实校验/拨号
+	TypeTestTargetResp = "test_target_resp" // 连接测试结果
+	TypeAlarm        = "alarm"
 )
 
 // ---- 客户端 ↔ ZZ 载荷 ----
@@ -153,6 +155,23 @@ type UDPOpenResp struct {
 // UDPClose 显式关闭 UDP 会话。
 type UDPClose struct {
 	SID uint32 `json:"sid"`
+}
+
+// TestTargetReq 连接测试请求(id 由 ZZ 分配,应答按 id 关联)。
+type TestTargetReq struct {
+	ID        uint64 `json:"id"`
+	ChannelID string `json:"channel_id"`
+}
+
+// TestTargetResp 连接测试结果:agent 对通道目标做一次与业务链路一致的
+// 校验/拨号(TCP 真实拨号并测 RTT;UDP 只校验白名单,无法验证监听)。
+type TestTargetResp struct {
+	ID        uint64 `json:"id"`
+	ChannelID string `json:"channel_id"`
+	OK        bool   `json:"ok"`
+	Code      uint16 `json:"code,omitempty"`
+	Msg       string `json:"msg,omitempty"`
+	RTTms     int64  `json:"rtt_ms,omitempty"`
 }
 
 // Alarm agent 侧告警(如整包拒绝、目标越界),ZZ 转 notify。

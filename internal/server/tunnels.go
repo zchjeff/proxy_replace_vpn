@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"zz/internal/notify"
@@ -27,6 +28,7 @@ const (
 	pingMaxFail = 3
 	udpCallWait = 5 * time.Second
 	pushWait    = 8 * time.Second
+	testCallWait = 8 * time.Second // 连接测试等 agent 应答
 )
 
 // backoffs 是断线重连退避序列。
@@ -83,6 +85,9 @@ type agentTunnel struct {
 	pendMu      sync.Mutex
 	pendingUDP  map[uint32]chan *proto.UDPOpenResp
 	pendingPong map[uint64]pongWaiter
+	pendingTest map[uint64]chan *proto.TestTargetResp
+	nextTest    atomic.Uint64 // 连接测试请求 id 分配
+	pingSeq     atomic.Uint64 // ping seq 分配(心跳与 pingOnce 共用,避免撞 pendingPong 键)
 	pendingCfg  chan *proto.ConfigAck
 	closeOnce   sync.Once
 	closeCh     chan struct{}
@@ -320,6 +325,7 @@ func (m *TunnelMgr) attach(ag store.Agent, conn transport.Conn) *agentTunnel {
 		mgr: m, agent: ag, conn: conn, ctrl: ctrl,
 		pendingUDP:  make(map[uint32]chan *proto.UDPOpenResp),
 		pendingPong: make(map[uint64]pongWaiter),
+		pendingTest: make(map[uint64]chan *proto.TestTargetResp),
 		pendingCfg:  make(chan *proto.ConfigAck, 1),
 		closeCh:     make(chan struct{}),
 	}
@@ -461,6 +467,19 @@ func (t *agentTunnel) readLoop(ctx context.Context) {
 				t.statMu.Unlock()
 				close(w.ch)
 			}
+		case proto.TypeTestTargetResp:
+			var resp proto.TestTargetResp
+			if err := env.Decode(&resp); err == nil {
+				t.pendMu.Lock()
+				if ch := t.pendingTest[resp.ID]; ch != nil {
+					delete(t.pendingTest, resp.ID)
+					select {
+					case ch <- &resp:
+					default:
+					}
+				}
+				t.pendMu.Unlock()
+			}
 		case proto.TypeAlarm:
 			var alarm proto.Alarm
 			_ = env.Decode(&alarm)
@@ -508,9 +527,9 @@ func (t *agentTunnel) returnPump(ctx context.Context) {
 	}
 }
 
-// pingLoop 10s 心跳,连续 3 次无回应判死。
+// pingLoop 10s 心跳,连续 3 次无回应判死。seq 与 pingOnce 共用
+// t.pingSeq,避免与手动 ping 撞 pendingPong 键。
 func (t *agentTunnel) pingLoop(ctx context.Context) {
-	seq := uint64(0)
 	fails := 0
 	ticker := time.NewTicker(pingEvery)
 	defer ticker.Stop()
@@ -522,7 +541,7 @@ func (t *agentTunnel) pingLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		seq++
+		seq := t.pingSeq.Add(1)
 		resp := make(chan struct{}, 1)
 		env := proto.NewEnvelope(proto.TypePing, proto.Ping{SentAt: time.Now().UnixMilli()})
 		env.Seq = seq
@@ -664,6 +683,75 @@ func (t *agentTunnel) sendUDPClose(agentSid uint32) {
 	_ = t.ctrl.SetWriteDeadline(time.Time{})
 }
 
+// sendTestTarget 让 agent 对某通道目标做一次连接测试并等应答。
+func (t *agentTunnel) sendTestTarget(channelID string) (proto.TestTargetResp, error) {
+	id := t.nextTest.Add(1)
+	ch := make(chan *proto.TestTargetResp, 1)
+	t.pendMu.Lock()
+	t.pendingTest[id] = ch
+	t.pendMu.Unlock()
+	t.ctrlMu.Lock()
+	_ = t.ctrl.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	err := proto.WriteControlFrame(t.ctrl, proto.NewEnvelope(proto.TypeTestTarget, proto.TestTargetReq{
+		ID: id, ChannelID: channelID,
+	}))
+	_ = t.ctrl.SetWriteDeadline(time.Time{})
+	t.ctrlMu.Unlock()
+	if err != nil {
+		t.pendMu.Lock()
+		delete(t.pendingTest, id)
+		t.pendMu.Unlock()
+		return proto.TestTargetResp{}, &proto.Error{Code: proto.E3001, Msg: err.Error()}
+	}
+	select {
+	case resp := <-ch:
+		return *resp, nil
+	case <-time.After(testCallWait):
+		t.pendMu.Lock()
+		delete(t.pendingTest, id)
+		t.pendMu.Unlock()
+		return proto.TestTargetResp{}, &proto.Error{Code: proto.E3001, Msg: "agent 连接测试应答超时"}
+	case <-t.closeCh:
+		return proto.TestTargetResp{}, &proto.Error{Code: proto.E3001, Msg: "隧道已断开"}
+	}
+}
+
+// pingOnce 手动 ping 一次并返回 RTT(控制台云级连接测试)。
+func (t *agentTunnel) pingOnce() (int64, error) {
+	seq := t.pingSeq.Add(1)
+	resp := make(chan struct{}, 1)
+	sentAt := time.Now()
+	env := proto.NewEnvelope(proto.TypePing, proto.Ping{SentAt: sentAt.UnixMilli()})
+	env.Seq = seq
+	t.pendMu.Lock()
+	t.pendingPong[seq] = pongWaiter{ch: resp, sentAt: sentAt}
+	t.pendMu.Unlock()
+	t.ctrlMu.Lock()
+	_ = t.ctrl.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	err := proto.WriteControlFrame(t.ctrl, env)
+	_ = t.ctrl.SetWriteDeadline(time.Time{})
+	t.ctrlMu.Unlock()
+	if err != nil {
+		t.pendMu.Lock()
+		delete(t.pendingPong, seq)
+		t.pendMu.Unlock()
+		return 0, &proto.Error{Code: proto.E3001, Msg: err.Error()}
+	}
+	defer func() {
+		t.pendMu.Lock()
+		delete(t.pendingPong, seq)
+		t.pendMu.Unlock()
+	}()
+	select {
+	case <-resp:
+		return time.Since(sentAt).Milliseconds(), nil
+	case <-time.After(pingTimeout):
+		return 0, &proto.Error{Code: proto.E3001, Msg: "心跳无响应"}
+	case <-t.closeCh:
+		return 0, &proto.Error{Code: proto.E3001, Msg: "隧道已断开"}
+	}
+}
+
 // allocRoute 分配 agent 侧 sid 并登记回程路由。
 func (m *TunnelMgr) allocRoute(sess *clientSession, clientSid uint32, tun *agentTunnel) uint32 {
 	m.mu.Lock()
@@ -768,4 +856,38 @@ func (m *TunnelMgr) PushLatest(ctx context.Context, cloudID string) error {
 	case <-t.closeCh:
 		return fmt.Errorf("tunnel down during push")
 	}
+}
+
+// TestChannel 通道级连接测试:ZZ 经隧道让 agent 对通道目标做一次
+// 与业务链路一致的校验/拨号(TCP 真实拨号测 RTT;UDP 只校验白名单)。
+// 给控制台 /channels/test 用。
+func (m *TunnelMgr) TestChannel(ctx context.Context, channelID string) (proto.TestTargetResp, error) {
+	ch, err := m.st.GetChannel(ctx, channelID)
+	if err != nil {
+		return proto.TestTargetResp{}, err
+	}
+	if ch == nil {
+		return proto.TestTargetResp{}, &proto.Error{Code: proto.E2002, Msg: "通道不存在"}
+	}
+	t := m.Get(ch.CloudID)
+	if t == nil {
+		return proto.TestTargetResp{ChannelID: channelID, OK: false, Code: proto.E3001,
+			Msg: "云 " + ch.CloudID + " 隧道离线或尚未上线"}, nil
+	}
+	resp, err := t.sendTestTarget(channelID)
+	if err != nil {
+		return proto.TestTargetResp{}, err
+	}
+	resp.ChannelID = channelID
+	return resp, nil
+}
+
+// TestCloud 云级连接测试:对某云隧道 ping 一次,返回 RTT 毫秒。
+// 给控制台 /clouds/test 用。
+func (m *TunnelMgr) TestCloud(ctx context.Context, cloudID string) (int64, error) {
+	t := m.Get(cloudID)
+	if t == nil {
+		return 0, &proto.Error{Code: proto.E3001, Msg: "隧道离线或尚未上线"}
+	}
+	return t.pingOnce()
 }

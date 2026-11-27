@@ -115,3 +115,17 @@ test('详情页停用/启用通道', async ({ page }) => {
   await expectFlash(page, /已启用/);
   await shot(page, 'S5-channel-detail');
 });
+
+test('通道连接测试:列表与详情入口,无 agent 时报 E3001 离线', async ({ page }) => {
+  await goto(page, '/channels', '通道');
+  const row = page.locator('tr').filter({ hasText: 'ch-cloud1-01' });
+  await row.locator('form[action="/channels/test"] button').click();
+  await expect(page).toHaveURL(/\/channels$/);
+  await expectFlash(page, /连接测试失败:ch-cloud1-01 E3001 云 cloud1 隧道离线或尚未上线/);
+
+  await goto(page, '/channel/ch-cloud1-01?tab=config', 'cloud1-app');
+  await page.locator('form[action="/channels/test"] button').click();
+  await expect(page).toHaveURL(/\/channel\/ch-cloud1-01\?tab=config$/);
+  await expectFlash(page, /连接测试失败:ch-cloud1-01 E3001/);
+  await shot(page, 'S5-channel-connect-test');
+});

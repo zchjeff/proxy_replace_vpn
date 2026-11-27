@@ -60,6 +60,18 @@ type Hooks struct {
 	NotifyChannelRemoved func(channelID string, affected []string, wait time.Duration) (total, confirmed int)
 	// SystemMetrics 返回 ZZ 本体指标(S9;可为 nil)。
 	SystemMetrics func() SystemMetrics
+	// TestChannel 通道级连接测试:经隧道让 agent 对通道目标做一次校验/拨号(可为 nil)。
+	TestChannel func(ctx context.Context, channelID string) (TestResult, error)
+	// TestCloud 云级连接测试:对某云隧道 ping 一次(可为 nil)。
+	TestCloud func(ctx context.Context, cloudID string) (TestResult, error)
+}
+
+// TestResult 是连接测试结果(console 不依赖 proto,服务端负责转译文案)。
+type TestResult struct {
+	OK    bool
+	Code  uint16
+	Msg   string
+	RTTms int64
 }
 
 // LiveSession 是控制台展示的一条实时会话。
@@ -183,6 +195,7 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("GET /channel/{cid}/bundle", c.auth(c.channelConfigBundle))
 	mux.HandleFunc("POST /channels/toggle", c.auth(c.doChannelToggle))
 	mux.HandleFunc("POST /channels/disconnect", c.auth(c.doDisconnect))
+	mux.HandleFunc("POST /channels/test", c.auth(c.doChannelTest))
 	mux.HandleFunc("GET /channels/delete/{cid}", c.auth(c.pageChannelDelete))
 	mux.HandleFunc("POST /channels/delete/{cid}", c.auth(c.doChannelDelete))
 	mux.HandleFunc("POST /channels/del", c.auth(c.doChannelDel))
@@ -191,6 +204,7 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("GET /clouds", c.auth(c.pageClouds))
 	mux.HandleFunc("POST /clouds/new", c.auth(c.doCloudNew))
 	mux.HandleFunc("POST /clouds/del", c.auth(c.doCloudDel))
+	mux.HandleFunc("POST /clouds/test", c.auth(c.doCloudTest))
 
 	mux.HandleFunc("GET /grants", c.auth(c.pageGrants))
 	mux.HandleFunc("POST /grants/matrix", c.auth(c.doGrantMatrix))
