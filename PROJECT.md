@@ -101,7 +101,7 @@ zz client / zz server / zz agent 是同一套代码的三种角色，便于统�
 | 云标识 | `a` / `b` / `c` | 小写字母，2–8 位；同时决定通道名前缀与 `channel_id` 的 `ch-<cloud>-` 段 |
 | 显示名 | 阿里云① / 阿里云③ | 客户端与服务端展示用，可随时改 |
 | 归属 | 账号 / region / 备注 | 只给运维看 |
-| 网段 cap | `192.168.0.0/16` | 本云 VPC 网段（A / B / C 可能同段）；出物料时写进 agent 本地 `cap_cidrs`，装机后只能上机改 |
+| 网段 cap | `192.168.0.0/16` | 本云 VPC 网段（A / B / C 可能同段）；出物料时写进 agent 本地 `cap_cidrs`，登记侧后续在 agent 页云信息卡维护（扩需上机同步 agent 本地），agent 本地始终只能上机改 |
 | agent | 一个（endpoint + 指纹 + 版本 + 状态） | 本设计不做 agent 高可用，一云一 agent |
 
 每朵云一份独立配置，规则模板一致；端口不再出现在通道定义里。新增云 C 时通道前缀 `c-`、`channel_id` 自动 `ch-c-01`，其余照抄。
@@ -250,7 +250,7 @@ agent 执行 ZZ 下发的配置，因此必须防止它沦为中心端的傀儡�
 
 | 层 | 字段 | 存在哪 | 谁能改 | 换它的代价 |
 | --- | --- | --- | --- | --- |
-| 网段上限 cap | `cap_cidrs` | agent 本地 `/etc/zz/cap.yaml`（root 0600） | 只能上机改：编辑 `etc/zz/cap.yaml` 或 `docker compose exec zz-agent zz-agent agent cap set …` 后 `docker compose restart` | `scp` + `restart`，不换证书、不换 `agent_id` |
+| 网段上限 cap | `cap_cidrs` | agent 本地 `/etc/zz/cap.yaml`（root 0600） | 登记侧在 agent 页云信息卡改（allowed 的上界；扩后须同步）；agent 本地只能上机改：编辑 `etc/zz/cap.yaml` 或 `docker compose exec zz-agent zz-agent agent cap set …` 后 `docker compose restart` | `scp` + `restart`，不换证书、不换 `agent_id` |
 | 目标授权 allowed | `allowed_cidrs` / `allowed_ports` | 包内初始值 + 签名配置覆盖 | 控制台「提升白名单」+ 变更留痕 | 签名下发 + ACK，秒级 |
 | 服务通道 channel | `target` / `groups` / `limits` | ZZ 通道表（SQLite） | 控制台日常操作 | 改一行数据 + 下发 |
 
@@ -615,7 +615,7 @@ cd /opt/zz-agent-a && docker compose pull && docker compose up -d
 | 业务全拒、日志 `E2010` | 首启还没有落盘的签名配置，或配置 version 回退 |
 | 业务全拒、日志说 target 越界 | 只改了安全组没改 `allowed_ports`（或 UDP 通道只放了 TCP）；先进控制台「提升白名单」再重试 |
 | 白名单提升了还是连不通 | 安全组出方向按**后端 IP:端口**逐条放行，新后端必须单独加一条；规则顺序要先放行再加通道 |
-| 下发配置被 agent 整包拒绝，日志提 `cap_cidrs` | 有人把 cap 放进了签名配置。cap 只能上机改（编辑 `etc/zz/cap.yaml` 或 `docker compose exec`） |
+| 下发配置被 agent 整包拒绝，日志提 `cap_cidrs` | 有人把 cap 放进了签名配置；或登记侧扩了 cap 但 agent 本地未同步。登记 cap 在 agent 页云信息卡改；agent 本地 cap 上机改（编辑 `etc/zz/cap.yaml` 或 `docker compose exec`） |
 | 控制台报「配置漂移」 | 有人在 agent 上手工改了配置；手工改动会被下一次下发覆盖 |
 | 配了 UDP 通道连不通 | 安全组出方向与 `allowed_ports` 都要放行 **UDP**，缺一个就整包拒绝 |
 
@@ -724,7 +724,7 @@ stateDiagram-v2
 | agent 无配置 | 业务流被拒时给 `E2010`，指向 S9 该云的配置版本与 ACK 状态，不提示员工重装 |
 | agent 上线 | S9 必须有「等待上线」态：装完由 ZZ 拨号命中自动变「已连接」，不需要人点确认；安装物料一次性、24h 过期，界面要写明私钥已销毁 |
 | 云登记 | 所属云只能从**云登记表**下拉选；新增云走 S11 的独立入口（S9 卡片、S11 登记表两处都要能到），不得藏在命令行里；每云元数据（账号 / endpoint）在该云 agent 页维护；清理入口同样显式可见（S11 行内「清理」+ CLI `del-cloud`：前置=该云通道已全部删除，软删+标识永久占用，agent 随云清理） |
-| 白名单提升 | S4 预检必须分三种结局：「已放行可保存」/「端口不在 allowed_ports，一键提升后保存」/「IP 超出 cap，只能上机改」；提升后仍要提示「新后端还需一条安全组出方向」 |
+| 白名单提升 | S4 预检必须分三种结局：「已放行可保存」/「端口不在 allowed_ports，一键提升后保存」/「IP 超出 cap，先扩 cap：agent 页云信息卡 + 上机同步 agent 本地 `cap.yaml`」；提升后仍要提示「新后端还需一条安全组出方向」 |
 | 生成安装物料 | 在该云 agent 页填 endpoint 与白名单就能出物料，不要求登 ECS 敲命令；生成后只展示一次链接与指纹，页面不得提供「再次下载」；装机纯手动（无 install.sh），控制台不经 SSH 接触目标机 |
 | 云标签 | 标识 + 显示名由服务端下发，客户端与服务端都**不得硬编码 A / B**；新增一朵云不发客户端版本，颜色按标识自动分配 |
 | 证书轮换 | 双指纹并存：两端先同时接受新旧两张，观察 ≥24h 且旧指纹无握手后再删旧；控制台展示当前有效指纹与到期日 |

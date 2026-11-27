@@ -1163,13 +1163,94 @@ func (c *Console) doAgentMeta(w http.ResponseWriter, r *http.Request, user strin
 			return
 		}
 	}
+	// cap 编辑:登记 cap 是控制台侧上界(allowed ⊆ cap);agent 本地 cap.yaml 仍只能上机改。
+	var newCaps, capNote []string
+	var capChanged bool
+	if capRaw := formValue(r, "cap"); strings.TrimSpace(capRaw) != "" {
+		newCaps = splitList(capRaw)
+		if len(newCaps) == 0 {
+			c.flash(w, "cap 不能为空:allowed 白名单只能是它的子集")
+			http.Redirect(w, r, "/agent/"+id, http.StatusSeeOther)
+			return
+		}
+		for _, s := range newCaps {
+			if _, _, err := net.ParseCIDR(s); err != nil {
+				c.flash(w, "cap 网段不是合法 CIDR: " + s)
+				http.Redirect(w, r, "/agent/"+id, http.StatusSeeOther)
+				return
+			}
+		}
+		clouds, _ := c.st.ListClouds(ctx)
+		var cloudRow *store.Cloud
+		for i := range clouds {
+			if clouds[i].ID == id {
+				cloudRow = &clouds[i]
+				break
+			}
+		}
+		if cloudRow == nil {
+			c.flash(w, "云不存在: "+id)
+			http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+			return
+		}
+		if sameCIDRList(newCaps, cloudRow.CapCIDRs) {
+			newCaps = nil // 未变化,跳过保存
+		} else {
+			newSet, err := policy.New(newCaps, nil)
+			if err != nil {
+				c.flash(w, "cap 网段不是合法 CIDR: " + err.Error())
+				http.Redirect(w, r, "/agent/"+id, http.StatusSeeOther)
+				return
+			}
+			// 收窄校验:当前 allowed 必须仍 ⊆ 新 cap,否则先去通道页收窄白名单。
+			if cur, err := c.st.GetCloudPolicy(ctx, id); err == nil && len(cur.AllowedCIDRs) > 0 {
+				if allowed, err := policy.New(cur.AllowedCIDRs, nil); err == nil && !policy.CIDRSubset(allowed, newSet) {
+					c.flash(w, "收窄 cap 被拒:当前 allowed("+strings.Join(cur.AllowedCIDRs, ",")+")超出新 cap("+strings.Join(newCaps, ",")+");请先在通道页收窄该云白名单")
+					http.Redirect(w, r, "/agent/"+id, http.StatusSeeOther)
+					return
+				}
+			}
+			capChanged = true
+			if oldSet, err := policy.New(cloudRow.CapCIDRs, nil); err == nil && policy.CIDRSubset(newSet, oldSet) {
+				capNote = []string{"cap 已收窄为 " + strings.Join(newCaps, ",") + ";当前白名单均已在新 cap 内"}
+			} else {
+				capNote = []string{"cap 已更新为 " + strings.Join(newCaps, ",") + ";agent 本地 cap.yaml 需上机同步(docker compose exec zz-agent zz-agent agent cap set … + docker compose restart)后再扩 allowed 下发,否则会被 agent 拒收"}
+			}
+		}
+	}
 	if err := c.st.SetCloudMeta(ctx, id, account, endpoint); err != nil {
 		c.flash(w, "保存失败: "+err.Error())
 	} else {
-		_ = c.st.Log(ctx, user, "cloud.meta", id, fmt.Sprintf("account=%q endpoint=%q", account, endpoint))
-		c.flash(w, "云 "+id+" 登记信息已更新")
+		detail := fmt.Sprintf("account=%q endpoint=%q", account, endpoint)
+		if capChanged {
+			if err := c.st.SetCloudCap(ctx, id, newCaps); err != nil {
+				c.flash(w, "保存失败: "+err.Error())
+				http.Redirect(w, r, "/agent/"+id, http.StatusSeeOther)
+				return
+			}
+			detail += fmt.Sprintf(" cap=%v", newCaps)
+		}
+		_ = c.st.Log(ctx, user, "cloud.meta", id, detail)
+		msg := "云 " + id + " 登记信息已更新"
+		for _, n := range capNote {
+			msg += ";" + n
+		}
+		c.flash(w, msg)
 	}
 	http.Redirect(w, r, "/agent/"+id, http.StatusSeeOther)
+}
+
+// sameCIDRList 判断两组 CIDR 字符串(顺序敏感)是否完全一致,用于跳过无变化的 cap 保存。
+func sameCIDRList(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Console) doCloudDel(w http.ResponseWriter, r *http.Request, user string) {

@@ -692,6 +692,9 @@ func mustListClouds(t *testing.T, st *store.Store, ctx context.Context) []store.
 // agent 页的元数据编辑(承接原 /clouds 行内编辑):保存后回跳 /agent/<cloud>。
 func TestAgentMetaSave(t *testing.T) {
 	c, st, user, pass := newTestConsole(t)
+	if err := st.SetCloudCap(context.Background(), "a", []string{"10.0.0.0/8"}); err != nil {
+		t.Fatal(err)
+	}
 	ts := httptest.NewServer(c.Handler())
 	defer ts.Close()
 	sess := login(t, ts, user, pass)
@@ -728,6 +731,83 @@ func TestAgentMetaSave(t *testing.T) {
 		if cl.ID == "a" && cl.Endpoint != "10.9.9.9:8443" {
 			t.Fatalf("非法 endpoint 不应生效: %+v", cl)
 		}
+	}
+
+	flashOf := func(resp *http.Response) string {
+		t.Helper()
+		raw := ""
+		for _, h := range resp.Header.Values("Set-Cookie") {
+			if strings.HasPrefix(h, "zzflash=") {
+				raw = strings.SplitN(strings.SplitN(h, ";", 2)[0], "=", 2)[1]
+			}
+		}
+		if raw == "" {
+			t.Fatal("响应未写 flash cookie")
+		}
+		v, err := url.QueryUnescape(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	capOf := func() []string {
+		t.Helper()
+		for _, cl := range mustListClouds(t, st, context.Background()) {
+			if cl.ID == "a" {
+				return cl.CapCIDRs
+			}
+		}
+		t.Fatal("云 a 不见了")
+		return nil
+	}
+	if got := capOf(); len(got) != 1 || got[0] != "10.0.0.0/8" {
+		t.Fatalf("seed 云 a cap 应为 10.0.0.0/8: %v", got)
+	}
+	// 收窄 cap:10.10.0.0/16 ⊆ 10.0.0.0/8,且 allowed 为空 → 通过
+	resp = postWith(t, ts, sess, "/agent/a/meta", map[string][]string{
+		"account": {"aliyun-main"}, "endpoint": {"10.9.9.9:8443"}, "cap": {"10.10.0.0/16"},
+	})
+	if msg := flashOf(resp); !strings.Contains(msg, "cap 已收窄为 10.10.0.0/16") {
+		t.Fatalf("收窄 cap 文案不符: %q", msg)
+	}
+	if got := capOf(); len(got) != 1 || got[0] != "10.10.0.0/16" {
+		t.Fatalf("收窄后 cap 应为 10.10.0.0/16: %v", got)
+	}
+	// 非法 CIDR 拒绝
+	resp = postWith(t, ts, sess, "/agent/a/meta", map[string][]string{
+		"account": {"aliyun-main"}, "endpoint": {"10.9.9.9:8443"}, "cap": {"notacidr"},
+	})
+	if msg := flashOf(resp); !strings.Contains(msg, "不是合法 CIDR") {
+		t.Fatalf("非法 CIDR 文案不符: %q", msg)
+	}
+	if got := capOf(); len(got) != 1 || got[0] != "10.10.0.0/16" {
+		t.Fatalf("非法 CIDR 不应生效: %v", got)
+	}
+	// 收窄被拒:先设 allowed=10.10.0.0/24,再把 cap 收到 10.10.1.0/24(allowed ⊄ 新 cap)
+	resp = postWith(t, ts, sess, "/policy", map[string][]string{
+		"cloud": {"a"}, "cidrs": {"10.10.0.0/24"}, "ports": {"3306"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("设置 allowed 应 303: %d", resp.StatusCode)
+	}
+	resp = postWith(t, ts, sess, "/agent/a/meta", map[string][]string{
+		"account": {"aliyun-main"}, "endpoint": {"10.9.9.9:8443"}, "cap": {"10.10.1.0/24"},
+	})
+	if msg := flashOf(resp); !strings.Contains(msg, "收窄 cap 被拒") {
+		t.Fatalf("收窄被拒文案不符: %q", msg)
+	}
+	if got := capOf(); len(got) != 1 || got[0] != "10.10.0.0/16" {
+		t.Fatalf("被拒的收窄不应生效: %v", got)
+	}
+	// 扩 cap:加 192.168.0.0/16(有新增网段)→ 提示上机同步 agent 本地
+	resp = postWith(t, ts, sess, "/agent/a/meta", map[string][]string{
+		"account": {"aliyun-main"}, "endpoint": {"10.9.9.9:8443"}, "cap": {"10.10.0.0/16, 192.168.0.0/16"},
+	})
+	if msg := flashOf(resp); !strings.Contains(msg, "cap 已更新为") || !strings.Contains(msg, "上机同步") {
+		t.Fatalf("扩 cap 文案不符: %q", msg)
+	}
+	if got := capOf(); len(got) != 2 || got[0] != "10.10.0.0/16" || got[1] != "192.168.0.0/16" {
+		t.Fatalf("扩后 cap 应为两段: %v", got)
 	}
 }
 

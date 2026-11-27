@@ -350,7 +350,7 @@ UI 自动化截图/视频放 `test-results/<date>/ui-<platform>/`，与 `docs/zz
 | OPS-005 | P1 | 连接/审计页 | 每次 ConnStart/ConnEnd 有记录；按用户/通道/结果可查 | A/M（页面/筛选/CSV/留痕 A：`10-logs`；真实 ConnStart/End 记录仍由 Docker 自测产生） |
 | OPS-006 | P1 | 控制台踢会话/踢通道 | 存量连接立即断开；新连接按规则拒绝 | M/R（客户端推送缺口） |
 
-浏览器级自动化入口（真实 `zz` 二进制 + 临时 SQLite + Chromium，96 个用例）：
+浏览器级自动化入口（真实 `zz` 二进制 + 临时 SQLite + Chromium，97 个用例）：
 
 ```bash
 make test-ui-console

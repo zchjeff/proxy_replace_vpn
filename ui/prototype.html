@@ -458,7 +458,7 @@
                   <tr><td><span class="st ok">通过</span> 前缀 b- 与所属云 B 一致</td></tr>
                 </table>
                 <div class="alert" style="margin:8px 0 0;border-color:#c7d9fb;background:#f2f7ff">
-                  <div>端口不在 <code>allowed_ports</code> 里不等于要重装：<b>提升白名单 → 签名下发 → ACK</b>，秒级。只有 IP 超出 cap（<code>192.168.0.0/16</code>）才必须上机改。</div>
+                  <div>端口不在 <code>allowed_ports</code> 里不等于要重装：<b>提升白名单 → 签名下发 → ACK</b>，秒级。只有 IP 超出 cap（<code>192.168.0.0/16</code>）才需要扩 cap：agent 页云信息卡扩登记 cap + 上机同步 agent 本地 <code>cap.yaml</code>。</div>
                   <div class="tb" style="margin:8px 0 0"><button class="btn sm" data-toast="已提升 B 云 allowed_ports：5432 · 签名下发 v43 · 等 agent ACK">提升 allowed_ports</button><span style="font-size:11px;color:#9aa1ab;align-self:center">一键提升 + 变更留痕</span></div>
                 </div>
                 <div class="tb" style="margin:10px 0 0"><button class="btn pri" id="f-save">保存并下发</button><button class="btn">仅保存为草稿</button></div>
@@ -1079,7 +1079,7 @@
             <tr><td><code>E1003</code></td><td>认证失败 / 限速</td><td>稍后重试或找管理员</td></tr>
             <tr><td><code>E2002</code></td><td>本地端口被占用</td><td>自动顺延或手动换端口</td></tr>
             <tr><td><code>E2010</code></td><td>agent 侧无可用配置</td><td>看 S9 该云配置版本，等 ZZ 重新下发</td></tr>
-            <tr><td><code>E2011</code></td><td>通道配置被 agent 拒绝（目标超出 allowed / cap）</td><td>找管理员在控制台提升白名单，或上机改 cap</td></tr>
+            <tr><td><code>E2011</code></td><td>通道配置被 agent 拒绝（目标超出 allowed / cap）</td><td>找管理员在控制台提升白名单；目标超出 cap 时先扩 cap（agent 页云信息卡 + 上机同步 agent 本地 cap.yaml）</td></tr>
             <tr><td><code>E3001</code></td><td>A / B agent 不可达</td><td>看 S9 隧道状态，等 ZZ 自动重连隧道</td></tr>
           </table>
         </div>
@@ -1148,11 +1148,11 @@
           <div class="grid2">
             <div>
               <div class="card" style="padding:14px">
-                <h4>云信息 <span>云登记表只读；该云元数据在此维护</span></h4>
+                <h4>云信息 <span>显示名与标识登记后固定；其余元数据在此维护</span></h4>
                 <div class="field"><label class="lbl">显示名（登记时定）</label><input class="inp" value="阿里云①" disabled></div>
                 <div class="field"><label class="lbl">阿里云账号（可选，用于对账）</label><input class="inp" value="" placeholder="账号 / 别名"></div>
                 <div class="field"><label class="lbl">agent endpoint（公网 IP:port）</label><div class="tb" style="margin:0"><input class="inp" style="flex:1;min-width:130px" value="47.100.12.8:443"><button class="btn sm">探测可达</button></div></div>
-                <div class="field"><label class="lbl">cap（VPC 网段，只能上机改）</label><input class="inp" value="192.168.11.0/24" disabled></div>
+                <div class="field"><label class="lbl">cap（VPC 网段；allowed 只能是它的子集）</label><input class="inp" value="192.168.11.0/24" placeholder="如 192.168.11.0/24, 逗号分隔"></div>
                 <div class="tb" style="margin:8px 0 0"><button class="btn sm">保存元数据</button></div>
               </div>
               <div class="card" style="padding:14px">
@@ -1167,13 +1167,13 @@
                 <div class="tb" style="margin:10px 0 0"><button class="btn sm">重新下发</button><button class="btn sm" data-go="s-agent">升级 / 重装</button><button class="btn sm">轮换身份</button></div>
               </div>
               <div class="card" style="padding:14px">
-                <h4>白名单 <span>cap 只能上机改；allowed 由控制台维护</span></h4>
+                <h4>白名单 <span>cap 在上方云信息卡维护；allowed 由控制台维护</span></h4>
                 <table class="tbl">
                   <tr><td>cap_cidrs</td><td><code>192.168.11.0/24</code></td></tr>
                   <tr><td>allowed_cidrs</td><td><code>192.168.11.0/24</code></td></tr>
                   <tr><td>allowed_ports</td><td><code>3306, 22</code></td></tr>
                 </table>
-                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">提升走「通道」的白名单编辑；cap 上机改：编辑 <code>etc/zz/cap.yaml</code> 或 <code>docker compose exec zz-agent zz-agent agent cap set …</code>，再 <code>docker compose restart</code>。</p>
+                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">提升走「通道」的白名单编辑。agent 本地 <code>cap.yaml</code> 仍只能上机改：编辑 <code>etc/zz/cap.yaml</code> 或 <code>docker compose exec zz-agent zz-agent agent cap set …</code> 后 <code>docker compose restart</code>；扩了上方登记 cap 后，须同步扩 agent 本地，否则重新下发会被 agent 拒收。</p>
               </div>
             </div>
             <div>
@@ -1241,13 +1241,14 @@ cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -
         <li>生成结果区给<b>三段命令</b>：传物料（管理机 curl+scp）→ 起容器（目标机 tar+compose up）→ 验证（compose ps+logs）。装机纯手动，<b>无 install.sh</b>：物料解压即 compose 项目。</li>
         <li>装好后<b>无需回控制台点任何按钮</b>：ZZ 下一轮拨号（≤15s）命中即自动上线并推配置；失败退避到 5min。</li>
         <li>「探测可达」只验证 endpoint 的握手，不代表安全组已放行；未放行时先装后放行也来得及。</li>
-        <li>轮换身份、云元数据编辑（账号 / endpoint）都在本页：运行状态卡负责轮换，云信息卡负责元数据。</li>
+        <li>轮换身份、云元数据编辑（账号 / endpoint / cap）都在本页：运行状态卡负责轮换，云信息卡负责元数据。</li>
+        <li>cap 可扩可收窄：收窄要求当前 allowed 全在新 cap 内（否则先在通道页收窄白名单）；扩 cap 只改登记上界，须再上机同步 agent 本地 <code>cap.yaml</code>（<code>docker compose exec zz-agent zz-agent agent cap set …</code> + restart）后再扩 allowed 下发，否则重新下发会被 agent 拒收。</li>
       </ol>
       <h3>已定</h3>
       <ul>
         <li><b>镜像分发</b>：镜像只含二进制与容器入口（无敏感物，可公开拉），<code>make build-agent-image &amp;&amp; make push-agent-image</code> 发布；物料 = 解压即 compose 项目，compose.yaml 写死完整镜像引用；目标机首次 <code>docker login</code> 一次。</li>
         <li>升级 / 重装：换 tag 出新物料 → 覆盖解压 + <code>docker compose pull &amp;&amp; up -d</code> 滚动替换（通道短暂中断，建议低峰）；上机改过 cap 先备份 <code>etc/zz/cap.yaml</code>。</li>
-        <li>cap 上机改：编辑 <code>etc/zz/cap.yaml</code> 或 <code>docker compose exec zz-agent zz-agent agent cap set …</code> 后 <code>docker compose restart</code>（宿主不再装 zz 二进制）。</li>
+        <li>cap 两层：登记侧在 agent 页云信息卡维护（allowed ⊆ cap 的上界）；agent 本地 <code>cap.yaml</code> 始终只能上机改（编辑或 <code>docker compose exec zz-agent zz-agent agent cap set …</code> 后 <code>docker compose restart</code>，宿主不再装 zz 二进制）；扩登记 cap 后须同步扩 agent 本地，否则下发被 agent 拒收。</li>
         <li><b>SSH 远程安装已移除</b>：控制台不通过 SSH 接触目标机（root 凭据不出 ZZ）；装机命令由运维手动执行。</li>
         <li>出物料即登记为「等待上线」，装完自动上线，不需要页面上再点任何「激活」按钮。</li>
         <li><code>zz server admin package &lt;cloud&gt; --tag &lt;tag&gt;</code> 是同一条路径的 CLI 入口（批量 / 无浏览器时用），两者参数与产物必须一致。</li>
@@ -1282,7 +1283,7 @@ cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -
                 <tr><td>通道前缀</td><td>与标识一致，如 <code>c-prod-mysql</code></td></tr>
                 <tr><td>channel_id</td><td>系统分配 <code>ch-c-01</code>，不手填</td></tr>
                 <tr><td>agent_id</td><td>系统分配 <code>zz-c-01</code>，一云一台</td></tr>
-                <tr><td>网段</td><td>cap 填本云 VPC 网段（三朵云可同段 <code>192.168.0.0/16</code>），allowed 收到服务所在子网；出物料写进 agent 本地，装机后只能上机改</td></tr>
+                <tr><td>网段</td><td>cap 填本云 VPC 网段（三朵云可同段 <code>192.168.0.0/16</code>），allowed 收到服务所在子网；出物料写进 agent 本地，后续登记 cap 在 agent 页云信息卡维护，agent 本地 cap.yaml 始终只能上机改</td></tr>
                 <tr><td>删除云</td><td>先删该云全部通道（含停用未删的），再在登记行点「清理」：软删、标识永久占用、agent 随云清理；历史日志的 <code>cloud</code> 不变孤儿</td></tr>
               </table>
             </div>
@@ -1291,7 +1292,7 @@ cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -
               <div class="field" style="margin-bottom:8px"><label class="lbl">云标识 <b>*</b></label><input class="inp" value="c"></div>
               <div class="field" style="margin-bottom:8px"><label class="lbl">显示名 <b>*</b></label><input class="inp" value="阿里云③"></div>
               <div class="field" style="margin-bottom:8px"><label class="lbl">阿里云账号 <b>*</b> 与 A / B 各自独立</label><input class="inp" value="acct-90***13"></div>
-              <div class="field" style="margin-bottom:8px"><label class="lbl">本云 VPC 网段 cap <b>*</b> 写进 agent 本地，装机后只能上机改</label><input class="inp" value="192.168.0.0/16"></div>
+              <div class="field" style="margin-bottom:8px"><label class="lbl">本云 VPC 网段 cap <b>*</b> 初始值，后续在 agent 页云信息卡维护</label><input class="inp" value="192.168.0.0/16"></div>
               <div class="field" style="margin-bottom:8px"><label class="lbl">默认 endpoint <b>*</b></label><input class="inp" value="47.100.36.9:443"></div>
               <div class="tb" style="margin:10px 0 0"><button class="btn sm pri" data-reg>登记并继续</button><span style="font-size:11px;color:#9aa1ab;align-self:center" id="reg-hint">证书与私钥在出物料时才生成</span></div>
             </div>

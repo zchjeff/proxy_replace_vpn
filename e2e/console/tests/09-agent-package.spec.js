@@ -34,6 +34,21 @@ test('云信息卡保存元数据(承接 /clouds 行内编辑)', async ({ page }
   await shot(page, 'S10-agent-meta');
 });
 
+test('云信息卡可编辑 cap:扩 cap 保存 + 非法 CIDR 拒', async ({ page }) => {
+  await goto(page, '/agent/cloud1', '演示云 · agent 与安装');
+  const cap = page.locator('input[name="cap"]');
+  await expect(cap).toHaveValue('10.0.0.0/8');
+  await cap.fill('10.0.0.0/8, 192.168.0.0/16');
+  await page.click('button:has-text("保存元数据")');
+  await expectFlash(page, /cap 已更新为/);
+  await expect(cap).toHaveValue('10.0.0.0/8, 192.168.0.0/16');
+  await cap.fill('notacidr');
+  await page.click('button:has-text("保存元数据")');
+  await expectFlash(page, /不是合法 CIDR/);
+  await expect(cap).toHaveValue('10.0.0.0/8, 192.168.0.0/16');
+  await shot(page, 'S10-agent-cap');
+});
+
 test('生成安装物料:一次性链接与指纹 / manifest 展示', async ({ page }) => {
   await goto(page, '/agent/cloud1', '演示云 · agent 与安装');
   const form = page.locator('#package');

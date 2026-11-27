@@ -51,7 +51,7 @@ make docker-up / docker-logs / docker-down
 
 - 通道身份是 `channel_id`,不是端口;云是**登记表数据**,不是代码枚举——控制台与客户端都不得硬编码 a/b。
 - 方向:ZZ 主动连 agent(agent 监听 :443),agent 配置里没有 ZZ 地址。
-- 白名单两层:`cap_cidrs` 只在 agent 本地(root 上机改),签名配置里出现该字段即整包拒绝;`allowed ⊆ cap`、`target ⊆ allowed`、配置 `version` 严格递增。
+- 白名单两层:登记侧 cap 在 agent 页云信息卡维护(扩 cap 后须上机同步 agent 本地 `cap.yaml`,否则下发被 agent 拒收);agent 本地 `cap_cidrs` 仍只能上机改(root),签名配置里出现该字段即整包拒绝;`allowed ⊆ cap`、`target ⊆ allowed`、配置 `version` 严格递增。
 - 通道名全局唯一、删除后永久占用;前缀必须等于云标识;`channel_id` 由系统分配 `ch-<cloud>-NN`。
 - 错误码(`internal/proto/errcode.go`:E1xxx 认证 / E2xxx 授权 / E3xxx 链路 / E4001 端口冲突)是跨端契约:客户端只透传码,文案由服务端下发。
 - 控制台是 SSR(`internal/console`,html/template + embed.FS),仅管理员账号,会话 12h、空闲 15 分钟。

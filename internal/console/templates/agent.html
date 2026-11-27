@@ -22,14 +22,14 @@
 <div class="grid side">
   <div>
     <div class="card">
-      <div class="card-h"><h2>云信息</h2><span class="hint">云登记表只读;该云元数据在此维护</span></div>
+      <div class="card-h"><h2>云信息</h2><span class="hint">显示名与标识登记后固定;其余元数据在此维护</span></div>
       <form method="post" action="/agent/{{.Cloud.ID}}/meta">
         <div class="row">
           <div class="field"><label>显示名(登记时定)</label><input type="text" value="{{.Cloud.Display}}" disabled></div>
           <div class="field"><label>阿里云账号(可选,用于对账)</label><input type="text" name="account" value="{{.Cloud.Account}}" placeholder="账号 / 别名"></div>
         </div>
         <div class="field"><label>agent endpoint(公网 IP:port)</label><input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443"></div>
-        <div class="field"><label>cap(VPC 网段,只能上机改)</label><input type="text" value="{{join .Cap ", "}}" disabled></div>
+        <div class="field"><label>cap(VPC 网段;allowed 只能是它的子集)</label><input type="text" name="cap" value="{{join .Cap ", "}}" placeholder="如 172.31.11.0/24, 逗号分隔"></div>
         <button class="btn" type="submit">保存元数据</button>
       </form>
     </div>
@@ -57,13 +57,13 @@
     </div>
 
     <div class="card">
-      <div class="card-h"><h2>白名单</h2><span class="hint">cap 只能上机改;allowed 由控制台维护</span></div>
+      <div class="card-h"><h2>白名单</h2><span class="hint">cap 在上方云信息卡维护;allowed 由控制台维护</span></div>
       <div class="kv">
         <div class="k">cap_cidrs</div><div class="mono">{{join .Cap ", "}}</div>
         <div class="k">allowed_cidrs</div><div class="mono">{{join .Policy.AllowedCIDRs ", "}}</div>
         <div class="k">allowed_ports</div><div class="mono">{{range $i,$p := .Policy.AllowedPorts}}{{if $i}}, {{end}}{{$p}}{{end}}</div>
       </div>
-      <p class="footer">提升走 <a href="/channels">通道</a> 的白名单编辑;cap 上机改:编辑 <span class="mono">etc/zz/cap.yaml</span> 或 <span class="mono">docker compose exec zz-agent zz-agent agent cap set …</span>,再 <span class="mono">docker compose restart</span>。</p>
+      <p class="footer">提升走 <a href="/channels">通道</a> 的白名单编辑。agent 本地 <span class="mono">cap.yaml</span> 仍只能上机改:编辑 <span class="mono">etc/zz/cap.yaml</span> 或 <span class="mono">docker compose exec zz-agent zz-agent agent cap set …</span> 后 <span class="mono">docker compose restart</span>;扩了上方登记 cap 后,须同步扩 agent 本地,否则重新下发会被 agent 拒收。</p>
     </div>
 
     <div class="card">
