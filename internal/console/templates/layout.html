@@ -171,6 +171,19 @@ details.menu[open]>summary{background:#f1f5fa}
       }).catch(function(){});
     },5000);
   });
+  // [data-agents-watch=状态快照JSON]:云列表/总览/系统页 agent 状态轮询(5s),
+  // 任一云状态与渲染快照不同(上下线/异常/云增删)即刷新页面。
+  document.querySelectorAll('[data-agents-watch]').forEach(function(el){
+    var base={};
+    try{base=JSON.parse(el.getAttribute('data-agents-watch'))}catch(e){}
+    var timer=setInterval(function(){
+      fetch('/clouds/status.json').then(function(r){return r.json()}).then(function(now){
+        var n=0;
+        for(var k in now){n++;if(base[k]!==now[k]){clearInterval(timer);location.reload();return}}
+        if(n!==Object.keys(base).length){clearInterval(timer);location.reload()}
+      }).catch(function(){});
+    },5000);
+  });
 })();
 </script>
 </body>

@@ -9,7 +9,7 @@
   <span class="hint">共 {{.Clouds}} 朵云 · {{.Waiting}} 台等待上线</span>
 </div>
 
-<div class="grid side">
+<div class="grid side" data-agents-watch="{{.AgentStatusJSON}}">
   <div>
     <div class="card">
       <div class="card-h"><h2>ZZ 本体</h2><span class="chip info">{{.Metrics.Version}}</span></div>

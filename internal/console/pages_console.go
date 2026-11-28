@@ -120,6 +120,7 @@ func (c *Console) pageDashboard(w http.ResponseWriter, r *http.Request, user str
 		"Channels": channels, "Live": live, "ByChannel": byChannel,
 		"Changes": changes, "Alerts": openAlerts, "Four": four,
 		"TunnelPin": c.sg.TunnelPin().Colons(), "SignPub": c.sg.ConfigPubHex(),
+		"AgentStatusJSON": c.agentStatusSnapshot(ctx),
 		"Now": time.Now(),
 	})
 }
@@ -846,6 +847,36 @@ func (c *Console) agentSyncJSON(w http.ResponseWriter, r *http.Request, user str
 	c.writeSyncJSON(w, r.Context(), r.PathValue("cloud"))
 }
 
+// agentStatusMap 全量 agent 状态快照:cloudID → agent.Status(无 agent 为 "")。
+// 页面渲染与 /clouds/status.json 轮询共用同一口径,保证前后可比。
+func (c *Console) agentStatusMap(ctx context.Context) map[string]string {
+	clouds, _ := c.st.ListClouds(ctx)
+	agents, _ := c.st.ListAgents(ctx)
+	m := make(map[string]string, len(clouds))
+	for _, cl := range clouds {
+		m[cl.ID] = ""
+	}
+	for i := range agents {
+		if _, ok := m[agents[i].CloudID]; ok {
+			m[agents[i].CloudID] = agents[i].Status
+		}
+	}
+	return m
+}
+
+// agentStatusSnapshot 快照序列化为 JSON,渲染进 [data-agents-watch]。
+func (c *Console) agentStatusSnapshot(ctx context.Context) string {
+	b, _ := json.Marshal(c.agentStatusMap(ctx))
+	return string(b)
+}
+
+// agentStatusJSON 供云列表/总览/系统页的 [data-agents-watch] 轮询(5s):
+// 任一云 agent 状态与渲染快照不同(上下线、异常、云增删)即整页刷新。
+func (c *Console) agentStatusJSON(w http.ResponseWriter, r *http.Request, user string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(c.agentStatusMap(r.Context()))
+}
+
 // doChannelTest 通道级连接测试:经隧道让 agent 对通道目标做一次与业务
 // 链路一致的校验/拨号(TCP 真实拨号测 RTT;UDP 只校验白名单,不验证
 // 后端监听)。结果语义与业务链路同源:E3001 隧道离线 / E2010 无配置 /
@@ -1222,6 +1253,7 @@ func (c *Console) pageClouds(w http.ResponseWriter, r *http.Request, user string
 	}
 	c.render(w, r, "clouds", map[string]any{
 		"User": user, "Rows": rows,
+		"AgentStatusJSON": c.agentStatusSnapshot(ctx),
 	})
 }
 
@@ -1738,12 +1770,14 @@ func (c *Console) renderAgentPage(w http.ResponseWriter, r *http.Request, user, 
 		"Agents": agentsOf, "Alerts": cloudAlerts, "Pkg": pkg,
 		"TunnelPin": c.sg.TunnelPin().Colons(), "SignPub": c.sg.ConfigPubHex(),
 		"AgentID": cloudAgentID(cloudID), "AgentVersion": buildinfo.Version,
-		"Image": c.agentImage,
-		"Tab":           tabOf(r, "overview"),
-		"ChChannels":    chRows,
-		"ConfirmEmpty":  formValue(r, "confirm_empty") != "",
-		"Deployed":      formValue(r, "deployed") != "",
-		"DeployPending": deployPending,
+		"Image":        c.agentImage,
+		"Tab":          tabOf(r, "overview"),
+		"ChChannels":  chRows,
+		"ConfirmEmpty": formValue(r, "confirm_empty") != "",
+		"Deployed":    formValue(r, "deployed") != "",
+		// agent 非在线时头部状态行挂 data-wait-online,5s 轮询,上线即整页刷新。
+		"WaitOnline":     agent == nil || agent.Status != "online",
+		"DeployPending":  deployPending,
 	}
 	for k, v := range extra {
 		data[k] = v

@@ -2,7 +2,7 @@
 <h1>{{.Cloud.Display}} · agent 与安装</h1>
 <p class="sub"><span class="chip info">{{.Cloud.ID}}</span> {{if .Cloud.Account}}账号 {{.Cloud.Account}}{{end}} · endpoint <span class="mono">{{if .Cloud.Endpoint}}{{.Cloud.Endpoint}}{{else}}未填{{end}}</span> · agent_id <span class="mono">{{.AgentID}}</span></p>
 
-<div class="row" style="margin-bottom:16px">
+<div class="row" style="margin-bottom:16px"{{if .WaitOnline}} data-wait-online="/agent/{{.Cloud.ID}}/sync.json"{{end}}>
   <a class="btn" href="/clouds">返回云列表</a>
   <form class="inline" method="post" action="/rebuild/{{.Cloud.ID}}"><button class="btn" type="submit">重新下发</button></form>
   <a class="btn" href="/agent/{{.Cloud.ID}}?tab=package">生成新物料</a>

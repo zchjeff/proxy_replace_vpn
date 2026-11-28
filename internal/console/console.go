@@ -211,6 +211,7 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("POST /clouds/wizard/network", c.auth(c.doWizardNetwork))
 	mux.HandleFunc("POST /clouds/wizard/policy", c.auth(c.doWizardPolicy))
 	mux.HandleFunc("GET /clouds/wizard/status", c.auth(c.wizardStatusJSON))
+	mux.HandleFunc("GET /clouds/status.json", c.auth(c.agentStatusJSON))
 	mux.HandleFunc("GET /clouds/del/{cloud}", c.auth(c.pageCloudDelete))
 	mux.HandleFunc("POST /clouds/del", c.auth(c.doCloudDel))
 	mux.HandleFunc("POST /clouds/test", c.auth(c.doCloudTest))

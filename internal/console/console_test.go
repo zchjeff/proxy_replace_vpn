@@ -6,6 +6,7 @@ package console
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -261,6 +262,48 @@ func TestConsoleCloudsPage(t *testing.T) {
 	_, body = getWith(t, ts, sess, "/clouds")
 	if strings.Contains(body, "not-a-cidr") {
 		t.Fatal("非法 cap 不应入表")
+	}
+}
+
+// /clouds/status.json:云列表/总览/系统页的 5s 状态轮询端点,返回全量 cloudID→agent 状态快照。
+func TestCloudsStatusJSON(t *testing.T) {
+	c, st, user, pass := newTestConsole(t)
+	ts := httptest.NewServer(c.Handler())
+	defer ts.Close()
+
+	// 未登录跳登录页(auth 中间件 303)
+	if code, loc := getStatusLoc(t, ts, nil, "/clouds/status.json"); code != 303 || loc != "/login" {
+		t.Fatalf("未登录应 303 /login, got %d %s", code, loc)
+	}
+
+	sess := login(t, ts, user, pass)
+	// 初始:仅种子云 a,无 agent → {"a":""}
+	code, body := getWith(t, ts, sess, "/clouds/status.json")
+	if code != 200 || !strings.Contains(body, `"a":""`) {
+		t.Fatalf("status.json 初始应为 {\"a\":\"\"}, got %d: %s", code, body)
+	}
+
+	// 云 b 走向导登记;云 a 注册 agent 并上线 → 快照两键,状态分别为 online/""
+	postWith(t, ts, sess, "/clouds/wizard/identity", map[string][]string{
+		"id": {"b"}, "display": {"上海-B"},
+	})
+	postWith(t, ts, sess, "/clouds/wizard/network", map[string][]string{
+		"cloud": {"b"}, "cap": {"192.168.0.0/16"},
+	})
+	id, err := st.UpsertAgent(context.Background(), "a", "a-agent", "a.internal:443", "aa:bb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateAgentStatus(context.Background(), id, "online"); err != nil {
+		t.Fatal(err)
+	}
+	code, body = getWith(t, ts, sess, "/clouds/status.json")
+	var m map[string]string
+	if err := json.Unmarshal([]byte(body), &m); err != nil {
+		t.Fatalf("status.json 非法 JSON: %v: %s", err, body)
+	}
+	if code != 200 || len(m) != 2 || m["a"] != "online" || m["b"] != "" {
+		t.Fatalf("status.json 应为 {a:online, b:\"\"}, got %d %v", code, m)
 	}
 }
 

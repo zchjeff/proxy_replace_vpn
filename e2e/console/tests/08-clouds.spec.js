@@ -39,6 +39,11 @@ test('云列表展示种子云、状态徽标与 cap chips;未上线行有「继
   await expect(body).toContainText('等待上线'); // cloud1:已登记 agent,未上线
   await expect(body).toContainText('未装机'); // cloud2:还没出物料
   await expect(body.locator('a:has-text("继续接入")').first()).toBeVisible();
+  // 状态轮询:页面挂全量快照属性,新端点返回各云 agent 状态(cloud1 的 agent 从未上线,已被服务端 15s 平拍探测转 offline;cloud2 未装机 → 空串)。
+  await expect(page.locator('[data-agents-watch]')).toHaveCount(1);
+  const st = await page.request.get('/clouds/status.json');
+  expect(st.status()).toBe(200);
+  expect(await st.json()).toEqual({ cloud1: 'offline', cloud2: '' });
   await shot(page, 'S11-clouds');
 });
 

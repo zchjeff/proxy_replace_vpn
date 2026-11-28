@@ -117,6 +117,7 @@ func (c *Console) pageSystem(w http.ResponseWriter, r *http.Request, user string
 	c.render(w, r, "system", map[string]any{
 		"User": user, "Metrics": metrics, "Cards": cards,
 		"Agents": agents, "Alerts": alerts, "Waiting": waiting, "Clouds": len(clouds),
+		"AgentStatusJSON": c.agentStatusSnapshot(ctx),
 		"Four": four, "Now": time.Now(),
 	})
 }
