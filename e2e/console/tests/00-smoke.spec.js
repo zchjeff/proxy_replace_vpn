@@ -23,7 +23,7 @@ const PAGES = [
   ['S8-logs', '/conns', '日志与告警'],
   ['S8-audit', '/conns?tab=audit', '日志与告警'],
   ['S8-alerts', '/conns?tab=alerts', '日志与告警'],
-  ['S11-clouds', '/clouds', '云登记表'],
+  ['S11-clouds', '/clouds', '云登记'],
   ['S9-system', '/system', '系统状态'],
   ['S9-agent', '/agent/cloud1', '演示云 · agent 与安装'],
   ['download', '/download', '下载'],

@@ -1,4 +1,4 @@
-// S9 / S10 agent 页、安装物料一次性下载、元数据编辑。
+// S9 / S10 agent 页(4 tab)、安装物料一次性下载、元数据编辑。
 const { test, expect } = require('@playwright/test');
 const { goto, shot, expectFlash } = require('../support/ui');
 
@@ -6,7 +6,7 @@ test.describe.configure({ mode: 'serial' });
 
 let packageHref = '';
 
-test('agent 页展示生命周期、云信息、运行状态、白名单、隧道指纹', async ({ page }) => {
+test('agent 页概览:生命周期 stepper、云信息、运行状态', async ({ page }) => {
   await goto(page, '/agent/cloud1', '演示云 · agent 与安装');
   const body = page.locator('body');
   await expect(body).toContainText('zz-cloud1-01');
@@ -15,14 +15,27 @@ test('agent 页展示生命周期、云信息、运行状态、白名单、隧�
   await expect(body).toContainText('生成安装物料');
   await expect(body).toContainText('装机上线');
   await expect(body).toContainText('云信息');
-  await expect(body).toContainText('cap_cidrs');
-  await expect(body).toContainText('allowed_cidrs');
-  await expect(body).toContainText('安装与升级');
-  await expect(body).toContainText('镜像分发');
-  await expect(body).toContainText('隧道固定');
   await expect(body).toContainText('重新下发');
   await expect(body).toContainText('轮换身份');
+  await expect(body).toContainText('安装与升级'); // tab
+  await expect(body).toContainText('白名单'); // tab
   await shot(page, 'S9-agent');
+});
+
+test('agent 页白名单 tab:cap 只读与 allowed 编辑', async ({ page }) => {
+  await goto(page, '/agent/cloud1?tab=whitelist', '演示云 · agent 与安装');
+  const body = page.locator('body');
+  await expect(body).toContainText('cap_cidrs');
+  await expect(body).toContainText('allowed_cidrs');
+  await expect(body).toContainText('保存白名单并下发');
+});
+
+test('agent 页安装与升级 tab:镜像分发与隧道固定', async ({ page }) => {
+  await goto(page, '/agent/cloud1?tab=package', '演示云 · agent 与安装');
+  const body = page.locator('body');
+  await expect(body).toContainText('镜像分发');
+  await expect(body).toContainText('隧道固定');
+  await expect(body).toContainText('生成安装物料');
 });
 
 test('云信息卡保存元数据(承接 /clouds 行内编辑)', async ({ page }) => {
@@ -49,18 +62,18 @@ test('云信息卡可编辑 cap:扩 cap 保存 + 非法 CIDR 拒', async ({ page
   await shot(page, 'S10-agent-cap');
 });
 
-test('生成安装物料:一次性链接与指纹 / manifest 展示', async ({ page }) => {
-  await goto(page, '/agent/cloud1', '演示云 · agent 与安装');
+test('生成安装物料:结果卡展示一次性链接 / 指纹 / manifest 与装机命令', async ({ page }) => {
+  await goto(page, '/agent/cloud1?tab=package', '演示云 · agent 与安装');
   const form = page.locator('#package');
   await expect(form.locator('input[name="endpoint"]')).toHaveValue('10.9.9.9:8443');
   const tagVal = await form.locator('input[name="tag"]').inputValue();
   expect(tagVal.length).toBeGreaterThan(0);
   await form.locator('button:has-text("生成安装物料")').click();
 
-  await expect(page).toHaveURL(/\/agent\/cloud1\?token=/);
-  await expectFlash(page, /安装物料已生成/);
+  // 成功不走 flash:结果卡承载一次性链接与装机命令。
+  await expect(page).toHaveURL(/\/agent\/cloud1\?tab=package&token=/);
   const notice = page.locator('#package .notice');
-  await expect(notice).toContainText('一次性下载(24 小时有效)');
+  await expect(notice).toContainText('一次性下载(24 小时有效');
   packageHref = await notice.locator('a').getAttribute('href');
   expect(packageHref).toMatch(/^\/package\/[A-Za-z0-9_-]+$/);
   const body = page.locator('body');

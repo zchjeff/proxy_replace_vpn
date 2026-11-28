@@ -7,7 +7,7 @@ test.describe.configure({ mode: 'serial' });
 test('顶部导航逐项可达', async ({ page }) => {
   const links = [
     ['总览', '/', '总览'],
-    ['云登记', '/clouds', '云登记表'],
+    ['云登记', '/clouds', '云登记'],
     ['通道', '/channels', '通道'],
     ['授权', '/grants', '授权矩阵'],
     ['用户', '/users', '用户与权限'],
