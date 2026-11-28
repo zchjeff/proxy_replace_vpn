@@ -38,6 +38,7 @@
 {{if eq .Tab "overview"}}
 <div class="grid side">
   <div>
+    {{with .CapMismatch}}{{template "capmismatch" .}}{{end}}
     {{if not .Agent}}
     <div class="card">
       <h2>等待上线</h2>
@@ -133,6 +134,7 @@
   <div class="check ok"><span class="dot"></span><div><b>白名单已生效</b><div class="detail">agent 已确认并应用</div></div></div>
 </div>
 {{end}}
+{{with .CapMismatch}}{{template "capmismatch" .}}{{end}}
 
 <div class="grid side">
   <div>
@@ -364,4 +366,14 @@ cd /opt/zz-agent-{{.Cloud.ID}} && docker compose pull && docker compose up -d</p
   render();
 })();
 </script>
+{{end}}
+
+{{define "capmismatch"}}
+<div class="danger-box" id="capmismatch">
+  <b>agent 本地 cap 覆盖不了当前白名单,下发的配置会被拒收</b>
+  <p class="hint" style="margin:8px 0 0">agent 本机 cap:<span class="mono">{{join .AgentCap ", "}}</span>;allowed:<span class="mono">{{join .Allowed ", "}}</span>;超出的条目:<span class="mono">{{join .Missing ", "}}</span>。</p>
+  <p style="margin:8px 0 4px">在 agent 目标机上把本地 cap 扩到登记 cap 后重启(改完自动重推,无需回控制台):</p>
+  <div class="copyline"><code id="capfixcmd">{{.FixCmd}}</code><button class="btn sm" type="button" data-copy="capfixcmd">复制</button></div>
+  <p class="hint" style="margin:8px 0 0">也可以直接编辑目标机的 <span class="mono">etc/zz/cap.yaml</span> 加一行 CIDR 再重启 agent;cap 只能上机改,控制台改不了。</p>
+</div>
 {{end}}

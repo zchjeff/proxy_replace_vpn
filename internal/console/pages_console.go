@@ -1710,6 +1710,47 @@ type agentChannelRow struct {
 	Tone   string
 }
 
+// capMismatchView 描述“allowed 超出 agent 本地 cap”的诊断:这时下发必被
+// agent 以 allowed-subset-cap 拒收,概览页直接给出上机修复命令。
+type capMismatchView struct {
+	AgentCap []string
+	Allowed  []string
+	Missing  []string
+	FixCmd   string
+}
+
+// capMismatchOf 计算两端 cap 差异;老 agent 不上报 cap 时返回 nil(不做判断)。
+func capMismatchOf(cloud *store.Cloud, pol store.CloudPolicy, agent *store.Agent) *capMismatchView {
+	if cloud == nil || agent == nil || len(pol.AllowedCIDRs) == 0 {
+		return nil
+	}
+	agentCap := agent.Stats().CapCIDRs
+	if len(agentCap) == 0 {
+		return nil
+	}
+	ac, err := policy.New(agentCap, nil)
+	if err != nil {
+		return nil
+	}
+	var missing []string
+	for _, s := range pol.AllowedCIDRs {
+		one, err := policy.New([]string{s}, nil)
+		if err != nil || policy.CIDRSubset(one, ac) {
+			continue
+		}
+		missing = append(missing, s)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return &capMismatchView{
+		AgentCap: agentCap,
+		Allowed:  pol.AllowedCIDRs,
+		Missing:  missing,
+		FixCmd:   "docker compose exec zz-agent zz-agent agent cap set " + strings.Join(cloud.CapCIDRs, ",") + " && docker compose restart zz-agent",
+	}
+}
+
 // renderAgentPage 渲染云详情 4-tab 页;extra 覆盖默认数据(回填/回显/指定 tab)。
 func (c *Console) renderAgentPage(w http.ResponseWriter, r *http.Request, user, cloudID string, extra map[string]any) {
 	ctx := r.Context()
@@ -1776,8 +1817,9 @@ func (c *Console) renderAgentPage(w http.ResponseWriter, r *http.Request, user, 
 		"ConfirmEmpty": formValue(r, "confirm_empty") != "",
 		"Deployed":    formValue(r, "deployed") != "",
 		// agent 非在线时头部状态行挂 data-wait-online,5s 轮询,上线即整页刷新。
-		"WaitOnline":     agent == nil || agent.Status != "online",
-		"DeployPending":  deployPending,
+		"WaitOnline":    agent == nil || agent.Status != "online",
+		"DeployPending": deployPending,
+		"CapMismatch":   capMismatchOf(cloud, pol, agent),
 	}
 	for k, v := range extra {
 		data[k] = v

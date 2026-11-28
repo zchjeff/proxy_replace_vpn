@@ -282,3 +282,41 @@ func TestChannelConstraintsPersist(t *testing.T) {
 		t.Fatalf("constraints not updated: %+v", got2)
 	}
 }
+
+// SetAgentCap 把 agent 上报的本机 cap 并进 stats_json,不能冲掉心跳统计。
+func TestSetAgentCap(t *testing.T) {
+	st, ctx := newStore(t)
+	if err := st.UpsertCloud(ctx, "a", "云A"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := st.UpsertAgent(ctx, "a", "agent-a", "1.2.3.4:443", "fp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _ := json.Marshal(AgentStats{ConfigVersion: 3, Streams: 2, FD: 9})
+	if err := st.UpdateAgentStats(ctx, id, string(first)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetAgentCap(ctx, id, []string{"172.31.11.0/24", "192.168.0.0/16"}); err != nil {
+		t.Fatal(err)
+	}
+	agents, err := st.ListAgents(ctx)
+	if err != nil || len(agents) != 1 {
+		t.Fatalf("agents: %v %v", agents, err)
+	}
+	got := agents[0].Stats()
+	if len(got.CapCIDRs) != 2 || got.CapCIDRs[1] != "192.168.0.0/16" {
+		t.Fatalf("cap 未落库: %+v", got.CapCIDRs)
+	}
+	if got.ConfigVersion != 3 || got.Streams != 2 || got.FD != 9 {
+		t.Fatalf("cap 覆盖了心跳统计: %+v", got)
+	}
+	// 空 cap(旧 agent 不带字段)不改库。
+	if err := st.SetAgentCap(ctx, id, nil); err != nil {
+		t.Fatal(err)
+	}
+	agents, _ = st.ListAgents(ctx)
+	if len(agents[0].Stats().CapCIDRs) != 2 {
+		t.Fatalf("空 cap 不应清掉已有值: %+v", agents[0].Stats().CapCIDRs)
+	}
+}

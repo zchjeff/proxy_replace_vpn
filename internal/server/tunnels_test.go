@@ -89,3 +89,22 @@ func TestTunnelEnsureRestartStop(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// TestNextConfigRetry 配置被拒后的重推退避:3s 起翻倍,30s 封顶,不会无限拉长也不会退回死循环。
+func TestNextConfigRetry(t *testing.T) {
+	cases := []struct{ in, want time.Duration }{
+		{configPollEvery, 6 * time.Second},
+		{6 * time.Second, 12 * time.Second},
+		{12 * time.Second, 24 * time.Second},
+		{24 * time.Second, configRetryMax},
+		{configRetryMax, configRetryMax},
+	}
+	for _, c := range cases {
+		if got := nextConfigRetry(c.in); got != c.want {
+			t.Fatalf("nextConfigRetry(%s)=%s, want %s", c.in, got, c.want)
+		}
+	}
+	if configRetryMax > time.Minute {
+		t.Fatalf("重推退避上限 %s 过长:上机改完 cap 后自愈太慢", configRetryMax)
+	}
+}

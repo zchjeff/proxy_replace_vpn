@@ -31,6 +31,30 @@ const (
 	testCallWait = 8 * time.Second // 连接测试等 agent 应答
 )
 
+// alarmDedupWindow:同一条 agent 告警(同详情)在窗口内只落库一次;
+// agent 拒收配置时每轮都会发同一条 alarm,不抑制就会刷爆 change_logs。
+const alarmDedupWindow = 10 * time.Minute
+
+// alarmSeenMax:去重表条目上限,超过时清理过期项。
+const alarmSeenMax = 64
+
+// configPollEvery / configRetryMax:配置轮询间隔与被拒后的重推退避上限。
+// 被拒是确定性失败(多为两端 cap/白名单不一致),3s 一次死循环只会刷日志;
+// 但重推不能停——上机改完 cap 后要能自愈,所以退避封顶 30s。
+const (
+	configPollEvery = 3 * time.Second
+	configRetryMax  = 30 * time.Second
+)
+
+// nextConfigRetry 返回下一档重推间隔:3s→6s→12s→24s→30s 封顶。
+func nextConfigRetry(d time.Duration) time.Duration {
+	d *= 2
+	if d > configRetryMax {
+		return configRetryMax
+	}
+	return d
+}
+
 // backoffs 是已上线过的 agent 断线重拨退避序列,封顶 30s:
 // agent 重启/升级是常规运维动作,恢复必须快;30s 下限足够避免打爆对端。
 var backoffs = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second}
@@ -95,6 +119,9 @@ type agentTunnel struct {
 	statMu      sync.Mutex
 	lastStats   proto.Stats
 	lastRTT     int64
+	// alarmSeen:同一条 alarm 细节的最近落库时间,抑制重复刷 change_logs。
+	// 只在 readLoop 这一条协程里读写,不需要加锁。
+	alarmSeen map[string]time.Time
 }
 
 // pongWaiter 记录一次 Ping 的发出时间,收到 Pong 时算 RTT。
@@ -328,6 +355,7 @@ func (m *TunnelMgr) attach(ag store.Agent, conn transport.Conn) *agentTunnel {
 		pendingPong: make(map[uint64]pongWaiter),
 		pendingTest: make(map[uint64]chan *proto.TestTargetResp),
 		pendingCfg:  make(chan *proto.ConfigAck, 1),
+		alarmSeen:   make(map[string]time.Time),
 		closeCh:     make(chan struct{}),
 	}
 	m.mu.Lock()
@@ -423,6 +451,18 @@ func (t *agentTunnel) unregisterRoute(agentSid uint32) {
 	t.mgr.mu.Unlock()
 }
 
+// pruneAlarmSeen 清理过期告警条目(长活隧道不攒历史)。
+func (t *agentTunnel) pruneAlarmSeen() {
+	if len(t.alarmSeen) <= alarmSeenMax {
+		return
+	}
+	for k, at := range t.alarmSeen {
+		if time.Since(at) >= alarmDedupWindow {
+			delete(t.alarmSeen, k)
+		}
+	}
+}
+
 // readLoop 控制流读取分发。
 func (t *agentTunnel) readLoop(ctx context.Context) {
 	for {
@@ -435,6 +475,10 @@ func (t *agentTunnel) readLoop(ctx context.Context) {
 		case proto.TypeConfigAck:
 			var ack proto.ConfigAck
 			if err := env.Decode(&ack); err == nil {
+				if len(ack.CapCIDRs) > 0 {
+					// agent 回带本机 cap:控制台据此提示“allowed 超出本地 cap”。
+					_ = t.mgr.st.SetAgentCap(context.Background(), t.agent.ID, ack.CapCIDRs)
+				}
 				select {
 				case t.pendingCfg <- &ack:
 				default:
@@ -484,8 +528,16 @@ func (t *agentTunnel) readLoop(ctx context.Context) {
 		case proto.TypeAlarm:
 			var alarm proto.Alarm
 			_ = env.Decode(&alarm)
-			t.mgr.log.Warn("agent alarm", "cloud", t.agent.CloudID, "code", alarm.Code, "detail", alarm.Detail)
 			detail := fmt.Sprintf("E%d %s", alarm.Code, alarm.Detail)
+			// 同一条告警在窗口内只落一次库/发一次通知:agent 拒收配置时会
+			// 每轮都发同一条 alarm,不抑制会把 change_logs 刷成流水账。
+			if last, ok := t.alarmSeen[detail]; ok && time.Since(last) < alarmDedupWindow {
+				t.mgr.log.Debug("agent alarm 重复,已抑制", "cloud", t.agent.CloudID, "detail", detail)
+				break
+			}
+			t.alarmSeen[detail] = time.Now()
+			t.pruneAlarmSeen()
+			t.mgr.log.Warn("agent alarm", "cloud", t.agent.CloudID, "code", alarm.Code, "detail", alarm.Detail)
 			_ = t.mgr.st.Log(context.Background(), "agent:"+t.agent.CloudID, "alarm", t.agent.Name, detail)
 			_ = t.mgr.st.AddAlert(context.Background(), t.agent.CloudID, "agent_alarm", detail)
 			t.mgr.notify.Send("agent/"+t.agent.CloudID, detail)
@@ -625,6 +677,7 @@ func (t *agentTunnel) saveStats() {
 		UptimeS: st.UptimeS, Streams: st.Streams, Backends: st.Backends,
 		RTTms: st.RTTms, FD: st.FD, MemKB: st.MemKB,
 		BackendAttempts: st.BackendAttempts, BackendFailures: st.BackendFailures,
+		CapCIDRs: st.CapCIDRs,
 	}
 	b, err := json.Marshal(as)
 	if err != nil {
@@ -772,35 +825,60 @@ func (m *TunnelMgr) unregisterRoute(agentSid uint32) {
 	m.mu.Unlock()
 }
 
-// watchConfig 每 3 秒对齐一次“DB 最新配置版本”和“agent 已应用版本”。
+// watchConfig 对齐“DB 最新配置版本”和“agent 已应用版本”,不一致就重推。
 // 控制台变更走 Rebuild→PushLatest 立即下发;CLI 直接写库、没有进程内通知,
 // 由这里补偿,避免 CLI 改完通道后 agent 一直用旧配置直到重连。
+// 被拒后按 3s→…→30s 退避重推(agent 拒收是确定性失败,死循环没有意义);
+// 新版本出现时立即回到首档,上机改完 cap 后最多 30s 自愈。
 func (m *TunnelMgr) watchConfig(ctx context.Context, t *agentTunnel) {
-	ticker := time.NewTicker(3 * time.Second)
-	defer ticker.Stop()
 	cloudID := t.agent.CloudID
+	delay := configPollEvery
+	var failedVersion uint64 // 上一轮被拒的版本:版本一变说明人改过配置,立即重试
+	var fails int
 	for {
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
 		case <-t.closeCh:
+			timer.Stop()
 			return
-		case <-ticker.C:
-			if m.Get(cloudID) != t {
-				return
-			}
-			_, _, version, _, err := m.st.LatestConfig(ctx, cloudID)
-			if err != nil || version == 0 {
-				continue
-			}
-			ag, ok := m.latestAgent(ctx, cloudID)
-			if !ok || ag.AppliedVersion >= version {
-				continue
-			}
-			if err := m.PushLatest(ctx, cloudID); err != nil {
-				m.log.Warn("config poll push", "cloud", cloudID, "version", version, "err", err)
-			}
+		case <-timer.C:
 		}
+		if m.Get(cloudID) != t {
+			return
+		}
+		_, _, version, _, err := m.st.LatestConfig(ctx, cloudID)
+		if err != nil || version == 0 {
+			continue
+		}
+		if ag, ok := m.latestAgent(ctx, cloudID); !ok || ag.AppliedVersion >= version {
+			fails, failedVersion, delay = 0, 0, configPollEvery
+			continue
+		}
+		if version != failedVersion {
+			// 新版本:上一轮被拒的结论作废。
+			fails, delay = 0, configPollEvery
+		}
+		if pushErr := m.PushLatest(ctx, cloudID); pushErr != nil {
+			fails++
+			failedVersion = version
+			if fails == 1 {
+				m.log.Warn("config poll push", "cloud", cloudID, "version", version, "err", pushErr)
+				m.log.Warn("config 被 agent 拒绝,按退避重推(改完 agent 本地 cap 后最多 30s 自愈)",
+					"cloud", cloudID, "version", version, "next", nextConfigRetry(delay))
+			} else {
+				m.log.Debug("config poll push retry", "cloud", cloudID, "version", version,
+					"fails", fails, "err", pushErr)
+			}
+			delay = nextConfigRetry(delay)
+			continue
+		}
+		if fails > 0 {
+			m.log.Info("config pushed after retries", "cloud", cloudID, "version", version, "fails", fails)
+		}
+		fails, failedVersion, delay = 0, 0, configPollEvery
 	}
 }
 

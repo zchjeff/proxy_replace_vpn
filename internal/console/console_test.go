@@ -1052,3 +1052,49 @@ func TestSessionIdleLock(t *testing.T) {
 		t.Fatalf("空闲 15 分钟未锁屏: %d", code)
 	}
 }
+
+// TestAgentCapMismatchCard 概览页直接暴露“allowed 超出 agent 本地 cap”:
+// 这种下发必被 agent 拒收,页面要给出上机修复命令,cap 补齐后提示消失。
+func TestAgentCapMismatchCard(t *testing.T) {
+	c, st, user, pass := newTestConsole(t)
+	ctx := context.Background()
+	if err := st.SetCloudCap(ctx, "a", []string{"172.31.11.0/24", "192.168.0.0/16"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetCloudPolicy(ctx, "a", store.CloudPolicy{
+		AllowedCIDRs: []string{"172.31.11.0/24", "192.168.0.0/16"},
+		AllowedPorts: []uint16{9001},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	agentID, err := st.UpsertAgent(ctx, "a", "agent-a", "10.0.0.1:443", strings.Repeat("0", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetAgentCap(ctx, agentID, []string{"172.31.11.0/24"}); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(c.Handler())
+	defer ts.Close()
+	sess := login(t, ts, user, pass)
+
+	code, body := getWith(t, ts, sess, "/agent/a")
+	if code != 200 || !strings.Contains(body, "agent 本地 cap 覆盖不了") {
+		t.Fatalf("概览页应提示 agent 本地 cap 不足: %d", code)
+	}
+	if !strings.Contains(body, "zz-agent agent cap set 172.31.11.0/24,192.168.0.0/16") {
+		t.Fatalf("提示应带上机修复命令(扩到登记 cap): %s", body)
+	}
+	if !strings.Contains(body, "192.168.0.0/16") {
+		t.Fatalf("提示应列出超出条目")
+	}
+
+	// agent 本地 cap 补齐后,提示消失。
+	if err := st.SetAgentCap(ctx, agentID, []string{"172.31.11.0/24", "192.168.0.0/16"}); err != nil {
+		t.Fatal(err)
+	}
+	code, body = getWith(t, ts, sess, "/agent/a")
+	if code != 200 || strings.Contains(body, "agent 本地 cap 覆盖不了") {
+		t.Fatalf("cap 补齐后不应再提示: %d", code)
+	}
+}

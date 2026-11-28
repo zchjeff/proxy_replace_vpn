@@ -307,6 +307,8 @@ type AgentStats struct {
 	MemKB           int64  `json:"mem_kb"`
 	BackendAttempts int64  `json:"backend_attempts"`
 	BackendFailures int64  `json:"backend_failures"`
+	// CapCIDRs 是 agent 上报的本机 cap(诊断“allowed 超出 agent 本地 cap”用)。
+	CapCIDRs []string `json:"cap_cidrs,omitempty"`
 }
 
 // Stats 解析 StatsJSON;空值返回零值。
@@ -536,6 +538,33 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 func (s *Store) UpdateAgentStats(ctx context.Context, agentID int64, statsJSON string) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE agents SET stats_json=?, last_seen=?, status='online' WHERE id=?`, statsJSON, now(), agentID)
+	return err
+}
+
+// SetAgentCap 记录 agent 上报的本机 cap。cap 与心跳统计共用 stats_json 一列,
+// 免得为一条诊断信息单开迁移;读侧统一走 Agent.Stats()。
+func (s *Store) SetAgentCap(ctx context.Context, agentID int64, cidrs []string) error {
+	if len(cidrs) == 0 {
+		return nil
+	}
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT stats_json FROM agents WHERE id=?`, agentID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var st AgentStats
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &st)
+	}
+	st.CapCIDRs = cidrs
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE agents SET stats_json=? WHERE id=?`, string(b), agentID)
 	return err
 }
 

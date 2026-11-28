@@ -302,6 +302,9 @@ func (a *Agent) reply(s transport.Stream, env *proto.Envelope, typ string, paylo
 func (a *Agent) handleConfigPush(tun *tunnel, s transport.Stream, env *proto.Envelope, push *proto.ConfigPush) {
 	ack := func(p proto.ConfigAck) {
 		p.Version = push.Version
+		// 回带本机 cap:ZZ 侧据此判断“allowed 超出 agent 本地 cap”并给出
+		// 上机修复指引;cap 是只读快照,读 map 无需加锁。
+		p.CapCIDRs = a.capSet.CIDRs()
 		a.reply(s, env, proto.TypeConfigAck, p)
 	}
 
@@ -423,6 +426,7 @@ func (a *Agent) stats() proto.Stats {
 	st := proto.Stats{
 		ConfigVersion: version,
 		UptimeS:       int64(time.Since(a.startAt).Seconds()),
+		CapCIDRs:      a.capSet.CIDRs(),
 	}
 	if pkg != nil {
 		st.ConfigSha256 = a.currentSum()

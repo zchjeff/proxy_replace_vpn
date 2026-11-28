@@ -244,6 +244,10 @@ agent 执行 ZZ 下发的配置，因此必须防止它沦为中心端的傀儡�
 热加载只对新 stream 生效，存量连接不动
 ```
 
+被 agent 拒收是**确定性失败**（多为登记侧 cap/白名单扩了而 agent 本地 `cap.yaml` 没同步），ZZ 不会 3s 一次死循环重推：按 `3s → 6s → 12s → 24s → 30s` 退避重推，新版本一出现立即回到首档；上机改完 cap 后最多 30s 自愈。同一条 alarm 在 10 分钟内只落一条 `change_logs`（`alerts` 另做合并），不再刷流水账。
+
+agent 在 `config_ack` 与每 30s 的 `stats` 里回带本机 `cap_cidrs`；控制台概览/白名单页发现 `allowed ⊄ agent 本地 cap` 时直接显示两端差异与上机修复命令（`zz-agent agent cap set …` + 重启），不用等 alarm 里的原文去猜。旧版 agent 不带该字段时不做判断。
+
 ### 白名单两层，通道是服务清单
 
 先把三个东西分开，否则「允许端口」会被误当成「已经开了哪些服务」：
@@ -615,7 +619,7 @@ cd /opt/zz-agent-a && docker compose pull && docker compose up -d
 | 业务全拒、日志 `E2010` | 首启还没有落盘的签名配置，或配置 version 回退 |
 | 业务全拒、日志说 target 越界 | 只改了安全组没改 `allowed_ports`（或 UDP 通道只放了 TCP）；先进控制台「提升白名单」再重试 |
 | 白名单提升了还是连不通 | 安全组出方向按**后端 IP:端口**逐条放行，新后端必须单独加一条；规则顺序要先放行再加通道 |
-| 下发配置被 agent 整包拒绝，日志提 `cap_cidrs` | 有人把 cap 放进了签名配置；或登记侧扩了 cap 但 agent 本地未同步。登记 cap 在 agent 页云信息卡改；agent 本地 cap 上机改（编辑 `etc/zz/cap.yaml` 或 `docker compose exec`） |
+| 下发配置被 agent 整包拒绝，日志提 `cap_cidrs` | 有人把 cap 放进了签名配置；或登记侧扩了 cap 但 agent 本地未同步。登记 cap 在 agent 页云信息卡改；agent 本地 cap 上机改（编辑 `etc/zz/cap.yaml` 或 `docker compose exec`）。概览页会直接标出 `allowed` 超出的条目与上机命令；改完 agent 最多 30s 自动重推成功 |
 | 控制台报「配置漂移」 | 有人在 agent 上手工改了配置；手工改动会被下一次下发覆盖 |
 | 配了 UDP 通道连不通 | 安全组出方向与 `allowed_ports` 都要放行 **UDP**，缺一个就整包拒绝 |
 

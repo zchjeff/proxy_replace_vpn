@@ -111,13 +111,15 @@ type ConfigPush struct {
 }
 
 // ConfigAck 配置应答。config_sha256 用于漂移比对(agent 上报的
-// 实际生效配置哈希 vs ZZ 期望版本)。
+// 实际生效配置哈希 vs ZZ 期望版本)。cap_cidrs 是 agent 本机 cap,
+// 回带给 ZZ 做“两端 cap 不一致”的诊断(旧 agent 不带该字段)。
 type ConfigAck struct {
-	Version      uint64 `json:"version"`
-	OK           bool   `json:"ok"`
-	Code         uint16 `json:"code,omitempty"`
-	Msg          string `json:"msg,omitempty"`
-	ConfigSha256 string `json:"config_sha256,omitempty"`
+	Version      uint64   `json:"version"`
+	OK           bool     `json:"ok"`
+	Code         uint16   `json:"code,omitempty"`
+	Msg          string   `json:"msg,omitempty"`
+	ConfigSha256 string   `json:"config_sha256,omitempty"`
+	CapCIDRs     []string `json:"cap_cidrs,omitempty"`
 }
 
 // StatsReq 拉取 agent 状态。
@@ -135,6 +137,8 @@ type Stats struct {
 	UptimeS         int64  `json:"uptime_s"`
 	BackendAttempts int64  `json:"backend_attempts,omitempty"`
 	BackendFailures int64  `json:"backend_failures,omitempty"`
+	// CapCIDRs 是 agent 本机 cap(诊断两端 cap 不一致用;旧 agent 不带)。
+	CapCIDRs []string `json:"cap_cidrs,omitempty"`
 }
 
 // UDPOpen 在 ZZ↔agent 控制流上建立 UDP 会话(sid 由 ZZ 分配,agent 侧
