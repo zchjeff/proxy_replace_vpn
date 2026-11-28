@@ -25,7 +25,7 @@ make test
 # Fyne 控件树离屏测试(需 cgo,在 macOS/Windows 原生跑)
 make test-gui
 
-# 控制台浏览器级 E2E(S1–S11):真实 server + Playwright Chromium
+# 控制台浏览器级 E2E(S1–S11 + W1–W5):真实 server + Playwright Chromium
 make test-ui-console
 # 控制台 E2E + GUI 离屏测试
 make test-ui
@@ -344,13 +344,13 @@ UI 自动化截图/视频放 `test-results/<date>/ui-<platform>/`，与 `docs/zz
 | ID | 级别 | 构造/步骤 | 期望 | 状态 |
 | --- | --- | --- | --- | --- |
 | OPS-001 | P0 | `/login` 密码登录 | 登录成功；15 分钟空闲失效 | A（console 单测 + `e2e/console/01-auth`；空闲失效仍为 console 单测） |
-| OPS-002 | P0 | 新建/编辑/停用/删除通道，预检三分支 | 已放行可保存；端口可一键提升；IP 超 cap 明确提示上机改 | A（console 单测 + `e2e/console/03/04/05`） |
-| OPS-003 | P1 | 云登记、agent 探测、详情页 | 15s 内显示在线/版本/指纹；离线有原因 | A/M（登记/详情页 A：`08/09`；真实 agent 自动上线仍 M） |
+| OPS-002 | P0 | 新建/编辑通道，目标三路径；停用/启用走确认页 | ① target 在白名单内直接保存；② 越白名单但 ⊆cap → 表单顶部确认卡「提升白名单并保存」，字段报错、表单不清空；③ 超 cap → 字段报错 + 上机扩 cap 指引卡；停用前列出将断开的会话数 | A（console 单测 + `e2e/console/03/04/05`；提升确认流与「失败不清空」已入 04） |
+| OPS-003 | P1 | 接入向导五步（云身份/网络/初始白名单/出物料/等待上线）、云详情四标签、agent 探测 | 每步独立保存可中断续接；重复登记/非法 cap 字段级报错；15s 内显示在线/版本/指纹；离线有原因 | A/M（向导与详情页 A：`08/09`；真实 agent 自动上线仍 M） |
 | OPS-004 | P1 | 控制台出包并下载 `/package/{token}` | 24h 一次性 token；第二次访问失败；包内 8 件齐全 | A（`e2e/console/09-agent-package` 验证一次性与 gzip；包内 8 件仍由 selftest 覆盖） |
 | OPS-005 | P1 | 连接/审计页 | 每次 ConnStart/ConnEnd 有记录；按用户/通道/结果可查 | A/M（页面/筛选/CSV/留痕 A：`10-logs`；真实 ConnStart/End 记录仍由 Docker 自测产生） |
 | OPS-006 | P1 | 控制台踢会话/踢通道 | 存量连接立即断开；新连接按规则拒绝 | M/R（客户端推送缺口） |
 
-浏览器级自动化入口（真实 `zz` 二进制 + 临时 SQLite + Chromium，97 个用例）：
+浏览器级自动化入口（真实 `zz` 二进制 + 临时 SQLite + Chromium，100 个用例）：
 
 ```bash
 make test-ui-console
@@ -362,6 +362,17 @@ make test-ui-console
 - 用户组/个人授权表单字段名是 `group`/`channel`，后端只读 `groups`/`channels`，点击保存只闪成功但不落库。
 
 两处均补了 Go 断言/兼容读取，防止回归。
+
+2026-11-28 控制台交互重构后，E2E 契约同步如下（全部按新交互断言，100/100 通过）：
+
+- flash 分三级（成功绿/失败红/中性蓝，cookie `zzflash` + `zzflashkind`），`.flash` class 保留；
+- 通道表单失败路径：服务端 200 回渲染回填 + 字段级红字（不再 redirect 清空表单），断言 URL 停留在 action 路径 + `.fielderr` 文案 + 输入保留；
+- 提升白名单从「预勾 checkbox」改为就地确认卡（`#elevatecard` → 按钮 `name=elevate`）；超 cap 走指引卡（`#capdeny`，含上机 `zz-agent agent cap set` 命令）；
+- 白名单（allowed）编辑收编至云详情「白名单」标签（`/agent/{cloud}?tab=whitelist`）：chips、diff、影响面、确认清空卡、保存即下发；通道页底部不再有 policy 卡；
+- 停用/启用走独立确认页（`GET /channel/{cid}/toggle`）；清理云走输名确认页（`GET /clouds/del/{cloud}`，有通道时列阻断项）；
+- 云登记改为接入向导多步（`/clouds/new` 五步，`POST /clouds/wizard/identity|network|policy`）；出物料结果用结果卡承载（不再 flash 长句），一次性链接在 `#package .notice`；
+- 状态词人话化：已生效 / 等待 agent 确认 / 配置漂移 / 已停用（版本对进 `title` 悬停）；
+- 12-gaps（known-red）只同步了选择器（探测可达按钮移至 `?tab=package`），语义未动，未强改绿。
 
 ### 9.6 员工端 GUI
 
@@ -440,3 +451,5 @@ make test-ui-console
 负向脚本已覆盖：AUTH-001/002/005/006/007(控制台)/009/010、CFG-002/004、FLT-001、FLT-004。仍需脚本化的矩阵：AUTH-003/004/008/011~013、CFG-001/003/005~013、FLT-002/003/005~009。已知红项：GUI-006（强制下线）、GUI-007（通道列表推送/周期刷新）、FLT-009 的 E4001 分支；FLT-001 首连可能先得到本地 reset，脚本已用 3 次重试；AUTH-008 删除通道尚未脚本化。
 
 > 2026-11-26 的 ZZ + agent 专项复测与原型逐屏对照见 [`docs/zz-agent-test-record-2026-11-26.md`](zz-agent-test-record-2026-11-26.md)。
+>
+> 2026-11-28 控制台交互重构复测：`make test` / `go vet ./...` 通过，`make test-ui-console` **100/100 通过**。重构内容：flash 分级（成功/失败/中性）、表单失败服务端回渲染回填 + 字段级错误（通道表单与向导各步）、目标三路径（直存/提升确认卡/超 cap 指引卡）、状态徽标人话化（已生效/等待 agent 确认/配置漂移/已停用，版本对进悬停）、云详情改四标签（概览/白名单/安装与升级/命名与清理）且白名单为全平台唯一编辑处（chips + diff + 影响面 + 保存即下发 + 确认清空卡）、云登记改接入向导五步（每步独立落库、中断续接、出物料结果卡、等待上线轮询）、停用/启用与清理云改输名确认页、出物料与轮换身份结果不再走 flash 横幅。`ui/prototype.html` 已同步（S3/S4/S5/S6/S10/S11 重写，新增 W1–W5 向导屏）。已知红项清单（§4.4）未新增。

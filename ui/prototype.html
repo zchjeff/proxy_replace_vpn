@@ -125,6 +125,28 @@
   .alert{display:flex;gap:9px;align-items:flex-start;border-left:3px solid var(--bad);background:#fff7f7;border-radius:0 7px 7px 0;padding:8px 11px;margin-bottom:7px;font-size:12px}
   .alert.warn{border-color:#f0b429;background:#fffaf0}
   .alert .tm{margin-left:auto;color:var(--faint);font-size:11px;white-space:nowrap}
+  /* ---------- 表单错误 / 更多菜单 / 白名单 chips ---------- */
+  .fielderr{color:var(--bad);font-size:11px;margin-top:3px;line-height:1.5}
+  .inp.err{border-color:#f0b4b4;background:#fff7f7}
+  details.menu{position:relative;display:inline-block}
+  details.menu summary{list-style:none;cursor:pointer;color:var(--accent);font-size:12px;white-space:nowrap}
+  details.menu summary::-webkit-details-marker{display:none}
+  details.menu .menu-list{position:absolute;right:0;top:calc(100% + 4px);z-index:20;min-width:118px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 10px 24px -12px rgba(16,24,40,.35);padding:4px;font-size:12px}
+  details.menu .menu-list a{display:block;padding:5px 9px;border-radius:5px;color:#3d434d}
+  details.menu .menu-list a:hover{background:#f5f7fa}
+  details.menu .menu-list a.danger{color:var(--bad)}
+  .wlchips{display:flex;flex-wrap:wrap;gap:5px;margin:4px 0 2px}
+  .wlch{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:6px;padding:2px 8px;font-size:11.5px;font-family:ui-monospace,Menlo,monospace;background:#fff}
+  .wlch button{border:0;background:none;color:var(--faint);cursor:pointer;padding:0;font-size:13px;line-height:1}
+  .wlch.bad{border-color:#f0b4b4;background:#fff7f7;color:#9b2c2c}
+  .wlch.warn{border-color:#f2dcbb;background:#fffaf0;color:#8a5a08}
+  .diffbox{border:1px dashed #cfd4dc;border-radius:8px;padding:8px 11px;background:#fbfcfe;font-size:11.5px;line-height:1.7}
+  .diffadd{color:var(--ok)} .diffdel{color:var(--bad)}
+  .syncsteps{border:1px solid #c7d9fb;background:#f2f7ff;border-radius:8px;padding:9px 12px;margin-bottom:12px;font-size:11.5px}
+  .syncsteps li{list-style:none;padding:2px 0;color:#39404a}
+  .syncsteps li.done{color:var(--ok)} .syncsteps li.done::before{content:"✓ "}
+  .syncsteps li.pend::before{content:"○ "}
+  .syncsteps ul{margin:0;padding:0}
   /* ---------- 说明 ---------- */
   .notes{margin-top:14px;border:1px solid var(--line);border-radius:10px;background:#fff;padding:12px 16px 14px}
   .notes h3{margin:0 0 6px;font-size:11.5px;letter-spacing:.06em;color:var(--faint);text-transform:uppercase}
@@ -243,8 +265,15 @@
     <button data-go="s-users" data-f="server">S7 用户 / 组 / 权限矩阵</button>
     <button data-go="s-logs" data-f="server">S8 连接日志 · 变更留痕</button>
     <button data-go="s-sys" data-f="server">S9 agent 与四层防护</button>
-    <button data-go="s-agent" data-f="server">S10 agent 页 · 安装与升级</button>
-    <button data-go="s-cloud" data-f="server">S11 云登记表 · 新增云</button>
+    <button data-go="s-agent" data-f="server">S10 云详情 · 白名单 · 安装</button>
+    <button data-go="s-cloud" data-f="server">S11 云列表</button>
+
+    <h5>接入向导（S11 页头进入）</h5>
+    <button data-go="w-1" data-f="server">W1 向导 · 云身份</button>
+    <button data-go="w-2" data-f="server">W2 向导 · 网络</button>
+    <button data-go="w-3" data-f="server">W3 向导 · 初始白名单</button>
+    <button data-go="w-4" data-f="server">W4 向导 · 出物料</button>
+    <button data-go="w-5" data-f="server">W5 向导 · 等待上线</button>
 
     <h5>ZZ 员工客户端（桌面）</h5>
     <button data-go="c-login" data-f="client">C1 登录 / 首次签发证书</button>
@@ -380,19 +409,20 @@
             <span class="grow"></span><span class="chip">入向端口 443（唯一）</span>
           </div>
           <table class="tbl s3">
-            <tr><th>通道名</th><th>云</th><th>channel_id</th><th>目标</th><th>授权</th><th>限制</th><th>会话</th><th>状态</th></tr>
-            <tr class="clickable" data-go="s-detail"><td><b>a-prod-mysql-ro</b></td><td><span class="chip a">A</span></td><td><code>ch-a-01</code></td><td>rds1:3306</td><td>dba, dev</td><td>10 并发 · 30m</td><td>6</td><td><span class="st ok">正常</span></td></tr>
-            <tr class="clickable" data-go="s-detail"><td><b>a-report-mysql</b></td><td><span class="chip a">A</span></td><td><code>ch-a-02</code></td><td>rds2:3306</td><td>analyst</td><td>5 并发 · 60m</td><td>2</td><td><span class="st ok">正常</span></td></tr>
-            <tr class="clickable" data-go="s-detail"><td><b>a-redis-cache</b></td><td><span class="chip a">A</span></td><td><code>ch-a-03</code></td><td>192.168.11.30:6379</td><td>dev</td><td>—</td><td>4</td><td><span class="st ok">正常</span></td></tr>
-            <tr class="clickable" data-go="s-detail"><td><b>a-ssh-jump</b></td><td><span class="chip a">A</span></td><td><code>ch-a-04</code></td><td>192.168.11.5:22</td><td>ops</td><td>3 并发</td><td>1</td><td><span class="st bad">配置漂移</span></td></tr>
-            <tr class="clickable" data-go="s-detail"><td><b>a-internal-dns</b></td><td><span class="chip a">A</span></td><td><code>ch-a-05</code></td><td>192.168.11.53:53 <span class="chip">udp</span></td><td>ops, dev</td><td>空闲 60s</td><td>2</td><td><span class="st ok">正常</span></td></tr>
-            <tr class="clickable" data-go="s-detail"><td><b>b-biz-mysql</b></td><td><span class="chip b">B</span></td><td><code>ch-b-01</code></td><td>rds3:3306</td><td>dba, dev</td><td>10 并发 · 30m</td><td>9</td><td><span class="st ok">正常</span></td></tr>
-            <tr class="clickable" data-go="s-detail"><td><b>b-report-mysql</b></td><td><span class="chip b">B</span></td><td><code>ch-b-02</code></td><td>rds4:3306</td><td>analyst</td><td>10 并发 · 60m</td><td>0</td><td><span class="st warn">下发中</span></td></tr>
-            <tr class="clickable" data-go="s-detail"><td><b>b-redis-cache</b></td><td><span class="chip b">B</span></td><td><code>ch-b-03</code></td><td>192.168.20.30:6379</td><td>dev</td><td>—</td><td>7</td><td><span class="st ok">正常</span></td></tr>
+            <tr><th>通道名</th><th>云</th><th>channel_id</th><th>目标</th><th>授权</th><th>限制</th><th>会话</th><th>状态</th><th>操作</th></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>a-prod-mysql-ro</b></td><td><span class="chip a">A</span></td><td><code>ch-a-01</code></td><td>rds1:3306</td><td>dba, dev</td><td>10 并发 · 30m</td><td>6</td><td><span class="st ok" title="期望版本 v42 / agent 已应用 v42">已生效</span></td><td rowspan="9" style="width:150px"><a data-go="s-detail">详情</a> · <a data-toast="连接测试通过:ch-a-01 → rds1:3306 可达,RTT 12 ms">连接测试</a><br><details class="menu" style="margin-top:4px"><summary>更多 ⋯</summary><div class="menu-list"><a data-go="s-form">编辑</a><a data-toast="停用确认页:将断开 6 条会话(zhangchanghong 等)">停用</a><a class="danger" data-go="s-del">删除通道</a></div></details><p style="font-size:10.5px;color:#9aa1ab;margin:6px 0 0">停用 / 删除均有确认页，不在行内直接执行</p></td></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>a-report-mysql</b></td><td><span class="chip a">A</span></td><td><code>ch-a-02</code></td><td>rds2:3306</td><td>analyst</td><td>5 并发 · 60m</td><td>2</td><td><span class="st ok" title="期望版本 v42 / agent 已应用 v42">已生效</span></td></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>a-redis-cache</b></td><td><span class="chip a">A</span></td><td><code>ch-a-03</code></td><td>192.168.11.30:6379</td><td>dev</td><td>—</td><td>4</td><td><span class="st ok" title="期望版本 v42 / agent 已应用 v42">已生效</span></td></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>a-ssh-jump</b></td><td><span class="chip a">A</span></td><td><code>ch-a-04</code></td><td>192.168.11.5:22</td><td>ops</td><td>3 并发</td><td>1</td><td><span class="st bad" title="agent 实际版本高于期望版本">配置漂移</span></td></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>a-internal-dns</b></td><td><span class="chip a">A</span></td><td><code>ch-a-05</code></td><td>192.168.11.53:53 <span class="chip">udp</span></td><td>ops, dev</td><td>空闲 60s</td><td>2</td><td><span class="st ok" title="期望版本 v42 / agent 已应用 v42">已生效</span></td></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>b-biz-mysql</b></td><td><span class="chip b">B</span></td><td><code>ch-b-01</code></td><td>rds3:3306</td><td>dba, dev</td><td>10 并发 · 30m</td><td>9</td><td><span class="st ok" title="期望版本 v42 / agent 已应用 v42">已生效</span></td></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>b-report-mysql</b></td><td><span class="chip b">B</span></td><td><code>ch-b-02</code></td><td>rds4:3306</td><td>analyst</td><td>10 并发 · 60m</td><td>0</td><td><span class="st warn" title="期望版本 v42 / agent 已应用 v41">等待 agent 确认</span></td></tr>
+            <tr class="clickable" data-go="s-detail"><td><b>b-redis-cache</b></td><td><span class="chip b">B</span></td><td><code>ch-b-03</code></td><td>192.168.20.30:6379</td><td>dev</td><td>—</td><td>7</td><td><span class="st ok" title="期望版本 v42 / agent 已应用 v42">已生效</span></td></tr>
             <tr class="clickable" data-go="s-detail"><td><b>b-ssh-jump</b></td><td><span class="chip b">B</span></td><td><code>ch-b-04</code></td><td>192.168.20.5:22</td><td>ops</td><td>3 并发</td><td>0</td><td><span class="st idle">已停用</span></td></tr>
           </table>
           <p style="font-size:11.5px;color:#9aa1ab;margin:9px 0 0">通道身份是 <code>channel_id</code>，不是端口：A/B 只有一个入向 443，新增通道不开端口、不动安全组。</p>
-          <p style="font-size:11.5px;color:#9aa1ab;margin:4px 0 0">已停用：保留配置、从 agent 配置中剔除、不接受新 stream；与删除的区别是随时可恢复，且通道名仍被占用。</p>
+          <p style="font-size:11.5px;color:#9aa1ab;margin:4px 0 0">状态徽标下不再显示版本号：机器值（期望 v42 / 已应用 v41）收进悬停提示；「等待 agent 确认」= 配置已下发、等 agent 回 ACK。</p>
+          <p style="font-size:11.5px;color:#9aa1ab;margin:4px 0 0">云白名单（allowed）已收至各云详情页的「白名单」标签：<a data-go="s-agent">云 A → 白名单</a>。本页不再编辑白名单。</p>
         </div>
       </div>
     </div>
@@ -400,8 +430,9 @@
       <h3>交互说明</h3>
       <ol>
         <li>「channel_id」与「目标」必须<b>并排列出</b>：用户连错时第一时间能对比「我以为连的哪个」和「实际映射到哪」。</li>
-        <li>状态只有四种：正常 / 下发中 / 配置漂移（agent 实际配置 ≠ 通道表）/ 停用。漂移判断靠定时拉取 agent 状态 diff，不靠人看。</li>
-        <li>整行可点进详情；列表本身不做编辑，避免误改线上通道。</li>
+        <li>状态只有四种：<b>已生效 / 等待 agent 确认 / 配置漂移（agent 实际配置 ≠ 通道表）/ 已停用</b>；版本对（期望 v42 / 已应用 v41）退到悬停提示。漂移判断靠定时拉取 agent 状态 diff，不靠人看。</li>
+        <li>整行可点进详情；操作列收敛为「详情 · 连接测试 · 更多⋯」，<b>停用 / 删除不在此直接执行</b>——分别进独立确认页，避免行内误点。</li>
+        <li>底部不再放白名单编辑卡：白名单只在一处编辑（云详情 → 白名单），本页只留引导链接。</li>
         <li>YAML 导入 → 先出"差异预览 + 校验结果"，确认后才落库，不直接写。</li>
         <li><b>连接测试</b>（入口：详情页与列表操作列）：ZZ 经隧道让 agent 对通道目标做一次与业务链路一致的校验/拨号——TCP 真实拨号并测 RTT；UDP 只校验白名单（拨不出「监听不存在」）。结果语义与业务同源：E3001 隧道离线 / E2010 无配置 / E2002 通道未下发 / E3002 目标越白名单 / E3003 后端无监听。</li>
       </ol>
@@ -428,12 +459,13 @@
           <div class="alert warn" style="margin-bottom:12px"><div><b>新增 vs 编辑的差异</b>：新增只是往 agent 配置里加一条 <code>channel_id</code>，不动端口与入方向；<b>但新后端 IP:端口 还要一条出方向放行</b>。编辑改目标后，新 stream 走新目标，存量 stream 保持旧连接直到关闭。</div></div>
           <div class="grid2">
             <div>
-              <div class="field"><label class="lbl">通道名 <b>*</b> 全局唯一，强制带云前缀</label><input class="inp" id="f-name" value="b-oa-mysql" placeholder="b-xxx"></div>
+              <div class="alert" style="display:none" id="f-elevate"><div><b>目标 192.168.20.15:3306 越出当前白名单</b>，但在云 B 的 cap（192.168.0.0/16）内：<span class="diffadd">将提升白名单：+ 192.168.20.15/32 · + 端口 3306</span>，提升后签名下发并留痕。<br><button class="btn sm pri" style="margin-top:6px" data-toast="已提升 B 云白名单(+192.168.20.15/32 · +端口 3306) · 签名下发 v43 · 等 agent ACK">提升白名单并保存</button> <button class="btn sm" id="f-elevate-back">返回修改</button></div></div>
+              <div class="field"><label class="lbl">通道名 <b>*</b> 全局唯一，强制带云前缀</label><input class="inp" id="f-name" value="b-oa-mysq" placeholder="b-xxx"><div class="fielderr" id="f-name-err" style="display:none">通道名必须以云标识 b- 为前缀，且全局唯一（可用：b-oa-mysql）</div></div>
               <div class="row2">
-                <div class="field"><label class="lbl">所属云 <b>*</b></label><div class="tb" style="margin:0"><span class="chip a">A</span><span class="chip b" style="outline:2px solid #7c3aed;outline-offset:1px">B</span><span style="font-size:11px;color:#9aa1ab">决定走哪条隧道</span></div></div>
-                <div class="field"><label class="lbl">channel_id <b>*</b></label><input class="inp" value="ch-b-05（系统分配）"><span style="font-size:11px;color:#9aa1ab">隧道内标识，全局唯一；A/B 统一 443，不再需要端口</span></div>
+                <div class="field"><label class="lbl">所属云 <b>*</b></label><div class="tb" style="margin:0"><span class="chip a">A</span><span class="chip b sel" data-pick>B</span><span style="font-size:11px;color:#9aa1ab">决定走哪条隧道</span></div></div>
+                <div class="field"><label class="lbl">channel_id <b>*</b></label><input class="inp" value="ch-b-05（系统分配）" disabled><span style="font-size:11px;color:#9aa1ab">系统分配，不手填；A/B 统一 443，不再需要端口</span></div>
               </div>
-              <div class="field"><label class="lbl">后端目标 <b>*</b> 必须在 agent 的 allowed_cidrs / ports 内</label><div class="tb" style="margin:0"><input class="inp" value="192.168.20.15:3306"><button class="btn sm">预检</button><span class="st ok" style="align-self:center">白名单内 · TCP 可达 12ms</span></div></div>
+              <div class="field"><label class="lbl">后端目标 <b>*</b> 必须在 agent 的 allowed_cidrs / ports 内</label><div class="tb" style="margin:0"><input class="inp" id="f-target" value="192.168.20.15:3306" style="flex:1;min-width:130px"><span class="st ok" style="align-self:center" id="f-target-st">失焦即检：白名单内 · TCP 可达 12ms</span></div><span style="font-size:11px;color:#9aa1ab">失焦即时校验（host:port 格式 · 白名单 · 可达），不再单独设「预检」按钮</span></div>
               <div class="row2">
                 <div class="field"><label class="lbl">协议</label><div class="tb" style="margin:0"><span class="chip sel" data-pick>tcp</span><span class="chip" data-pick>udp</span><span style="font-size:11px;color:#9aa1ab">udp 保留报文边界、不重传</span></div></div>
                 <div class="field"><label class="lbl">最大并发</label><input class="inp" value="10"></div>
@@ -447,7 +479,7 @@
             </div>
             <div>
               <div class="card" style="background:#fbfcfe">
-                <h4>保存前校验</h4>
+                <h4>保存前校验 <span>服务端提交结果，逐条回显</span></h4>
                 <table class="tbl">
                   <tr><td><span class="st ok">通过</span> 名称唯一 + 前缀匹配</td></tr>
                   <tr><td><span class="st ok">通过</span> channel_id ch-b-05 未占用</td></tr>
@@ -458,10 +490,9 @@
                   <tr><td><span class="st ok">通过</span> 前缀 b- 与所属云 B 一致</td></tr>
                 </table>
                 <div class="alert" style="margin:8px 0 0;border-color:#c7d9fb;background:#f2f7ff">
-                  <div>端口不在 <code>allowed_ports</code> 里不等于要重装：<b>提升白名单 → 签名下发 → ACK</b>，秒级。只有 IP 超出 cap（<code>192.168.0.0/16</code>）才需要扩 cap：agent 页云信息卡扩登记 cap + 上机同步 agent 本地 <code>cap.yaml</code>。</div>
-                  <div class="tb" style="margin:8px 0 0"><button class="btn sm" data-toast="已提升 B 云 allowed_ports：5432 · 签名下发 v43 · 等 agent ACK">提升 allowed_ports</button><span style="font-size:11px;color:#9aa1ab;align-self:center">一键提升 + 变更留痕</span></div>
+                  <div>保存按目标位置走三条路：<b>① 在白名单内</b>直接保存；<b>② 越出白名单但在 cap 内</b>，表单顶部出现确认卡「提升白名单并保存 / 返回修改」（见左上示例），确认后才动白名单；<b>③ 超出 cap</b>，目标字段报红，并给出唯一出路——上机扩 agent 本地 cap（命令可复制），表单不丢。</div>
                 </div>
-                <div class="tb" style="margin:10px 0 0"><button class="btn pri" id="f-save">保存并下发</button><button class="btn">仅保存为草稿</button></div>
+                <div class="tb" style="margin:10px 0 0"><button class="btn pri" id="f-save">保存并下发</button><button class="btn" id="f-save-elevate-demo">试一试：目标越白名单时</button></div>
               </div>
               <div class="deploy" id="f-deploy" style="display:none">
                 <div style="font-size:11.5px;color:#6b7280;margin-bottom:4px">下发进度（只新增 stream，不涉及网络变更）</div>
@@ -478,9 +509,10 @@
       <h3>交互说明</h3>
       <ol>
         <li><code>channel_id</code><b>默认由系统分配</b>并置灰，不手填——手填是隧道内重名与漂移的主要来源。</li>
-        <li>目标是自由文本 + “预检”，预检会同时检查 <code>allowed_cidrs</code> 与 <code>allowed_ports</code>；越界直接拒绝保存（不是警告）。</li>
-        <li>保存后不跳页，原地展开四步下发进度；任一步失败（验签/白名单/落盘）则停在该步并给“重试 / 回滚”，不静默成功。</li>
-        <li>编辑态复用同屏：通道名、云、<code>channel_id</code> <b>不可改</b>（等于换通道），只能改目标/授权/限制。</li>
+        <li><b>失败不惩罚人</b>：校验失败不跳页、不清空——服务端回渲染同一张表单，回填全部输入，错误就地显示在对应字段下（左上示例为通道名前缀错误），人只改错的那一项。</li>
+        <li><b>越出白名单不再要求预勾 checkbox</b>：保存时服务端判定，出确认卡（diff + 两个按钮），「提升白名单并保存」= 确认后二次提交；超出 cap 则字段报错 + 给出上机扩 cap 的命令（可复制）。</li>
+        <li>保存后不跳页，原地展开下发进度；任一步失败（验签/白名单/落盘）则停在该步并给"重试 / 回滚"，不静默成功。</li>
+        <li>编辑态复用同屏：通道名、云、<code>channel_id</code> <b>不可改</b>（等于换通道），只能改目标/授权/限制；仅 target 变化时才重新做白名单判定。</li>
       </ol>
       <h3>需要你拍板</h3>
       <ul>
@@ -502,7 +534,7 @@
         <div class="appbody">
           <div class="pagehead">
             <div><h4>a-prod-mysql-ro <span class="chip a">A 云</span> <span class="st ok">正常</span></h4><p><code>ch-a-01</code> → rds1:3306 · 经 A agent · tcp</p></div>
-            <div class="ph-r"><button class="btn sm">编辑</button><button class="btn sm" data-toast="连接测试通过:ch-a-01 → rds1:3306 可达,RTT 12 ms">连接测试</button><button class="btn sm">停用</button><button class="btn sm danger" data-go="s-del">删除通道</button></div>
+            <div class="ph-r"><button class="btn sm" data-go="s-form">编辑</button><button class="btn sm" data-toast="连接测试通过:ch-a-01 → rds1:3306 可达,RTT 12 ms">连接测试</button><button class="btn sm" data-toast="停用确认页:将断开当前 6 条会话(zhangchanghong / wangwu / lisi …)——确认后才执行">停用</button><button class="btn sm danger" data-go="s-del">删除通道</button></div>
           </div>
           <div class="kv2" style="margin-bottom:12px">
             <div><dt>创建</dt><dd>ops-liu · 2026-09-03</dd></div>
@@ -521,6 +553,11 @@
               </table>
             </div>
             <div class="panel" data-panel="rule">
+              <div class="syncsteps" id="d1-sync" style="display:none">
+                <b>下发进度</b>（期望 v42 · agent 已应用 v41 · 每 3s 自动轮询）
+                <ul><li class="done">已保存（通道表 v42）</li><li class="done">已通知 agent</li><li class="pend" id="d1-sync-note">agent 确认中…（长时间未确认时提示检查 agent 在线状态，并给出云详情链接）</li></ul>
+                <span style="color:#9aa1ab">无 JS 时可手动刷新；agent 回 ACK 后本区自动变为「已生效」</span>
+              </div>
               <table class="tbl">
                 <tr><th>项</th><th>期望（通道表）</th><th>实际（agent）</th><th>结果</th></tr>
                 <tr><td>配置版本</td><td>v42</td><td>v42</td><td><span class="st ok">一致</span></td></tr>
@@ -528,6 +565,7 @@
                 <tr><td>目标白名单</td><td>rds1:3306</td><td>在 allowed_cidrs / ports 内</td><td><span class="st ok">通过</span></td></tr>
                 <tr><td>持久化</td><td>落盘后应用</td><td>已落盘</td><td><span class="st ok">已确认</span></td></tr>
               </table>
+              <div class="tb" style="margin-top:10px"><button class="btn sm" id="d1-demo">试一试：等待 agent 确认时</button><span style="font-size:11.5px;color:#9aa1ab">保存 / 编辑通道后，本 tab 顶部出现下发进度区，确认后转「已生效」</span></div>
               <div class="tb" style="margin-top:10px"><span style="font-size:11.5px;color:#9aa1ab">配置版本 v42 · 最近 ACK 12:04（8 分钟前）</span><span class="grow"></span><button class="btn sm">重新下发</button><button class="btn sm">查看配置包</button></div>
             </div>
             <div class="panel" data-panel="log">
@@ -554,8 +592,9 @@
       <h3>交互说明</h3>
       <ol>
         <li>「配置与验签」用<b>期望 vs agent 实际</b>两列 diff，并单独列出验签与白名单结果：这是判断「通道表是唯一事实来源」有没有被破坏的唯一手段。</li>
+        <li>保存 / 编辑通道后落在本 tab，<b>顶部出现下发进度</b>（已保存 → 已通知 agent → agent 已确认），3s 自动轮询 agent ACK；无 JS 时提示手动刷新。确认到位转「已生效」。</li>
         <li>断开单个会话是一级动作，不需要进删除向导；删除通道才走 S6。</li>
-        <li><b>停用</b>是三态里的中间态：保留配置、撤监听、拒新连接、断存量；恢复时重新下发即可，不必重建通道。</li>
+        <li><b>停用 / 启用走独立确认页</b>，不在本页行内直接执行：停用前列出将断开的存量会话，启用时说明将重新下发配置；确认后回到本 tab 的下发进度。</li>
         <li>日志 tab 与全局 S8 是同一份数据，只是预置了通道过滤，避免两套实现。</li>
       </ol>
       <h3>需要你拍板</h3>
@@ -587,8 +626,9 @@
             <tr><td><b>4</b></td><td>下发配置删除 <code>ch-a-01</code>，版本递增至 v43</td><td>agent 拒绝新 stream；存量 stream 跑到自然结束</td><td><span class="st idle">待执行</span></td></tr>
           </table>
           <div class="alert warn" style="margin-top:10px"><div><b>4 台未确认</b>（2 台离线 / 2 台旧版本）已列入待跟进，删除流程继续，不因个别客户端卡住。</div></div>
-          <div class="tb" style="margin-top:12px"><span style="font-size:11.5px;color:#6b7280;white-space:nowrap">输入通道名确认：</span><input class="inp" style="width:148px" placeholder="a-prod-mysql-ro"><span class="grow"></span><button class="btn danger">执行删除</button></div>
+          <div class="tb" style="margin-top:12px"><span style="font-size:11.5px;color:#6b7280;white-space:nowrap">输入通道名确认：</span><input class="inp" style="width:148px" placeholder="a-prod-mysql-ro"><span class="grow"></span><button class="btn danger" data-toast="删除完成:四步逐条显示结果(撤授权 ✓ · 客户端停监听 24/28 ✓ · 断开会话 ✓ · 下发删除配置 v43 ✓)· 完成徽标 + 「返回通道列表 / 查看该云白名单」">执行删除</button></div>
           <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">顺序不能颠倒：先撤授权才能保证“撤配置期间”不再进新 stream；先停监听才能避免业务方看到“端口在但连不上”而误判为业务故障。</p>
+          <p style="font-size:11.5px;color:#9aa1ab;margin:4px 0 0">执行完成后本页变为结果表：每步一行「动作 · 影响面 · 结果」逐条打勾并盖「已完成」徽标（不靠滚动横幅报结果），结尾给「返回通道列表」与「查看该云白名单」两个出口。</p>
         </div>
       </div>
     </div>
@@ -1143,70 +1183,135 @@
       <div class="app">
         <aside class="appnav"><span>总览</span><span>通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span class="cur">系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
         <div class="appbody">
-          <div class="pagehead"><div><h4>云 A · agent 与安装</h4><p>a · endpoint 47.100.12.8:443 · agent_id zz-a-01</p></div><div class="ph-r"><button class="btn sm" data-go="s-cloud">返回云登记表</button></div></div>
+          <div class="pagehead"><div><h4>云 A · agent 与安装 <span class="st ok">在线</span></h4><p>a · endpoint 47.100.12.8:443 · agent_id zz-a-01</p></div><div class="ph-r"><button class="btn sm" data-toast="已下发配置 v42：A agent 已 ACK">重新下发</button><button class="btn sm" data-tabgo="pkg">生成新物料</button><button class="btn sm" data-toast="连接测试通过:云 a 隧道在线,RTT 6 ms">连接测试</button><button class="btn sm" data-go="s-cloud">返回云列表</button></div></div>
           <div class="steps"><span class="step done">✓ 登记云（数据，无实体）</span><span class="step done">✓ 生成安装物料（签证书 · 等待上线）</span><span class="step on">● 装机上线（docker compose up -d）</span><span class="step">建通道（人工，挂在本 agent 上）</span></div>
-          <div class="grid2">
-            <div>
-              <div class="card" style="padding:14px">
-                <h4>云信息 <span>显示名与标识登记后固定；其余元数据在此维护</span></h4>
-                <div class="field"><label class="lbl">显示名（登记时定）</label><input class="inp" value="阿里云①" disabled></div>
-                <div class="field"><label class="lbl">阿里云账号（可选，用于对账）</label><input class="inp" value="" placeholder="账号 / 别名"></div>
-                <div class="field"><label class="lbl">agent endpoint（公网 IP:port）</label><div class="tb" style="margin:0"><input class="inp" style="flex:1;min-width:130px" value="47.100.12.8:443"><button class="btn sm">探测可达</button></div></div>
-                <div class="field"><label class="lbl">cap（VPC 网段；allowed 只能是它的子集）</label><input class="inp" value="192.168.11.0/24" placeholder="如 192.168.11.0/24, 逗号分隔"></div>
-                <div class="tb" style="margin:8px 0 0"><button class="btn sm">保存元数据</button></div>
-              </div>
-              <div class="card" style="padding:14px">
-                <h4>运行状态 <span class="st ok">在线</span></h4>
-                <table class="tbl">
-                  <tr><td>agent</td><td><code>zz-a-01</code>（系统派生，一云一个）</td></tr>
-                  <tr><td>endpoint</td><td><code>47.100.12.8:443</code></td></tr>
-                  <tr><td>指纹</td><td><code>8F:64:4B:…:79</code></td></tr>
-                  <tr><td>进程 uptime / RTT</td><td>2498 秒 · 6 ms</td></tr>
-                  <tr><td>最后上报</td><td>11-26 11:45:08</td></tr>
-                </table>
-                <div class="tb" style="margin:10px 0 0"><button class="btn sm">重新下发</button><button class="btn sm" data-go="s-agent">升级 / 重装</button><button class="btn sm">轮换身份</button></div>
-              </div>
-              <div class="card" style="padding:14px">
-                <h4>白名单 <span>cap 在上方云信息卡维护；allowed 由控制台维护</span></h4>
-                <table class="tbl">
-                  <tr><td>cap_cidrs</td><td><code>192.168.11.0/24</code></td></tr>
-                  <tr><td>allowed_cidrs</td><td><code>192.168.11.0/24</code></td></tr>
-                  <tr><td>allowed_ports</td><td><code>3306, 22</code></td></tr>
-                </table>
-                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">提升走「通道」的白名单编辑。agent 本地 <code>cap.yaml</code> 仍只能上机改：编辑 <code>etc/zz/cap.yaml</code> 或 <code>docker compose exec zz-agent zz-agent agent cap set …</code> 后 <code>docker compose restart</code>；扩了上方登记 cap 后，须同步扩 agent 本地，否则重新下发会被 agent 拒收。</p>
+          <div class="tabset" data-tabs="a1">
+            <div class="tabs"><button class="tab on" data-tab="ov">概览</button><button class="tab" data-tab="wl">白名单</button><button class="tab" data-tab="pkg">安装与升级</button><button class="tab" data-tab="nm">命名与清理</button></div>
+            <div class="panel on" data-panel="ov">
+              <div class="grid2">
+                <div>
+                  <div class="card" style="padding:14px">
+                    <h4>云信息 <span>显示名与标识登记后固定；其余元数据在此维护</span></h4>
+                    <div class="field"><label class="lbl">显示名（登记时定）</label><input class="inp" value="阿里云①" disabled></div>
+                    <div class="field"><label class="lbl">阿里云账号（可选，用于对账）</label><input class="inp" value="" placeholder="账号 / 别名"></div>
+                    <div class="field"><label class="lbl">agent endpoint（公网 IP:port）</label><div class="tb" style="margin:0"><input class="inp" style="flex:1;min-width:130px" value="47.100.12.8:443"><button class="btn sm">探测可达</button></div></div>
+                    <div class="field"><label class="lbl">cap（VPC 网段；allowed 只能是它的子集）</label><input class="inp" value="192.168.11.0/24" placeholder="如 192.168.11.0/24, 逗号分隔"></div>
+                    <div class="tb" style="margin:8px 0 0"><button class="btn sm">保存元数据</button></div>
+                  </div>
+                  <div class="card" style="padding:14px">
+                    <h4>运行状态 <span class="st ok">在线</span></h4>
+                    <table class="tbl">
+                      <tr><td>agent</td><td><code>zz-a-01</code>（系统派生，一云一个）</td></tr>
+                      <tr><td>endpoint</td><td><code>47.100.12.8:443</code></td></tr>
+                      <tr><td>指纹</td><td><code>8F:64:4B:…:79</code></td></tr>
+                      <tr><td>进程 uptime / RTT</td><td>2498 秒 · 6 ms</td></tr>
+                      <tr><td>最后上报</td><td>11-26 11:45:08</td></tr>
+                    </table>
+                    <div class="tb" style="margin:10px 0 0"><button class="btn sm">重新下发</button><button class="btn sm" data-tabgo="pkg">升级 / 重装</button><button class="btn sm" data-toast="已生成新身份安装物料(旧指纹保留 24h),请在「安装与升级」标签查看一次性链接">轮换身份</button></div>
+                  </div>
+                </div>
+                <div>
+                  <div class="card" style="padding:14px">
+                    <h4>该云通道 <span>5 条 · 全部挂在本 agent</span></h4>
+                    <table class="tbl">
+                      <tr><td>a-prod-mysql-ro</td><td><code>ch-a-01</code></td><td><span class="st ok">已生效</span></td></tr>
+                      <tr><td>a-report-mysql</td><td><code>ch-a-02</code></td><td><span class="st ok">已生效</span></td></tr>
+                      <tr><td>a-ssh-jump</td><td><code>ch-a-04</code></td><td><span class="st bad">配置漂移</span></td></tr>
+                    </table>
+                    <div class="tb" style="margin:8px 0 0"><a data-go="s-channels">去通道列表 →</a><a data-go="s-form" style="margin-left:10px">+ 建通道</a></div>
+                  </div>
+                  <div class="card" style="padding:14px">
+                    <h4>握手与拒绝 <span>今天 3 次</span></h4>
+                    <table class="tbl">
+                      <tr><td>10:22</td><td>185.44.2.7</td><td>指纹不匹配</td><td><span class="st bad">已拒绝</span></td></tr>
+                      <tr><td>10:19</td><td>云监控</td><td>外部扫描 443 × 14</td><td><span class="st idle">已聚合</span></td></tr>
+                      <tr><td>09:31</td><td>192.168.1.77</td><td>源 IP 不在白名单</td><td><span class="st bad">已丢弃</span></td></tr>
+                    </table>
+                  </div>
+                  <div class="card" style="padding:14px">
+                    <h4>agent 未上线时 <span>等待装机引导</span></h4>
+                    <p style="font-size:12px;color:#39404a;margin:0 0 6px">agent 还没连上：按「安装与升级」标签的命令装机后，ZZ 拨号命中即自动上线并推配置。</p>
+                    <div class="tb" style="margin:0"><button class="btn sm" data-tabgo="pkg">去出物料</button></div>
+                  </div>
+                </div>
               </div>
             </div>
-            <div>
-              <div class="card" id="package" style="padding:14px">
-                <h4>安装与升级 <span>镜像分发</span></h4>
-                <table class="tbl">
-                  <tr><td>agent_id</td><td><code>zz-a-01</code>（系统派生）</td></tr>
-                  <tr><td>镜像仓库</td><td><code>registry.example/zz/zz-agent</code>（占位，部署时配置）</td></tr>
-                </table>
-                <div class="field"><label class="lbl">镜像 tag（默认 = 当前 agent 版本；升级填新 tag）</label><input class="inp" value="a83f932"></div>
-                <div class="field"><label class="lbl">endpoint（ZZ 拨号用公网 IP:port）</label><div class="tb" style="margin:0"><input class="inp" style="flex:1;min-width:130px" value="47.100.12.8:443"><button class="btn sm">探测可达</button></div></div>
-                <div class="field"><label class="lbl">初始 allowed CIDR（⊆ cap，逗号分隔）</label><input class="inp" value="192.168.11.0/24"></div>
-                <div class="field"><label class="lbl">初始 allowed ports</label><input class="inp" value="3306, 22"></div>
-                <div class="field"><label class="lbl">接收人（留痕用）</label><input class="inp" value="ops-liu"></div>
-                <div class="tb" style="margin:12px 0 0"><button class="btn sm pri" id="pkg-gen">生成安装物料</button></div>
-                <div class="alert" style="margin:10px 0 0;border-color:#c7d9fb;background:#f2f7ff"><div><b>装机前置（仅首次）</b>：目标机已装 Docker + compose 插件；<code>docker login</code> 镜像仓库一次；安全组放行 443/tcp+udp。</div></div>
+            <div class="panel" data-panel="wl">
+              <div class="grid2">
+                <div>
+                  <div class="card" style="padding:14px">
+                    <h4>白名单（allowed） <span>全平台唯一编辑处</span></h4>
+                    <div class="field"><label class="lbl">allowed_cidrs（⊆ cap，逐条加减）</label>
+                      <div class="wlchips">
+                        <span class="wlch">192.168.11.0/24 <button>×</button></span>
+                        <span class="wlch warn">10.9.9.9/32 <button>×</button></span>
+                        <span class="wlch" style="border-style:dashed">+ 添加网段</span>
+                      </div>
+                    </div>
+                    <div class="field"><label class="lbl">allowed_ports</label>
+                      <div class="wlchips">
+                        <span class="wlch">3306 <button>×</button></span><span class="wlch">22 <button>×</button></span><span class="wlch">6379 <button>×</button></span>
+                        <span class="wlch" style="border-style:dashed">+ 添加端口</span>
+                      </div>
+                    </div>
+                    <div class="fielderr" style="display:none">以下条目超出 cap（192.168.11.0/24）：192.168.99.0/24 —— allowed 只能是 cap 的子集；要扩先扩 cap（见右栏）</div>
+                    <div class="diffbox" style="margin-top:8px">
+                      <b>保存前 diff</b>：<span class="diffadd">+ 10.9.9.9/32</span> · <span class="diffadd">+ 端口 6379</span><br>
+                      <b>影响面</b>：不影响任何现有通道（全部已授权目标仍在白名单内）
+                    </div>
+                    <div class="tb" style="margin:10px 0 0"><button class="btn sm pri" data-toast="云 a 白名单已保存:签名下发 v43 · 等 agent ACK(确认后转「已生效」)">保存白名单并下发</button><button class="btn sm" id="wl-empty-demo">试一试：清空全部条目</button></div>
+                  </div>
+                  <div class="card" id="wl-confirm-empty" style="display:none;padding:14px">
+                    <h4>确认清空 <span>防误操作</span></h4>
+                    <div class="alert" style="margin:0 0 8px"><div>提交的是<b>空列表</b>：保存后该云通道的新建与改目标都会被拒。确认要清空请点下方按钮。</div></div>
+                    <div class="tb" style="margin:0"><button class="btn sm danger" data-toast="云 a 白名单已清空并下发">确认清空并保存</button><button class="btn sm" id="wl-empty-back">返回修改</button></div>
+                  </div>
+                </div>
+                <div>
+                  <div class="card" style="padding:14px">
+                    <h4>网段上限（cap） <span>只读 · 两层上限的第一层</span></h4>
+                    <table class="tbl">
+                      <tr><td>cap_cidrs</td><td><code>192.168.11.0/24</code></td></tr>
+                      <tr><td>与白名单关系</td><td>allowed ⊆ cap；收窄 cap 要求当前 allowed 全在新 cap 内</td></tr>
+                    </table>
+                    <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">cap 在「概览 → 云信息」维护；agent 本地 <code>cap.yaml</code> 只能上机改：编辑 <code>etc/zz/cap.yaml</code> 或 <code>docker compose exec zz-agent zz-agent agent cap set …</code> 后 <code>docker compose restart</code>。扩了登记 cap 后，须同步扩 agent 本地，否则重新下发会被 agent 拒收。</p>
+                  </div>
+                </div>
               </div>
-              <div class="card" id="pkg-empty">
-                <h4>装机命令 <span>生成后展示</span></h4>
-                <table class="tbl">
-                  <tr><td>CLI 同路径</td><td><code>zz server admin package a --tag &lt;tag&gt; --endpoint 1.2.3.4:443</code></td></tr>
-                  <tr><td>物料构成</td><td>解压即 compose 项目：<code>zz-agent-a/{compose.yaml, manifest.json, etc/zz/…}</code></td></tr>
-                  <tr><td>镜像</td><td>只含二进制与容器入口，无敏感物；<code>make build-agent-image &amp;&amp; make push-agent-image</code> 先发布</td></tr>
-                </table>
-              </div>
-              <div class="card" id="pkg-done" style="display:none">
-                <h4>生成成功 <span>私钥只出现这一次</span></h4>
-                <table class="tbl">
-                  <tr><td>文件</td><td><code id="pkg-file">zz-agent-a.tar.gz</code></td><td>18 KB</td></tr>
-                  <tr><td>agent_id</td><td><code id="pkg-agentid">zz-a-01</code></td><td id="pkg-cloudtag">A 云</td></tr>
-                  <tr><td>下载链接</td><td><code>https://zz.internal/package/8f3k…</code></td><td><span class="st warn">一次性 · 24h</span></td></tr>
-                </table>
-                <pre style="font-size:11px;line-height:1.7;overflow-x:auto;white-space:pre-wrap;word-break:break-all;background:#f7f9fb;border:1px solid var(--line);border-radius:8px;padding:10px;margin:10px 0 0"><code># 1) 传物料（管理机）
+            </div>
+            <div class="panel" data-panel="pkg">
+              <div class="grid2">
+                <div>
+                  <div class="card" id="package" style="padding:14px">
+                    <h4>安装与升级 <span>镜像分发</span></h4>
+                    <table class="tbl">
+                      <tr><td>agent_id</td><td><code>zz-a-01</code>（系统派生）</td></tr>
+                      <tr><td>镜像仓库</td><td><code>registry.example/zz/zz-agent</code>（占位，部署时配置）</td></tr>
+                    </table>
+                    <div class="field"><label class="lbl">镜像 tag（默认 = 当前 agent 版本；升级填新 tag）</label><input class="inp" value="a83f932"></div>
+                    <div class="field"><label class="lbl">endpoint（ZZ 拨号用公网 IP:port）</label><div class="tb" style="margin:0"><input class="inp" style="flex:1;min-width:130px" value="47.100.12.8:443"><button class="btn sm">探测可达</button></div></div>
+                    <div class="field"><label class="lbl">初始 allowed CIDR（⊆ cap，逗号分隔）</label><input class="inp" value="192.168.11.0/24"></div>
+                    <div class="field"><label class="lbl">初始 allowed ports</label><input class="inp" value="3306, 22"></div>
+                    <div class="field"><label class="lbl">接收人（留痕用）</label><input class="inp" value="ops-liu"></div>
+                    <div class="tb" style="margin:12px 0 0"><button class="btn sm pri" id="pkg-gen">生成安装物料</button></div>
+                    <div class="alert" style="margin:10px 0 0;border-color:#c7d9fb;background:#f2f7ff"><div><b>装机前置（仅首次）</b>：目标机已装 Docker + compose 插件；<code>docker login</code> 镜像仓库一次；安全组放行 443/tcp+udp。</div></div>
+                  </div>
+                  <div class="card" id="pkg-empty">
+                    <h4>装机命令 <span>生成后展示</span></h4>
+                    <table class="tbl">
+                      <tr><td>CLI 同路径</td><td><code>zz server admin package a --tag &lt;tag&gt; --endpoint 1.2.3.4:443</code></td></tr>
+                      <tr><td>物料构成</td><td>解压即 compose 项目：<code>zz-agent-a/{compose.yaml, manifest.json, etc/zz/…}</code></td></tr>
+                      <tr><td>镜像</td><td>只含二进制与容器入口，无敏感物；<code>make build-agent-image &amp;&amp; make push-agent-image</code> 先发布</td></tr>
+                    </table>
+                  </div>
+                  <div class="card" id="pkg-done" style="display:none">
+                    <h4>生成成功 <span>私钥只出现这一次</span></h4>
+                    <table class="tbl">
+                      <tr><td>文件</td><td><code id="pkg-file">zz-agent-a.tar.gz</code></td><td>18 KB</td></tr>
+                      <tr><td>agent_id</td><td><code id="pkg-agentid">zz-a-01</code></td><td id="pkg-cloudtag">A 云</td></tr>
+                      <tr><td>下载链接</td><td><code>https://zz.internal/package/8f3k…</code></td><td><span class="st warn">一次性 · 24h</span></td></tr>
+                    </table>
+                    <pre style="font-size:11px;line-height:1.7;overflow-x:auto;white-space:pre-wrap;word-break:break-all;background:#f7f9fb;border:1px solid var(--line);border-radius:8px;padding:10px;margin:10px 0 0"><code># 1) 传物料（管理机）
 curl -fL https://zz.internal/package/8f3k… -o zz-agent-a.tar.gz
 scp zz-agent-a.tar.gz root@47.100.12.8:/opt/
 
@@ -1216,17 +1321,55 @@ cd /opt/zz-agent-a &amp;&amp; docker compose up -d
 
 # 3) 验证（容器 running = selfcheck 全绿）
 docker compose ps &amp;&amp; docker compose logs -f zz-agent</code></pre>
-                <div class="alert warn" style="margin:10px 0 0"><div>装好后<b>无需回控制台点任何按钮</b>：ZZ 下一轮拨号（≤15s）命中即自动上线并推配置。物料内私钥打包即毁，链接下载一次即删。</div></div>
-              </div>
-              <div class="card" style="padding:14px">
-                <h4>升级 / 重装</h4>
-                <pre style="font-size:11px;line-height:1.7;overflow-x:auto;white-space:pre-wrap;word-break:break-all;background:#f7f9fb;border:1px solid var(--line);border-radius:8px;padding:10px;margin:0 0 8px"><code># 管理机：先发布新镜像
+                    <div class="alert warn" style="margin:10px 0 0"><div>装好后<b>无需回控制台点任何按钮</b>：ZZ 下一轮拨号（≤15s）命中即自动上线并推配置。物料内私钥打包即毁，链接下载一次即删。</div></div>
+                  </div>
+                </div>
+                <div>
+                  <div class="card" style="padding:14px">
+                    <h4>升级 / 重装</h4>
+                    <pre style="font-size:11px;line-height:1.7;overflow-x:auto;white-space:pre-wrap;word-break:break-all;background:#f7f9fb;border:1px solid var(--line);border-radius:8px;padding:10px;margin:0 0 8px"><code># 管理机：先发布新镜像
 make build-agent-image VERSION=&lt;新&gt; &amp;&amp; make push-agent-image
 # 控制台：上表单换 tag → 生成新物料 → scp
 # 目标机：覆盖解压 + 滚动替换
 tar xzf /opt/zz-agent-a.tar.gz -C /opt/
 cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -d</code></pre>
-                <p style="font-size:11.5px;color:#9aa1ab;margin:0">上机改过 cap 的，覆盖解压前先备份 <code>etc/zz/cap.yaml</code>；compose 滚动替换，通道短暂中断，建议低峰。</p>
+                    <p style="font-size:11.5px;color:#9aa1ab;margin:0">上机改过 cap 的，覆盖解压前先备份 <code>etc/zz/cap.yaml</code>；compose 滚动替换，通道短暂中断，建议低峰。</p>
+                  </div>
+                  <div class="card" style="padding:14px">
+                    <h4>隧道固定 <span>自签证书指纹</span></h4>
+                    <table class="tbl">
+                      <tr><td>TunnelPin</td><td><code>8F:64:4B:…:79</code>（握手校验）</td></tr>
+                      <tr><td>SignPub</td><td><code>7F:0A:…</code>（签名配置公钥）</td></tr>
+                      <tr><td>轮换</td><td>双指纹并存 ≥24h 且旧指纹无握手后删旧</td></tr>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="panel" data-panel="nm">
+              <div class="grid2">
+                <div>
+                  <div class="card" style="padding:14px">
+                    <h4>命名规则 <span>只读 · 登记时定</span></h4>
+                    <table class="tbl">
+                      <tr><td>云标识</td><td><code>a</code>（小写字母开头，1-8 位字母数字）</td></tr>
+                      <tr><td>通道前缀</td><td><code>a-</code>（通道名全局唯一，删除后永久占用）</td></tr>
+                      <tr><td>channel_id</td><td>系统分配 <code>ch-a-01</code>…，不手填</td></tr>
+                      <tr><td>agent_id</td><td>系统派生 <code>zz-a-01</code>，一云一个</td></tr>
+                    </table>
+                  </div>
+                </div>
+                <div>
+                  <div class="card" style="padding:14px">
+                    <h4>清理云 <span>不可逆 · 软删</span></h4>
+                    <table class="tbl">
+                      <tr><td>该云通道</td><td><span class="st bad">5 条未删除（含 1 条已停用）</span></td></tr>
+                      <tr><td>标识占用</td><td>清理后 <code>a</code> 永久占用，不可复用</td></tr>
+                    </table>
+                    <div class="alert" style="margin:10px 0 0"><div><b>清理前请先到「通道」页逐条删除该云通道</b>（含停用未删的）。全部删空后，这里变为输名确认框。</div></div>
+                    <div class="tb" style="margin:10px 0 0"><span style="font-size:11.5px;color:#6b7280">全部删空后输入云标识确认：</span><input class="inp" style="width:56px" placeholder="a" disabled><button class="btn sm danger" data-toast="已清理(软删):云 a · 标识永久占用 · 历史日志保留">执行清理</button></div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1236,13 +1379,16 @@ cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -
     <div class="notes">
       <h3>交互说明</h3>
       <ol>
-        <li>agent 页<b>按云进入</b>：云登记表点「agent 与安装」进到该云页面，不再有云下拉——一云一 agent，agent_id 系统派生 <code>zz-&lt;cloud&gt;-01</code>。</li>
+        <li>本页按云进入，改为<b>四个标签</b>：概览（云信息 + 运行状态 + 该云通道 + 握手拒绝）、白名单（allowed 唯一编辑处）、安装与升级（出物料 / 升级 / 隧道固定）、命名与清理（命名规则 + 清理云）。高频动作（重新下发 / 生成新物料 / 连接测试）常驻页头，不藏在卡里。</li>
+        <li>「白名单」标签是<b>全平台唯一</b>的 allowed 编辑处（通道页不再编辑白名单）：条目用 chips 逐条加减，CIDR 格式与 ⊆ cap 即时校验（坏条目标红、超 cap 标黄）；保存前显示 diff（新增绿 / 移除红）与影响面（移除会波及哪些通道，逐个列名）；<b>保存即下发</b>，随后出现下发进度等 agent ACK，不再有「记得下发」尾巴。</li>
+        <li>提交空列表不设「确认清空」checkbox：就地出现确认卡，二次点击才清空——既防误操作，又不拦正常清空。</li>
         <li>表单只填四样：镜像 tag、endpoint、初始白名单、接收人。<b>agent 名称与监听地址不再可填</b>（名称由 agent_id 派生；host 网络下监听恒 0.0.0.0:443）。</li>
-        <li>生成结果区给<b>三段命令</b>：传物料（管理机 curl+scp）→ 起容器（目标机 tar+compose up）→ 验证（compose ps+logs）。装机纯手动，<b>无 install.sh</b>：物料解压即 compose 项目。</li>
+        <li>生成结果用<b>结果卡</b>承载（不再塞滚动横幅）：一次性链接单独一行可复制、三段装机命令逐条复制（传物料 curl+scp → 起容器 tar+compose up → 验证 ps+logs）、指纹 / manifest 校验信息折叠。装机纯手动，<b>无 install.sh</b>：物料解压即 compose 项目。</li>
         <li>装好后<b>无需回控制台点任何按钮</b>：ZZ 下一轮拨号（≤15s）命中即自动上线并推配置；失败退避到 5min。</li>
         <li>「探测可达」只验证 endpoint 的握手，不代表安全组已放行；未放行时先装后放行也来得及。</li>
-        <li>轮换身份、云元数据编辑（账号 / endpoint / cap）都在本页：运行状态卡负责轮换，云信息卡负责元数据。</li>
-        <li>cap 可扩可收窄：收窄要求当前 allowed 全在新 cap 内（否则先在通道页收窄白名单）；扩 cap 只改登记上界，须再上机同步 agent 本地 <code>cap.yaml</code>（<code>docker compose exec zz-agent zz-agent agent cap set …</code> + restart）后再扩 allowed 下发，否则重新下发会被 agent 拒收。</li>
+        <li>轮换身份、云元数据编辑（账号 / endpoint / cap）都在概览：运行状态卡负责轮换，云信息卡负责元数据。</li>
+        <li>cap 可扩可收窄：收窄要求当前 allowed 全在新 cap 内（否则先在白名单标签收窄）；扩 cap 只改登记上界，须再上机同步 agent 本地 <code>cap.yaml</code>（<code>docker compose exec zz-agent zz-agent agent cap set …</code> + restart）后再扩 allowed 下发，否则重新下发会被 agent 拒收。</li>
+        <li>清理云在「命名与清理」标签：该云还有通道时列出阻断项并引导先删通道；全部删空后输名（云标识）确认，软删、标识永久占用。</li>
       </ol>
       <h3>已定</h3>
       <ul>
@@ -1256,45 +1402,45 @@ cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -
     </div>
   </article>
 
-  <!-- ================= S11 云登记表 ================= -->
+  <!-- ================= S11 云列表 ================= -->
   <article class="screen" id="s-cloud" data-f="server">
-    <div class="scr-head"><span class="scr-no">S11</span><h2>云登记表 · 新增一朵云</h2><span class="scr-tag">云是数据，不是枚举</span></div>
+    <div class="scr-head"><span class="scr-no">S11</span><h2>云列表</h2><span class="scr-tag">云是数据，不是枚举</span></div>
     <div class="win">
-      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 系统状态 · 云登记表</b></div>
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 系统状态 · 云列表</b></div>
       <div class="app">
         <aside class="appnav"><span>总览</span><span>通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span class="cur">系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
         <div class="appbody">
-          <div class="pagehead"><div><h4>云登记表</h4><p>每一行就是一朵云：标识决定通道名前缀与 channel_id，一云一个 agent</p></div><div class="ph-r"><button class="btn sm" data-go="s-sys">返回系统状态</button><button class="btn sm" data-go="s-agent">去 agent 页</button></div></div>
-          <div class="card">
-            <h4>已登记云 <span>A / B 只是最早两行</span></h4>
-            <table class="tbl">
-              <tr><th>标识</th><th>显示名</th><th>阿里云账号</th><th>网段 cap（allowed）</th><th>agent</th><th>通道</th><th>操作</th></tr>
-              <tr><td><code>a</code></td><td>阿里云①</td><td>acct-88***21</td><td><code>192.168.0.0/16</code><span style="display:block;font-size:10.5px;color:#9aa1ab">allowed 192.168.11.0/24</span></td><td>zz-a-01 <span class="st ok">已连接</span></td><td>5</td><td><button class="btn sm" data-toast="连接测试通过:云 a 隧道在线,RTT 6 ms">连接测试</button></td></tr>
-              <tr><td><code>b</code></td><td>阿里云②</td><td>acct-88***47</td><td><code>192.168.0.0/16</code><span style="display:block;font-size:10.5px;color:#9aa1ab">allowed 192.168.20.0/24</span></td><td>zz-b-01 <span class="st ok">已连接</span></td><td>4</td><td><button class="btn sm" data-toast="连接测试通过:云 b 隧道在线,RTT 8 ms">连接测试</button></td></tr>
-              <tr id="reg-row-c" style="display:none"><td><code>c</code></td><td>阿里云③</td><td>acct-90***13</td><td><code>192.168.0.0/16</code><span style="display:block;font-size:10.5px;color:#9aa1ab">allowed 192.168.30.0/24</span></td><td>zz-c-01 <span class="st warn">等待上线</span></td><td>0</td><td><button class="btn sm" data-toast="连接测试失败:云 c E3001 该云隧道不可用,正在自动重连（尚未上线）">连接测试</button></td></tr>
-            </table>
-            <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">登记一行只是加数据：S10 的下拉里立刻能选到 <code>c</code>，新建通道时前缀 <code>c-</code>、<code>channel_id</code> 自动 <code>ch-c-01</code>。ZZ 与客户端都不发版。</p>
-          </div>
-          <div class="grid2">
+          <div class="pagehead"><div><h4>云登记</h4><p>每一行就是一朵云：标识决定通道名前缀与 channel_id，一云一个 agent</p></div><div class="ph-r"><button class="btn sm pri" data-go="w-1">+ 接入新云</button></div></div>
+          <table class="tbl">
+            <tr><th>标识 / 显示名</th><th>状态</th><th>网段上限 cap</th><th>通道</th><th>白名单</th><th>操作</th></tr>
+            <tr><td><code>a</code> 阿里云①</td><td><span class="st ok">在线</span></td><td><span class="chip">192.168.0.0/16</span></td><td><a data-go="s-channels">5 启用 / 5</a></td><td><a data-go="s-agent">1 段 / 4 端口</a></td><td><a data-go="s-agent">详情</a> · <a data-toast="连接测试通过:云 a 隧道在线,RTT 6 ms">连接测试</a> · <details class="menu"><summary>更多 ⋯</summary><div class="menu-list"><a data-go="s-agent">出物料 / 升级</a><a data-go="s-agent">白名单</a><a class="danger" data-toast="清理云(确认页):先删该云全部通道,再输名确认;软删、标识永久占用">清理</a></div></details></td></tr>
+            <tr><td><code>b</code> 阿里云②</td><td><span class="st ok">在线</span></td><td><span class="chip">192.168.0.0/16</span></td><td><a data-go="s-channels">4 启用 / 4</a></td><td><a data-go="s-agent">1 段 / 3 端口</a></td><td><a data-go="s-agent">详情</a> · <a data-toast="连接测试通过:云 b 隧道在线,RTT 8 ms">连接测试</a> · <details class="menu"><summary>更多 ⋯</summary><div class="menu-list"><a data-go="s-agent">出物料 / 升级</a><a data-go="s-agent">白名单</a><a class="danger" data-toast="清理云(确认页):先删该云全部通道,再输名确认;软删、标识永久占用">清理</a></div></details></td></tr>
+            <tr><td><code>c</code> 阿里云③</td><td><span class="st warn">等待上线</span></td><td><span class="chip">192.168.0.0/16</span></td><td>0 启用 / 0</td><td><a data-go="s-agent">1 段 / 2 端口</a></td><td><button class="btn sm pri" data-go="w-5">继续接入</button> · <a data-go="s-agent">详情</a></td></tr>
+            <tr><td><code>d</code> 腾讯云①</td><td><span class="st idle">未装机</span></td><td><span class="chip">10.20.0.0/16</span></td><td>0 启用 / 0</td><td>未设置</td><td><button class="btn sm pri" data-go="w-4">继续接入</button> · <a data-go="s-agent">详情</a></td></tr>
+          </table>
+          <p style="font-size:11.5px;color:#9aa1ab;margin:9px 0 0">接入没走完的云（未装机 / 等待上线）：行内「继续接入」直接回到<b>向导对应步骤</b>，已完成的步骤只读、不重填。</p>
+          <p style="font-size:11.5px;color:#9aa1ab;margin:4px 0 0">机器串（allowed / 端口全列表）不再进表格：白名单点「白名单」列进云详情查看编辑；连接测试测该云隧道在线与 RTT。</p>
+          <div class="grid2" style="margin-top:12px">
+            <div class="card" style="margin-bottom:0">
+              <h4>接入向导怎么走 <span>页头「+ 接入新云」进入</span></h4>
+              <table class="tbl">
+                <tr><td><b>① 云身份</b></td><td>标识 / 显示名 / 云账号；右侧即时派生预览（通道前缀、编号样式、agent_id），重名即时报错</td></tr>
+                <tr><td><b>② 网络</b></td><td>本云 VPC 网段 cap + agent endpoint</td></tr>
+                <tr><td><b>③ 初始白名单</b></td><td>默认预填 cap 建议值，校验 ⊆ cap，落库即 policy</td></tr>
+                <tr><td><b>④ 出物料</b></td><td>只读确认前三步 → 生成 → 结果卡（一次性链接 + 装机命令逐条复制）</td></tr>
+                <tr><td><b>⑤ 等待上线</b></td><td>自动轮询（~5s）；上线亮绿后 CTA「建第一条通道」</td></tr>
+              </table>
+              <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">每步独立保存、即时落库：中途关掉页面不丢进度，回来从对应步骤继续。</p>
+            </div>
             <div class="card" style="margin-bottom:0">
               <h4>标识与命名 <span>登记时定，建完不可改</span></h4>
               <table class="tbl">
-                <tr><td>云标识</td><td>小写字母，2–8 位，如 <code>a</code> / <code>b</code> / <code>c</code></td></tr>
+                <tr><td>云标识</td><td>小写字母开头，1–8 位字母数字，如 <code>a</code> / <code>b</code> / <code>c1</code></td></tr>
                 <tr><td>通道前缀</td><td>与标识一致，如 <code>c-prod-mysql</code></td></tr>
                 <tr><td>channel_id</td><td>系统分配 <code>ch-c-01</code>，不手填</td></tr>
                 <tr><td>agent_id</td><td>系统分配 <code>zz-c-01</code>，一云一台</td></tr>
-                <tr><td>网段</td><td>cap 填本云 VPC 网段（三朵云可同段 <code>192.168.0.0/16</code>），allowed 收到服务所在子网；出物料写进 agent 本地，后续登记 cap 在 agent 页云信息卡维护，agent 本地 cap.yaml 始终只能上机改</td></tr>
-                <tr><td>删除云</td><td>先删该云全部通道（含停用未删的），再在登记行点「清理」：软删、标识永久占用、agent 随云清理；历史日志的 <code>cloud</code> 不变孤儿</td></tr>
+                <tr><td>删除云</td><td>在云详情「命名与清理」标签：先删该云全部通道（含停用未删的），再输名确认——软删、标识永久占用、agent 随云清理；历史日志的 <code>cloud</code> 不变孤儿</td></tr>
               </table>
-            </div>
-            <div class="card" style="margin-bottom:0">
-              <h4>新增云 <span>登记 → 出物料 → 装机</span></h4>
-              <div class="field" style="margin-bottom:8px"><label class="lbl">云标识 <b>*</b></label><input class="inp" value="c"></div>
-              <div class="field" style="margin-bottom:8px"><label class="lbl">显示名 <b>*</b></label><input class="inp" value="阿里云③"></div>
-              <div class="field" style="margin-bottom:8px"><label class="lbl">阿里云账号 <b>*</b> 与 A / B 各自独立</label><input class="inp" value="acct-90***13"></div>
-              <div class="field" style="margin-bottom:8px"><label class="lbl">本云 VPC 网段 cap <b>*</b> 初始值，后续在 agent 页云信息卡维护</label><input class="inp" value="192.168.0.0/16"></div>
-              <div class="field" style="margin-bottom:8px"><label class="lbl">默认 endpoint <b>*</b></label><input class="inp" value="47.100.36.9:443"></div>
-              <div class="tb" style="margin:10px 0 0"><button class="btn sm pri" data-reg>登记并继续</button><span style="font-size:11px;color:#9aa1ab;align-self:center" id="reg-hint">证书与私钥在出物料时才生成</span></div>
             </div>
           </div>
         </div>
@@ -1303,19 +1449,273 @@ cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -
     <div class="notes">
       <h3>交互说明</h3>
       <ol>
-        <li><b>所属云不是枚举</b>：A / B 只是这张表最早的两行，C、D… 都从「新增云」进来；加云不改代码、不发客户端版本。</li>
-        <li>登记只写一行数据；<b>证书、私钥、指纹在出物料时才生成</b>，所以这一步不会多出任何密钥。</li>
-        <li>登记后回 S10 出物料、装到 C 的 ECS（镜像先 make build-agent-image && make push-agent-image），ZZ 拨号命中即自动上线——中间不需要人再点「激活」。</li>
-        <li>标识即前缀：登记时定下 <code>c</code>，通道名就必须以 <code>c-</code> 开头，这是外键约束，不是命名建议。</li>
-        <li>行内「连接测试」= 对该云隧道 ping 一次，测在线与 RTT（离线报 E3001）；通道级连接测试在通道/详情页，语义与业务链路同源（TCP 真实拨号测 RTT；UDP 只校验白名单）。</li>
+        <li><b>所属云不是枚举</b>：A / B 只是这张表最早的两行，C、D… 都从「+ 接入新云」进入向导；加云不改代码、不发客户端版本。</li>
+        <li>表格只留<b>人要看的列</b>：状态徽标（在线 / 等待上线 / 未装机）、cap chips、通道计数、白名单计数；机器串与全端口列表退场。</li>
+        <li>操作列收敛为「详情 · 连接测试 · 更多⋯」：<b>清理不再行内直点</b>，进确认页（列阻断通道 + 输名）。</li>
+        <li>接入未完成的云行内给「继续接入」主按钮：向导按已完成数据恢复到对应步骤，不重填、不重生成。</li>
+        <li>行内「连接测试」= 对该云隧道 ping 一次，测在线与 RTT（离线报 E3001）；通道级连接测试在通道页，语义与业务链路同源。</li>
+        <li>登记只写一行数据；<b>证书、私钥、指纹在向导第 ④ 步出物料时才生成</b>。</li>
       </ol>
       <h3>已定</h3>
       <ul>
         <li>云是登记表里的一行数据，不是代码里的 <code>a|b</code> 枚举；ZZ 的隧道表、客户端的云标签都由它驱动。</li>
         <li>标识建完不可改（会连带改通道名与历史日志里的 <code>cloud</code>），要改只能停通道、删登记、重建。</li>
         <li>一云一 agent：本页不提供「加第二台」入口，agent 高可用不做。</li>
-        <li>网段分两层：C 的 cap 是 <code>192.168.0.0/16</code>（VPC），allowed 收 <code>192.168.30.0/24</code>（子网），出物料写进 agent 本地。以后加服务只扩 allowed，不动 cap、不重装。</li>
+        <li>网段分两层：cap 填本云 VPC 网段（多云可同段），allowed 收到服务所在子网；出物料写进 agent 本地。以后加服务只扩 allowed，不动 cap、不重装。</li>
       </ul>
+    </div>
+  </article>
+
+  <!-- ================= W1 向导 · 云身份 ================= -->
+  <article class="screen" id="w-1" data-f="server">
+    <div class="scr-head"><span class="scr-no">W1</span><h2>接入向导 · ① 云身份</h2><span class="scr-tag">每步独立保存 · 中断可续</span></div>
+    <div class="win">
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 接入新云 · 步骤 1 / 5</b></div>
+      <div class="app">
+        <aside class="appnav"><span>总览</span><span>通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span class="cur">系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
+        <div class="appbody">
+          <div class="pagehead"><div><h4>接入新云 · 云身份</h4><p>标识登记后不可改：决定通道前缀、channel_id 与 agent_id</p></div><div class="ph-r"><button class="btn sm" data-go="s-cloud">取消</button></div></div>
+          <div class="steps"><span class="step on">① 云身份</span><span class="step">② 网络</span><span class="step">③ 初始白名单</span><span class="step">④ 出物料</span><span class="step">⑤ 等待上线</span></div>
+          <div class="grid2">
+            <div>
+              <div class="card" style="padding:14px">
+                <div class="field"><label class="lbl">云标识 <b>*</b> 小写字母开头，1-8 位字母数字</label><input class="inp" id="wiz-id" value="c"><div class="fielderr" id="wiz-id-err" style="display:none">云 c 已登记，拒绝重复登记（重复会覆盖显示名与 cap）；如需重来，请先在云列表「清理」该云，再换新标识重登记</div></div>
+                <div class="field"><label class="lbl">显示名 <b>*</b></label><input class="inp" value="阿里云③"></div>
+                <div class="field"><label class="lbl">阿里云账号（可选，用于对账）</label><input class="inp" placeholder="账号 / 别名"></div>
+                <div class="tb" style="margin:10px 0 0"><button class="btn pri" data-go="w-2">下一步：网络</button><span style="font-size:11px;color:#9aa1ab;align-self:center">本步保存即落库；证书与私钥在第 ④ 步才生成</span></div>
+              </div>
+            </div>
+            <div>
+              <div class="card" style="background:#fbfcfe">
+                <h4>即时派生预览 <span>跟着输入联动</span></h4>
+                <table class="tbl">
+                  <tr><td>通道前缀</td><td><code id="pv-prefix">c-</code>（通道名必须以它开头）</td></tr>
+                  <tr><td>channel_id</td><td><code id="pv-cid">ch-c-01</code>…（系统分配）</td></tr>
+                  <tr><td>agent_id</td><td><code id="pv-agent">zz-c-01</code>（一云一台）</td></tr>
+                </table>
+                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">标识输错在这里立刻能看出来，不用等保存报错；重名输入即报红（<a id="wiz-dup-demo">试一试：输入已占用的 a</a>）。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>向导替代旧的「单表登记 → 跳 7 卡大页」：<b>一次只问一件事</b>，每步独立保存、即时落库；中途关掉不丢进度，从云列表「继续接入」回到对应步骤。</li>
+        <li>右侧派生预览即时联动输入；<b>重名即时报错在字段下</b>，表单不清空。</li>
+        <li>已完成步骤再次进入时只读展示，不重填、不重复生成。</li>
+      </ol>
+    </div>
+  </article>
+
+  <!-- ================= W2 向导 · 网络 ================= -->
+  <article class="screen" id="w-2" data-f="server">
+    <div class="scr-head"><span class="scr-no">W2</span><h2>接入向导 · ② 网络</h2><span class="scr-tag">cap 与 endpoint</span></div>
+    <div class="win">
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 接入新云 · 步骤 2 / 5</b></div>
+      <div class="app">
+        <aside class="appnav"><span>总览</span><span>通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span class="cur">系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
+        <div class="appbody">
+          <div class="pagehead"><div><h4>接入新云 · 网络</h4><p>云 c · 阿里云③</p></div><div class="ph-r"><button class="btn sm" data-go="w-1">上一步</button><button class="btn sm" data-go="s-cloud">取消</button></div></div>
+          <div class="steps"><span class="step done">✓ 云身份</span><span class="step on">② 网络</span><span class="step">③ 初始白名单</span><span class="step">④ 出物料</span><span class="step">⑤ 等待上线</span></div>
+          <div class="grid2">
+            <div>
+              <div class="card" style="padding:14px">
+                <div class="field"><label class="lbl">本云 VPC 网段 cap <b>*</b> 多个用逗号分隔</label><textarea class="inp" rows="2" style="resize:vertical">192.168.0.0/16</textarea><div class="fielderr" id="wiz-cap-err" style="display:none">cap 网段不是合法 CIDR：not-a-cidr —— 请填本云 VPC 网段（如 192.168.0.0/16）</div></div>
+                <div class="field"><label class="lbl">agent endpoint <b>*</b> 公网 IP:端口（agent 监听 443）</label><input class="inp" value="47.100.36.9:443"><div class="fielderr" id="wiz-ep-err" style="display:none">endpoint 格式应为 公网IP:端口</div></div>
+                <div class="tb" style="margin:10px 0 0"><button class="btn pri" data-go="w-3">下一步：初始白名单</button><span style="font-size:11px;color:#9aa1ab;align-self:center"><a id="wiz-net-demo">试一试：填错 cap / endpoint</a></span></div>
+              </div>
+            </div>
+            <div>
+              <div class="card" style="background:#fbfcfe">
+                <h4>cap 与白名单的关系</h4>
+                <table class="tbl">
+                  <tr><td>cap（本步填）</td><td>本云 VPC 网段，白名单的<b>上界</b></td></tr>
+                  <tr><td>allowed（下一步填）</td><td>实际放行的网段与端口，只能是 cap 的子集</td></tr>
+                  <tr><td>以后扩服务</td><td>只扩 allowed（云详情 → 白名单），不动 cap、不重装</td></tr>
+                </table>
+                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">endpoint 是 ZZ 主动拨号连 agent 的地址（agent 配置里没有 ZZ 地址）；装完机器后 agent 上线靠它。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>cap / endpoint 校验失败：<b>错误就地在字段下</b>，已填内容保留（对照旧流程：弹横幅 + 表单清空重来）。</li>
+        <li>本步保存后云行已可出现在云列表（状态「未装机」，行内「继续接入」回到本步）。</li>
+      </ol>
+    </div>
+  </article>
+
+  <!-- ================= W3 向导 · 初始白名单 ================= -->
+  <article class="screen" id="w-3" data-f="server">
+    <div class="scr-head"><span class="scr-no">W3</span><h2>接入向导 · ③ 初始白名单</h2><span class="scr-tag">默认预填 cap 建议值</span></div>
+    <div class="win">
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 接入新云 · 步骤 3 / 5</b></div>
+      <div class="app">
+        <aside class="appnav"><span>总览</span><span>通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span class="cur">系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
+        <div class="appbody">
+          <div class="pagehead"><div><h4>接入新云 · 初始白名单</h4><p>云 c · 阿里云③ · cap 192.168.0.0/16</p></div><div class="ph-r"><button class="btn sm" data-go="w-2">上一步</button><button class="btn sm" data-go="s-cloud">取消</button></div></div>
+          <div class="steps"><span class="step done">✓ 云身份</span><span class="step done">✓ 网络</span><span class="step on">③ 初始白名单</span><span class="step">④ 出物料</span><span class="step">⑤ 等待上线</span></div>
+          <div class="grid2">
+            <div>
+              <div class="card" style="padding:14px">
+                <div class="field"><label class="lbl">初始 allowed_cidrs <b>*</b> ⊆ cap，默认预填 cap 建议值，按需收窄</label><textarea class="inp" rows="2" style="resize:vertical">192.168.0.0/16</textarea></div>
+                <div class="field"><label class="lbl">初始 allowed_ports <b>*</b> 逗号分隔</label><input class="inp" value="3306, 6379, 22, 53"><div class="fielderr" id="wiz-wl-err" style="display:none">以下条目超出 cap（192.168.0.0/16）：10.99.0.0/16 —— allowed 只能是 cap 的子集</div></div>
+                <div class="tb" style="margin:10px 0 0"><button class="btn pri" data-go="w-4">下一步：出物料</button><span style="font-size:11px;color:#9aa1ab;align-self:center"><a id="wiz-wl-demo">试一试：填超 cap 的网段</a></span></div>
+              </div>
+            </div>
+            <div>
+              <div class="card" style="background:#fbfcfe">
+                <h4>最小放行原则</h4>
+                <table class="tbl">
+                  <tr><td>能收窄就收窄</td><td>allowed 收到后端所在子网 / 端口；以后加服务再扩</td></tr>
+                  <tr><td>改动入口唯一</td><td>接入后 allowed 只在<b>云详情 → 白名单</b>一处编辑</td></tr>
+                  <tr><td>cap 不轻动</td><td>扩 cap 须同步上机改 agent 本地 cap.yaml，两处一致</td></tr>
+                </table>
+                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">这里定的就是 agent 落地白名单的初值，随物料写进 agent 本地。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>初始白名单从旧流程的「出物料表单里顺带填」提前为独立一步：出物料时<b>只读确认</b>，不再一处表单管六件事。</li>
+        <li>cidrs 预填 cap 建议值；超出 cap 的条目在字段下报错并列出超限条目。</li>
+      </ol>
+    </div>
+  </article>
+
+  <!-- ================= W4 向导 · 出物料 ================= -->
+  <article class="screen" id="w-4" data-f="server">
+    <div class="scr-head"><span class="scr-no">W4</span><h2>接入向导 · ④ 出物料</h2><span class="scr-tag">只读确认 + 生成</span></div>
+    <div class="win">
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 接入新云 · 步骤 4 / 5</b></div>
+      <div class="app">
+        <aside class="appnav"><span>总览</span><span>通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span class="cur">系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
+        <div class="appbody">
+          <div class="pagehead"><div><h4>接入新云 · 出物料</h4><p>前三步已落库，这里只读确认；生成后进入等待上线</p></div><div class="ph-r"><button class="btn sm" data-go="w-3">上一步</button><button class="btn sm" data-go="s-cloud">取消</button></div></div>
+          <div class="steps"><span class="step done">✓ 云身份</span><span class="step done">✓ 网络</span><span class="step done">✓ 初始白名单</span><span class="step on">④ 出物料</span><span class="step">⑤ 等待上线</span></div>
+          <div class="grid2">
+            <div>
+              <div class="card" style="padding:14px">
+                <h4>确认前三步 <span>只读</span></h4>
+                <table class="tbl">
+                  <tr><td>云标识 / 显示名</td><td><code>c</code> · 阿里云③</td></tr>
+                  <tr><td>cap / endpoint</td><td><code>192.168.0.0/16</code> · <code>47.100.36.9:443</code></td></tr>
+                  <tr><td>初始白名单</td><td><code>192.168.0.0/16</code> · 端口 <code>3306, 6379, 22, 53</code></td></tr>
+                </table>
+                <div class="field" style="margin-top:10px"><label class="lbl">镜像 tag（默认 = 当前 agent 版本；升级填新 tag）</label><input class="inp" value="a83f932"></div>
+                <div class="field"><label class="lbl">接收人（留痕用）</label><input class="inp" value="ops-liu"></div>
+                <div class="tb" style="margin:10px 0 0"><button class="btn pri" id="wiz-gen" data-go="w-5">生成安装物料</button><span style="font-size:11px;color:#9aa1ab;align-self:center">证书与私钥此刻才生成；物料一次性、24h 有效</span></div>
+              </div>
+              <div class="card" id="wiz-pkg-result" style="display:none;padding:14px">
+                <h4>生成成功 <span>结果卡 · 不走横幅</span></h4>
+                <table class="tbl">
+                  <tr><td>agent_id</td><td><code>zz-c-01</code></td></tr>
+                  <tr><td>下载链接</td><td><code>https://zz.internal/package/9dk4…</code> <button class="mini">复制</button></td><td><span class="st warn">一次性 · 24h</span></td></tr>
+                  <tr><td>指纹</td><td><code>3C:1D:AA:…:E2</code></td></tr>
+                </table>
+                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">链接与装机命令已带到下一步；这里只留指纹与 manifest 校验信息。</p>
+              </div>
+            </div>
+            <div>
+              <div class="card" style="background:#fbfcfe">
+                <h4>镜像信息 <span>生成前先发布镜像</span></h4>
+                <pre style="font-size:11px;line-height:1.7;overflow-x:auto;white-space:pre-wrap;word-break:break-all;background:#f7f9fb;border:1px solid var(--line);border-radius:8px;padding:10px;margin:0"><code>make build-agent-image VERSION=a83f932 \
+  && make push-agent-image</code></pre>
+                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">物料 = 解压即 compose 项目（compose.yaml + manifest.json + etc/zz/…），无 install.sh；镜像只含二进制与容器入口，无敏感物。CLI 同路径：<code>zz server admin package c --tag a83f932 --endpoint 47.100.36.9:443</code></p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>前三步<b>只读确认</b>（改上一步用「上一步」，本步不再重复填 endpoint / 白名单——旧流程这两样要在登记表单和出物料表单各填一遍）。</li>
+        <li>生成结果用<b>结果卡</b>承载：一次性链接独立一行可复制、装机命令逐条复制、指纹 / manifest 折叠；<b>不再用滚动横幅塞分号长句</b>。链接只在生成时展示一次。</li>
+        <li>升级场景（已上线云换 tag）仍走云详情 → 安装与升级的同款表单。</li>
+      </ol>
+    </div>
+  </article>
+
+  <!-- ================= W5 向导 · 等待上线 ================= -->
+  <article class="screen" id="w-5" data-f="server">
+    <div class="scr-head"><span class="scr-no">W5</span><h2>接入向导 · ⑤ 等待上线</h2><span class="scr-tag">自动轮询 · 无需人点上线</span></div>
+    <div class="win">
+      <div class="win-bar"><i class="dots"></i><b>ZZ 控制台 · 接入新云 · 步骤 5 / 5</b></div>
+      <div class="app">
+        <aside class="appnav"><span>总览</span><span>通道管理</span><span>用户与组</span><span>连接日志</span><span>变更留痕</span><span class="cur">系统状态</span><em><b>ops-admin</b>管理员 · 退出</em></aside>
+        <div class="appbody">
+          <div class="pagehead"><div><h4>接入新云 · 等待上线</h4><p>云 c · 阿里云③ · agent_id zz-c-01</p></div><div class="ph-r"><button class="btn sm" data-go="s-cloud">返回云列表</button></div></div>
+          <div class="steps"><span class="step done">✓ 云身份</span><span class="step done">✓ 网络</span><span class="step done">✓ 初始白名单</span><span class="step done">✓ 出物料</span><span class="step on">⑤ 等待上线</span></div>
+          <div class="grid2">
+            <div>
+              <div class="syncsteps">
+                <b>上线进度</b>（每 5s 自动轮询）
+                <ul id="w5-list">
+                  <li class="done">已登记（c · 阿里云③）</li>
+                  <li class="done">安装物料已生成（zz-c-01 · 指纹 3C:1D:AA:…:E2）</li>
+                  <li class="pend" id="w5-note">装机上线中…ZZ 按指纹拨号，命中即自动上线并推配置</li>
+                </ul>
+                <div class="tb" style="margin:6px 0 0"><button class="btn sm" id="w5-online">试一试：agent 上线了</button><span style="font-size:11px;color:#9aa1ab">演示用；真实场景无需人点任何按钮</span></div>
+              </div>
+              <div class="card" style="padding:14px">
+                <h4>装机命令 <span>结果卡带来的三条</span></h4>
+                <pre style="font-size:11px;line-height:1.7;overflow-x:auto;white-space:pre-wrap;word-break:break-all;background:#f7f9fb;border:1px solid var(--line);border-radius:8px;padding:10px;margin:0"><code># 1) 传物料（管理机）
+curl -fL https://zz.internal/package/9dk4… -o zz-agent-c.tar.gz
+scp zz-agent-c.tar.gz root@47.100.36.9:/opt/
+# 2) 起容器（目标机）
+tar xzf /opt/zz-agent-c.tar.gz -C /opt/ && cd /opt/zz-agent-c && docker compose up -d
+# 3) 验证
+docker compose ps && docker compose logs -f zz-agent</code></pre>
+                <div class="tb" style="margin:8px 0 0"><button class="mini">复制</button><span style="font-size:11px;color:#9aa1ab">逐条复制</span></div>
+              </div>
+              <div class="card" id="w5-cta" style="display:none;padding:14px">
+                <h4>接入完成 <span class="st ok">在线</span></h4>
+                <div class="tb" style="margin:0"><button class="btn pri sm" data-go="s-form">建第一条通道</button><button class="btn sm" data-go="s-agent">查看云详情</button><button class="btn sm" data-go="s-cloud">返回云列表</button></div>
+              </div>
+            </div>
+            <div>
+              <div class="card" style="padding:14px">
+                <h4>未上线排查清单</h4>
+                <table class="tbl">
+                  <tr><td>① 安全组入向</td><td>443 <b>tcp + udp 都要放行</b>（QUIC 走 udp）</td></tr>
+                  <tr><td>② 镜像可拉</td><td>目标机已 <code>docker login</code> 镜像仓库</td></tr>
+                  <tr><td>③ 物料传对机器</td><td>endpoint 47.100.36.9 是本机公网 IP</td></tr>
+                </table>
+                <p style="font-size:11.5px;color:#9aa1ab;margin:8px 0 0">超过 2 分钟未上线，按清单逐项核对；都对了仍不上线，看 agent 容器日志（<code>docker compose logs zz-agent</code>）。</p>
+              </div>
+              <div class="card" style="padding:14px">
+                <h4>中断了怎么办</h4>
+                <table class="tbl">
+                  <tr><td>关掉本页</td><td>不丢进度：云列表行内「继续接入」回到本步</td></tr>
+                  <tr><td>物料链接过期</td><td>本页重生成（旧指纹保留 24h）</td></tr>
+                  <tr><td>已上线</td><td>本步直接显示「接入完成」+ 建通道入口</td></tr>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h3>交互说明</h3>
+      <ol>
+        <li>装完<b>无需回控制台点任何按钮</b>：ZZ 按登记指纹每 15s 拨号，命中即自动上线并推配置；本页 5s 轮询刷新状态（无 JS 时提示手动刷新）。</li>
+        <li>上线后向导收口：亮「接入完成」，主 CTA「<b>建第一条通道</b>」（带 cloud 预填）——不把人丢回大列表自己找入口。</li>
+        <li>排查清单是这一步的主要内容：安全组 443 tcp+udp / docker login / 物料传对机器，覆盖过去接入卡住的三大原因。</li>
+      </ol>
     </div>
   </article>
 
@@ -1377,13 +1777,6 @@ cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -
     }
     const pk = e.target.closest('[data-pick]');
     if (pk) { pk.parentElement.querySelectorAll('[data-pick]').forEach(x => x.classList.remove('sel')); pk.classList.add('sel'); return; }
-    const reg = e.target.closest('[data-reg]');
-    if (reg) {
-      document.getElementById('reg-row-c').style.display = '';
-      document.getElementById('reg-hint').textContent = '已登记 · 去 S10（agent 页）生成安装物料';
-      toast('已登记云 c · 阿里云③：前缀 c- · channel_id ch-c-01 · agent_id zz-c-01 · 去 S10 出物料');
-      return;
-    }
     if (e.target.closest('#pkg-gen')) {
       document.getElementById('pkg-file').textContent = 'zz-agent-a.tar.gz';
       document.getElementById('pkg-agentid').textContent = 'zz-a-01';
@@ -1412,15 +1805,23 @@ cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -
   });
   let tt;
   function toast(msg){ const el = document.getElementById('toast'); el.textContent = msg; el.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => el.classList.remove('on'), 3400); }
-  // 新增通道：名称前缀校验
+  // 新增通道：名称前缀校验（字段级错误，不清空表单）
   const nameInp = document.getElementById('f-name');
   if (nameInp) nameInp.addEventListener('input', () => {
     const ok = /^[ab]-[a-z0-9-]+$/.test(nameInp.value);
     nameInp.style.borderColor = ok ? '#c6e9d4' : '#f0b4b4';
+    const err = document.getElementById('f-name-err');
+    if (err) err.style.display = ok ? 'none' : '';
   });
-  // 新增通道：下发进度
+  // 新增通道：下发进度（先过名称校验，失败留在表单）
   const save = document.getElementById('f-save');
   if (save) save.onclick = () => {
+    if (nameInp && !/^[ab]-[a-z0-9-]+$/.test(nameInp.value)) {
+      document.getElementById('f-name-err').style.display = '';
+      nameInp.style.borderColor = '#f0b4b4';
+      toast('校验失败：错误显示在字段下 · 已填内容全部保留，不清空表单');
+      return;
+    }
     const box = document.getElementById('f-deploy');
     box.style.display = 'block';
     const steps = document.getElementById('f-steps').children;
@@ -1436,6 +1837,82 @@ cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -
       }
       lis[i].classList.add('done'); i++; setTimeout(tick, 550);
     })();
+  };
+  // 跨屏切标签：页头按钮 data-tabgo → 云详情对应标签
+  document.addEventListener('click', e => {
+    const t = e.target.closest('[data-tabgo]');
+    if (t) { const tab = document.querySelector('.tab[data-tab="' + t.dataset.tabgo + '"]'); if (tab) tab.click(); }
+  });
+  // S4 演示：目标越白名单 → 就地确认卡；返回修改 → 收起
+  const fEleDemo = document.getElementById('f-save-elevate-demo');
+  if (fEleDemo) fEleDemo.onclick = () => {
+    document.getElementById('f-elevate').style.display = '';
+    const st = document.getElementById('f-target-st');
+    document.getElementById('f-target').classList.add('err');
+    if (st) { st.className = 'st warn'; st.textContent = '不在白名单内（在 cap 内）→ 顶部出现确认卡'; }
+  };
+  const fEleBack = document.getElementById('f-elevate-back');
+  if (fEleBack) fEleBack.onclick = () => {
+    document.getElementById('f-elevate').style.display = 'none';
+    const st = document.getElementById('f-target-st');
+    document.getElementById('f-target').classList.remove('err');
+    if (st) { st.className = 'st ok'; st.textContent = '失焦即检：白名单内 · TCP 可达 12ms'; }
+  };
+  // S5 演示：下发进度区展开 / 收起
+  const d1Demo = document.getElementById('d1-demo');
+  if (d1Demo) d1Demo.onclick = () => {
+    const s = document.getElementById('d1-sync');
+    s.style.display = s.style.display === 'none' ? '' : 'none';
+  };
+  // S10 演示：白名单空提交 → 确认清空卡
+  const wlDemo = document.getElementById('wl-empty-demo');
+  if (wlDemo) wlDemo.onclick = () => { document.getElementById('wl-confirm-empty').style.display = ''; wlDemo.disabled = true; };
+  const wlBack = document.getElementById('wl-empty-back');
+  if (wlBack) wlBack.onclick = () => { document.getElementById('wl-confirm-empty').style.display = 'none'; if (wlDemo) wlDemo.disabled = false; };
+  // W1 派生预览联动 + 重名演示
+  const wizId = document.getElementById('wiz-id');
+  if (wizId) {
+    const upd = () => {
+      const v = (wizId.value.trim().replace(/[^a-z0-9]/g,'') || 'c');
+      document.getElementById('pv-prefix').textContent = v + '-';
+      document.getElementById('pv-cid').textContent = 'ch-' + v + '-01';
+      document.getElementById('pv-agent').textContent = 'zz-' + v + '-01';
+      const err = document.getElementById('wiz-id-err');
+      if (err) { err.style.display = 'none'; wizId.classList.remove('err'); }
+    };
+    wizId.addEventListener('input', upd); upd();
+  }
+  const wizDup = document.getElementById('wiz-dup-demo');
+  if (wizDup) wizDup.onclick = () => {
+    if (!wizId) return;
+    wizId.value = 'a';
+    wizId.dispatchEvent(new Event('input'));
+    document.getElementById('wiz-id-err').style.display = '';
+    wizId.classList.add('err');
+    toast('云 a 已登记，拒绝重复登记 —— 错误在字段下，表单不清空');
+  };
+  // W2 / W3 错误演示
+  const w2Demo = document.getElementById('wiz-net-demo');
+  if (w2Demo) w2Demo.onclick = () => {
+    document.getElementById('wiz-cap-err').style.display = '';
+    document.getElementById('wiz-ep-err').style.display = '';
+  };
+  const w3Demo = document.getElementById('wiz-wl-demo');
+  if (w3Demo) w3Demo.onclick = () => { document.getElementById('wiz-wl-err').style.display = ''; };
+  // W4 生成演示：结果卡展开
+  const wizGen = document.getElementById('wiz-gen');
+  if (wizGen) wizGen.addEventListener('click', () => {
+    setTimeout(() => { const r = document.getElementById('wiz-pkg-result'); if (r) r.style.display = ''; }, 450);
+  });
+  // W5 模拟上线：第三步转绿 + 接入完成 CTA
+  const w5Btn = document.getElementById('w5-online');
+  if (w5Btn) w5Btn.onclick = () => {
+    const note = document.getElementById('w5-note');
+    note.classList.remove('pend'); note.classList.add('done');
+    note.textContent = '装机上线：agent 已连接 · 配置已自动下发（v1）';
+    document.getElementById('w5-cta').style.display = '';
+    w5Btn.disabled = true;
+    toast('云 c 已上线 · 向导收口：建第一条通道入口已亮出');
   };
   go(location.hash.slice(1) || 's-login');
 </script>
