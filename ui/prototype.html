@@ -1384,7 +1384,7 @@ cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -
         <li>提交空列表不设「确认清空」checkbox：就地出现确认卡，二次点击才清空——既防误操作，又不拦正常清空。</li>
         <li>表单只填四样：镜像 tag、endpoint、初始白名单、接收人。<b>agent 名称与监听地址不再可填</b>（名称由 agent_id 派生；host 网络下监听恒 0.0.0.0:443）。</li>
         <li>生成结果用<b>结果卡</b>承载（不再塞滚动横幅）：一次性链接单独一行可复制、三段装机命令逐条复制（传物料 curl+scp → 起容器 tar+compose up → 验证 ps+logs）、指纹 / manifest 校验信息折叠。装机纯手动，<b>无 install.sh</b>：物料解压即 compose 项目。</li>
-        <li>装好后<b>无需回控制台点任何按钮</b>：ZZ 下一轮拨号（≤15s）命中即自动上线并推配置；失败退避到 5min。</li>
+        <li>装好后<b>无需回控制台点任何按钮</b>：ZZ 下一轮拨号（≤15s）命中即自动上线并推配置；等待装机期间每 15s 平拍重试。</li>
         <li>「探测可达」只验证 endpoint 的握手，不代表安全组已放行；未放行时先装后放行也来得及。</li>
         <li>轮换身份、云元数据编辑（账号 / endpoint / cap）都在概览：运行状态卡负责轮换，云信息卡负责元数据。</li>
         <li>cap 可扩可收窄：收窄要求当前 allowed 全在新 cap 内（否则先在白名单标签收窄）；扩 cap 只改登记上界，须再上机同步 agent 本地 <code>cap.yaml</code>（<code>docker compose exec zz-agent zz-agent agent cap set …</code> + restart）后再扩 allowed 下发，否则重新下发会被 agent 拒收。</li>

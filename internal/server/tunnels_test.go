@@ -13,6 +13,19 @@ import (
 	"zz/internal/store"
 )
 
+// TestBackoffCap 已上线过的 agent 掉线重拨封顶 30s(PROJECT.md「上线发现与心跳」表):
+// agent 重启/升级是常规运维动作,重连恢复必须快,不允许重新拉长到 2m/5m。
+func TestBackoffCap(t *testing.T) {
+	if last := backoffs[len(backoffs)-1]; last != 30*time.Second {
+		t.Fatalf("backoffs 尾档应为 30s 封顶,实际 %s", last)
+	}
+	for i, d := range backoffs {
+		if d > 30*time.Second {
+			t.Fatalf("backoffs[%d]=%s 超过 30s 封顶", i, d)
+		}
+	}
+}
+
 // TestTunnelEnsureRestartStop 覆盖运行期 agent 上线/换包/清理的生命周期:
 // Ensure 起管理循环,Restart 换 endpoint/指纹,Stop 取消并退出。
 func TestTunnelEnsureRestartStop(t *testing.T) {

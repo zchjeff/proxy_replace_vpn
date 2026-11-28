@@ -21,7 +21,7 @@
   {{if .Agent}}{{if eq .Agent.Status "online"}}
   <div class="step done"><b>✓ 装机上线</b>目标机 docker compose up -d<br>ZZ 拨号命中 → 在线</div>
   {{else}}
-  <div class="step on"><b>● 装机上线</b>目标机 docker compose up -d<br>等待 ZZ 拨号命中(每 15s,失败退避 5min)</div>
+  <div class="step on"><b>● 装机上线</b>目标机 docker compose up -d<br>等待 ZZ 拨号命中(每 15s 平拍)</div>
   {{end}}{{else}}
   <div class="step"><b>装机上线</b>未出物料</div>
   {{end}}

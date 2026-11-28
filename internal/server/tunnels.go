@@ -31,8 +31,9 @@ const (
 	testCallWait = 8 * time.Second // 连接测试等 agent 应答
 )
 
-// backoffs 是断线重连退避序列。
-var backoffs = []time.Duration{5 * time.Second, 30 * time.Second, 2 * time.Minute, 5 * time.Minute}
+// backoffs 是已上线过的 agent 断线重拨退避序列,封顶 30s:
+// agent 重启/升级是常规运维动作,恢复必须快;30s 下限足够避免打爆对端。
+var backoffs = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second}
 
 // route 是 agent 侧 sid → 客户端会话(sid) 的回程路由。
 type route struct {
@@ -141,8 +142,8 @@ func (m *TunnelMgr) Manage(ctx context.Context, ag store.Agent) {
 			} else if seen > 0 {
 				_ = m.st.AddAlert(ctx, ag.CloudID, "tunnel_dial", err.Error())
 			}
-			// 尚未上线的新 agent 按 15s 探测(等待装机),不指数退避;
-			// 已上线过的掉线按 5s→30s→2m→5m 退避,避免打爆对端。
+			// 尚未上线的新 agent 按 15s 探测(等待装机),不退避;
+			// 已上线过的掉线按 5s→15s→30s(封顶)退避,重启/升级后 ≤30s 内重连。
 			delay := backoffs[bi]
 			if seen == 0 && !handshake {
 				delay = 15 * time.Second

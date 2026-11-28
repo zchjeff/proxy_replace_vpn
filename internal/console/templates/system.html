@@ -61,7 +61,7 @@
         {{else}}<tr><td colspan="5" class="empty">还没有 agent;生成安装物料后登记为等待上线。</td></tr>{{end}}
         </tbody>
       </table>
-      <p class="footer">等待上线:ZZ 每 15s 拨号一次,命中即变「已连接」并主动下发;连续失败退避到 5min。云登记 {{.Clouds}} 朵。</p>
+      <p class="footer">等待上线:ZZ 每 15s 拨号一次,命中即变「已连接」并主动下发;已上线过的掉线按 5s→15s→30s 退避重拨。云登记 {{.Clouds}} 朵。</p>
     </div>
 
     <div class="card">

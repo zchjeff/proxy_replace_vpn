@@ -499,7 +499,7 @@ ssh root@A_IP 'tar xzf /opt/zz-agent-a.tar.gz -C /opt/ && cd /opt/zz-agent-a && 
 ssh root@A_IP 'cd /opt/zz-agent-a && docker compose ps && docker compose logs -f zz-agent'
 ```
 
-容器入口（镜像内 `/usr/local/bin/zz-agent-entrypoint`）依次完成：校验 `/etc/zz/{certs/agent.crt, certs/agent.key, policy.yaml, cap.yaml}` 齐套 → `selfcheck`（试绑 443，未全绿容器退出）→ 前台 `agent run`。装好后**无需回控制台点任何按钮**：ZZ 下一轮拨号（≤15s，失败退避 5min）命中即自动上线并推配置。
+容器入口（镜像内 `/usr/local/bin/zz-agent-entrypoint`）依次完成：校验 `/etc/zz/{certs/agent.crt, certs/agent.key, policy.yaml, cap.yaml}` 齐套 → `selfcheck`（试绑 443，未全绿容器退出）→ 前台 `agent run`。装好后**无需回控制台点任何按钮**：ZZ 下一轮拨号（≤15s，平拍不退避）命中即自动上线并推配置。
 
 ```yaml
 # /etc/zz/policy.yaml —— 包里预填，之后可在本机改；白名单不接受下发
@@ -557,11 +557,11 @@ B 侧只换物料：`zz server admin package b --endpoint B_IP:443`，装机命�
 
 | 阶段 | 行为 |
 | --- | --- |
-| 等待上线 `pending` | 包一生成就登记。ZZ 每 15s 试一次握手，失败按 5s → 30s → 2min → 5min 退避 |
+| 等待上线 `pending` | 包一生成就登记。ZZ 每 15s 试一次握手（平拍不退避，等待装机是常态） |
 | 已连接 `online` | 握手 + 指纹匹配成功，隧道建立；ZZ 立即下发当前配置，agent 回 ACK |
 | 心跳保活 | 上线后不再探测，改走应用层 ping 10s / 连续 3 次无响应判定断链 |
-| 断链 `degraded` | 回到探测节奏（前 2 分钟 15s 一次），期间客户端看到 `E3001` |
-| 离线 `offline` | 探测退避到 5min 后转离线，S9 标黄；告警同源同类 10 分钟合并，不刷屏 |
+| 断链 `degraded` | 回到重拨节奏，退避 5s → 15s → 30s 封顶；期间客户端看到 `E3001` |
+| 离线 `offline` | 拨号失败即转离线，S9 标黄；探测按 30s 封顶节奏持续，agent 重启/升级后 ≤30s 内自动重连；告警同源同类 10 分钟合并，不刷屏 |
 
 **指纹已知，才敢探测**：这是「按图索骥」，不是盲扫——ZZ 生成时就知道该端点的证书指纹，握手对不上直接丢弃并记一条拒绝日志。它与「谁连上来都先信任」的 TOFU 是两件事。
 
