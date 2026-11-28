@@ -11,12 +11,12 @@
     <div class="field" style="min-width:140px;margin:0"><label>组</label>
       <select name="group"><option value="">全部组</option>{{range .Groups}}<option value="{{.Name}}" {{if eq $.FGroup .Name}}selected{{end}}>{{.Name}}</option>{{end}}</select>
     </div>
-    <div class="field" style="min-width:140px;margin:0"><label>状态</label>
+    <div class="field" style="min-width:150px;margin:0"><label>状态</label>
       <select name="status"><option value="">全部状态</option>
-        <option value="正常" {{if eq .FStatus "正常"}}selected{{end}}>正常</option>
-        <option value="下发中" {{if eq .FStatus "下发中"}}selected{{end}}>下发中</option>
+        <option value="已生效" {{if eq .FStatus "已生效"}}selected{{end}}>已生效</option>
+        <option value="等待 agent 确认" {{if eq .FStatus "等待 agent 确认"}}selected{{end}}>等待 agent 确认</option>
         <option value="配置漂移" {{if eq .FStatus "配置漂移"}}selected{{end}}>配置漂移</option>
-        <option value="停用" {{if eq .FStatus "停用"}}selected{{end}}>停用</option>
+        <option value="已停用" {{if eq .FStatus "已停用"}}selected{{end}}>已停用</option>
       </select>
     </div>
     <button class="btn" type="submit">筛选</button>
@@ -38,41 +38,26 @@
       <td><span class="chip">{{.Ch.Proto}}</span></td>
       <td class="nowrap">并发 {{.Ch.MaxSessions}}<div class="hint">{{.Idle}}</div></td>
       <td>{{if .Sessions}}<a href="/channel/{{.Ch.ChannelID}}?tab=sessions">{{.Sessions}}</a>{{else}}0{{end}}</td>
-      <td><span class="chip {{.Tone}}">{{.Status}}</span><div class="hint">v{{.ExpVer}} / v{{.Applied}}</div></td>
+      <td><span class="chip {{.Tone}}" title="期望版本 v{{.ExpVer}} / agent 已应用 v{{.Applied}}">{{.Status}}</span></td>
       <td class="nowrap">
         <a class="btn sm" href="/channel/{{.Ch.ChannelID}}">详情</a>
-        <a class="btn sm" href="/channels/edit?cid={{.Ch.ChannelID}}">编辑</a>
         <form class="inline" method="post" action="/channels/test"><input type="hidden" name="channel_id" value="{{.Ch.ChannelID}}"><button class="btn sm" type="submit" title="经隧道让 agent 对目标做一次真实校验/拨号">连接测试</button></form>
-        <form class="inline" method="post" action="/channels/toggle"><input type="hidden" name="channel_id" value="{{.Ch.ChannelID}}"><button class="btn sm" type="submit">{{if .Ch.Enabled}}停用{{else}}启用{{end}}</button></form>
-        <a class="btn sm danger" href="/channels/delete/{{.Ch.ChannelID}}">删除</a>
+        <details class="menu">
+          <summary>更多⋯</summary>
+          <div class="menu-list">
+            <a href="/channels/edit?cid={{.Ch.ChannelID}}">编辑</a>
+            <a href="/channel/{{.Ch.ChannelID}}/toggle">{{if .Ch.Enabled}}停用{{else}}启用{{end}}(有确认页)</a>
+            <a class="danger" href="/channels/delete/{{.Ch.ChannelID}}">删除</a>
+          </div>
+        </details>
       </td>
     </tr>
   {{else}}
-    <tr><td colspan="9" class="empty">没有匹配的通道。</td></tr>
+    <tr><td colspan="9" class="empty">没有匹配的通道。<a href="/channels/new">新增第一条通道 →</a></td></tr>
   {{end}}
   </tbody>
 </table>
 </div>
 
-{{if .Policies}}
-<div class="card">
-  <div class="card-h"><h2>云白名单(allowed)</h2><span class="hint">allowed 只能是云登记表 cap 的子集</span></div>
-  {{range .Clouds}}
-  {{if index $.Policies .ID}}
-  <form method="post" action="/policy" style="border-top:1px solid var(--line);padding:12px 0">
-    <input type="hidden" name="cloud" value="{{.ID}}">
-    <div class="row">
-      <div style="flex:1;min-width:260px"><b>{{.Display}}</b> <span class="hint mono">{{.ID}}</span>
-        <div class="hint">cap: {{join .CapCIDRs ", "}}</div>
-      </div>
-      <div class="field" style="flex:2;min-width:240px;margin:0"><label>allowed_cidrs(逗号分隔)</label><input type="text" name="cidrs" value="{{join (index $.Policies .ID).AllowedCIDRs ", "}}"></div>
-      <div class="field" style="min-width:160px;margin:0"><label>allowed_ports</label><input type="text" name="ports" value="{{range $i,$p := (index $.Policies .ID).AllowedPorts}}{{if $i}},{{end}}{{$p}}{{end}}"></div>
-      <button class="btn" type="submit">保存白名单</button>
-    </div>
-    <label class="hint"><input type="checkbox" name="confirm_clear" value="1"> 确认清空(仅在确实要清空时勾选)</label>
-  </form>
-  {{end}}
-  {{end}}
-</div>
-{{end}}
+<p class="footer">云白名单(allowed)已收至各云详情页的「白名单」标签:<a href="/clouds">云登记 → 详情 → 白名单</a>。通道目标必须落在白名单内,越界保存时会给出确认或指引。</p>
 {{end}}

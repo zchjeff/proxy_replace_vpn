@@ -1,0 +1,46 @@
+{{define "content"}}
+<h1>清理云 {{.Cloud.Display}}</h1>
+<p class="sub">清理 = 软删:登记标记删除、agent 停止、日志保留;标识与历史通道名永久占用,不可复用。</p>
+
+<div class="grid side">
+  <div class="card">
+    <h2>清理影响</h2>
+    <div class="kv">
+      <div class="k">云标识</div><div class="mono">{{.Cloud.ID}}({{.Cloud.Display}})</div>
+      <div class="k">通道</div><div>{{len .Blockers}} 条未删除{{if .Blockers}}(须先清空){{end}}</div>
+      <div class="k">agent</div><div>{{if .HadAgent}}登记一并移除,agent 停止{{else}}无{{end}}</div>
+      <div class="k">历史日志</div><div>按标识保留</div>
+      <div class="k">可逆性</div><div><span class="chip error">不可逆:标识永久占用,重建须换新标识</span></div>
+    </div>
+    {{if .Blockers}}
+    <table style="margin-top:12px">
+      <thead><tr><th>未删除通道</th><th>channel_id</th><th>target</th></tr></thead>
+      <tbody>
+      {{range .Blockers}}
+        <tr><td>{{.Name}}</td><td class="mono">{{.ChannelID}}</td><td class="mono">{{.Target}}</td></tr>
+      {{end}}
+      </tbody>
+    </table>
+    <div class="danger-box" style="margin-top:12px">该云还有 {{len .Blockers}} 条未删除通道,清理前请先到「通道」页逐条删除。</div>
+    {{else}}
+    <div class="notice">当前没有通道,可以清理。</div>
+    {{end}}
+  </div>
+
+  <div class="card">
+    <h2>确认清理</h2>
+    {{if .Blockers}}
+    <p class="hint">先删除上方列出的通道,再回来清理本云。</p>
+    <a class="btn" href="/channels?cloud={{.Cloud.ID}}">去删通道</a>
+    {{else}}
+    <p class="hint">请输入云标识 <b class="mono">{{.Cloud.ID}}</b> 以确认。此操作不可撤销。</p>
+    <form method="post" action="/clouds/del">
+      <input type="hidden" name="id" value="{{.Cloud.ID}}">
+      <div class="field"><label>云标识</label><input type="text" name="confirm" autocomplete="off" placeholder="{{.Cloud.ID}}" required></div>
+      <button class="btn danger" type="submit">执行清理</button>
+      <a class="btn" href="/agent/{{.Cloud.ID}}?tab=naming">取消</a>
+    </form>
+    {{end}}
+  </div>
+</div>
+{{end}}

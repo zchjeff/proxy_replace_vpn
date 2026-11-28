@@ -1,0 +1,210 @@
+{{define "content"}}
+<h1>接入新云</h1>
+<p class="sub">五步:云身份 → 网络 → 初始白名单 → 出物料 → 等待上线。每步即时保存,中断后从云列表「继续接入」回到对应步骤。</p>
+
+<div class="stepper">
+  <div class="step {{if gt .Step 1}}done{{else if eq .Step 1}}on{{end}}"><b>1 云身份</b>标识 / 显示名 / 账号</div>
+  <div class="step {{if gt .Step 2}}done{{else if eq .Step 2}}on{{end}}"><b>2 网络</b>cap 网段 / endpoint</div>
+  <div class="step {{if gt .Step 3}}done{{else if eq .Step 3}}on{{end}}"><b>3 初始白名单</b>allowed ⊆ cap</div>
+  <div class="step {{if gt .Step 4}}done{{else if eq .Step 4}}on{{end}}"><b>4 出物料</b>生成安装物料</div>
+  <div class="step {{if eq .Step 5}}on{{end}}"><b>5 等待上线</b>装机 → 自动上线</div>
+</div>
+
+{{if .Cloud}}
+<div class="notice">正在接入 <b>{{.Cloud.Display}}</b>(<span class="mono">{{.Cloud.ID}}</span>){{if .Complete}} · agent 已上线,接入完成{{end}}</div>
+{{end}}
+
+<div class="grid side">
+  <div>
+
+  {{if eq .Step 1}}
+    <div class="card">
+      <h2>云身份</h2>
+      <form method="post" action="/clouds/wizard/identity">
+        <div class="row">
+          <div class="field" style="flex:1;min-width:160px"><label>云标识(小写字母开头,1-8 位字母数字)</label>
+            <input type="text" name="id" id="wiz-id" value="{{if .FormID}}{{.FormID}}{{end}}" placeholder="如 c3" class="{{if index .Errors "id"}}err{{end}}" autocomplete="off" required>
+            {{if index .Errors "id"}}<div class="fielderr">{{index .Errors "id"}}</div>{{end}}
+          </div>
+          <div class="field" style="flex:1;min-width:160px"><label>显示名(留空 = 标识)</label>
+            <input type="text" name="display" value="{{if .FormDisplay}}{{.FormDisplay}}{{end}}" placeholder="如 第三云">
+          </div>
+        </div>
+        <div class="field"><label>云账号(可选,用于对账)</label>
+          <input type="text" name="account" value="{{if .FormAccount}}{{.FormAccount}}{{end}}" placeholder="账号 / 别名">
+        </div>
+        <button class="btn primary" type="submit">下一步:网络</button>
+      </form>
+      <p class="footer">标识登记后固定,清理后永久占用;通道名、channel_id、agent_id 都由它派生。</p>
+    </div>
+  {{end}}
+
+  {{if eq .Step 2}}
+    <div class="card">
+      <h2>网络</h2>
+      <form method="post" action="/clouds/wizard/network">
+        <input type="hidden" name="cloud" value="{{.Cloud.ID}}">
+        <div class="field"><label>cap 网段上限(本云 VPC 网段,逗号分隔;白名单只能是它的子集)</label>
+          <input type="text" name="cap" value="{{join .Cap ", "}}" placeholder="如 192.168.0.0/16" class="{{if index .Errors "cap"}}err{{end}}" required>
+          {{if index .Errors "cap"}}<div class="fielderr">{{index .Errors "cap"}}</div>{{end}}
+        </div>
+        <div class="field"><label>agent endpoint(公网 IP:port,ZZ 主动拨号用;可稍后在云详情填)</label>
+          <input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443" class="{{if index .Errors "endpoint"}}err{{end}}">
+          {{if index .Errors "endpoint"}}<div class="fielderr">{{index .Errors "endpoint"}}</div>{{end}}
+        </div>
+        <button class="btn primary" type="submit">下一步:初始白名单</button>
+      </form>
+      <p class="footer">cap 是 allowed 的天花板;agent 本地 cap.yaml 会在出物料时按这里的登记值预填。</p>
+    </div>
+  {{end}}
+
+  {{if eq .Step 3}}
+    <div class="card">
+      <h2>初始白名单</h2>
+      <form method="post" action="/clouds/wizard/policy">
+        <input type="hidden" name="cloud" value="{{.Cloud.ID}}">
+        <div class="field"><label>allowed_cidrs(⊆ cap,逗号分隔;默认建议 = cap)</label>
+          <input type="text" name="cidrs" value="{{if .Policy.AllowedCIDRs}}{{join .Policy.AllowedCIDRs ", "}}{{else}}{{join .Cap ", "}}{{end}}" class="{{if index .Errors "cidrs"}}err{{end}}">
+          {{if index .Errors "cidrs"}}<div class="fielderr">{{index .Errors "cidrs"}}</div>{{end}}
+        </div>
+        <div class="field"><label>allowed_ports(逗号分隔;后续建通道越界时再提升)</label>
+          <input type="text" name="ports" value="{{range $i,$p := .Policy.AllowedPorts}}{{if $i}},{{end}}{{$p}}{{end}}" placeholder="如 3306,22">
+        </div>
+        <button class="btn primary" type="submit">下一步:出物料</button>
+      </form>
+      <p class="footer">这里只放行最少够用的网段与端口;后续在 云详情 → 白名单 随时调整,保存即下发。</p>
+    </div>
+  {{end}}
+
+  {{if eq .Step 4}}
+    <div class="card">
+      <h2>确认并出物料</h2>
+      <div class="kv" style="margin-bottom:12px">
+        <div class="k">云标识 / 显示名</div><div class="mono">{{.Cloud.ID}} / {{.Cloud.Display}}</div>
+        <div class="k">云账号</div><div>{{if .Cloud.Account}}{{.Cloud.Account}}{{else}}-{{end}}</div>
+        <div class="k">cap 网段上限</div><div class="mono">{{join .Cap ", "}}</div>
+        <div class="k">endpoint</div><div class="mono">{{if .Cloud.Endpoint}}{{.Cloud.Endpoint}}{{else}}未填(装机前可在 云详情 补){{end}}</div>
+        <div class="k">初始白名单</div><div class="mono">{{join .Policy.AllowedCIDRs ", "}}{{if .Policy.AllowedPorts}} · 端口 {{range $i,$p := .Policy.AllowedPorts}}{{if $i}},{{end}}{{$p}}{{end}}{{end}}</div>
+      </div>
+      <form method="post" action="/agent/{{.Cloud.ID}}/package">
+        <input type="hidden" name="back" value="/clouds/new">
+        <div class="field"><label>镜像 tag(默认 = 当前 agent 版本)</label><input type="text" name="tag" value="{{.AgentVersion}}" placeholder="{{.AgentVersion}}"></div>
+        <div class="field"><label>endpoint(ZZ 拨号用公网 IP:port)</label><input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443"></div>
+        <div class="field"><label>allowed CIDR(⊆ cap,逗号分隔;默认 = 初始白名单)</label><input type="text" name="cidrs" value="{{join .Policy.AllowedCIDRs ", "}}"></div>
+        <div class="field"><label>allowed ports</label><input type="text" name="ports" value="{{range $i,$p := .Policy.AllowedPorts}}{{if $i}},{{end}}{{$p}}{{end}}" placeholder="3306,22"></div>
+        <div class="field"><label>接收人(留痕用)</label><input type="text" name="recipient" placeholder="如 ops-liu"></div>
+        <button class="btn primary" type="submit">生成安装物料</button>
+      </form>
+      <p class="footer">物料 = 解压即用的 compose 项目(证书 / policy / cap / compose.yaml),不含 install.sh。装机前置:目标机装 Docker + compose 插件;docker login 镜像仓库一次;安全组放行 443/tcp+udp。</p>
+    </div>
+  {{end}}
+
+  {{if eq .Step 5}}
+    {{if .Pkg}}
+    <div class="card" id="package">
+      <div class="card-h"><h2>安装物料</h2><span class="chip info">已生成</span></div>
+      <div class="notice">
+        <b>一次性下载(24 小时有效,下载一次即失效)</b><br>
+        <a class="mono" href="{{.Pkg.Link}}">{{.Pkg.Link}}</a>
+      </div>
+      <div class="kv">
+        <div class="k">agent_id</div><div class="mono">{{.Pkg.AgentID}}</div>
+        <div class="k">证书指纹</div><div class="mono" style="word-break:break-all">{{.Pkg.Fingerprint}}</div>
+        <div class="k">manifest sha256</div><div class="mono" style="word-break:break-all">{{.Pkg.Manifest}}</div>
+      </div>
+      <p class="hint">1) 传物料(管理机)</p>
+      <div class="copyline"><code id="wcmd1">curl -fL {{.Pkg.Link}} -o zz-agent-{{.Cloud.ID}}.tgz && scp zz-agent-{{.Cloud.ID}}.tgz root@&lt;agent-host&gt;:/opt/</code><button class="btn sm" type="button" data-copy="wcmd1">复制</button></div>
+      <p class="hint">2) 起容器(目标机)</p>
+      <div class="copyline"><code id="wcmd2">tar xzf /opt/zz-agent-{{.Cloud.ID}}.tgz -C /opt/ && cd /opt/zz-agent-{{.Cloud.ID}} && docker compose up -d</code><button class="btn sm" type="button" data-copy="wcmd2">复制</button></div>
+      <p class="hint">3) 验证</p>
+      <div class="copyline"><code id="wcmd3">docker compose ps && docker compose logs -f zz-agent</code><button class="btn sm" type="button" data-copy="wcmd3">复制</button></div>
+    </div>
+    {{end}}
+
+    {{if .Complete}}
+    <div class="card">
+      <div class="card-h"><h2>接入完成</h2><span class="chip ok">agent 已上线</span></div>
+      <p>agent 已上线并拉取配置,这个云可以开始建通道了。</p>
+      <div class="row">
+        <a class="btn primary" href="/channels/new?cloud={{.Cloud.ID}}">建第一条通道</a>
+        <a class="btn" href="/agent/{{.Cloud.ID}}">查看云详情</a>
+      </div>
+    </div>
+    {{else}}
+    <div class="card deploysteps" data-wait-online="/clouds/wizard/status?cloud={{.Cloud.ID}}">
+      <div class="card-h"><h2>等待上线</h2><span class="chip warn">轮询中</span></div>
+      <div class="check ok"><span class="dot"></span><div><b>云已登记</b><div class="detail">标识 / cap / 白名单已落库</div></div></div>
+      <div class="check ok"><span class="dot"></span><div><b>安装物料已生成</b><div class="detail">在目标机装机即可</div></div></div>
+      <div class="check no"><span class="dot"></span><div><b>装机上线</b><div class="detail">目标机 docker compose up -d 后,ZZ 下一轮拨号(≤15s)命中即自动上线;本页自动刷新</div></div></div>
+      <p class="hint" style="margin-top:8px">不支持自动刷新时,装机后手动刷新本页。长时间未上线按右下排查清单检查。</p>
+    </div>
+    {{end}}
+
+    <div class="card">
+      <h2>未上线排查清单</h2>
+      <div class="list">
+        <div class="item">安全组放行 443 <b>tcp + udp</b>(ZZ 从服务端主动拨号,方向是 ZZ → agent)</div>
+        <div class="item">目标机已 <span class="mono">docker login</span> 镜像仓库(拉不动镜像看 <span class="mono">docker compose logs</span>)</div>
+        <div class="item">物料压缩包传到了<b>同一台目标机</b>且解压目录正确(<span class="mono">/opt/zz-agent-{{.Cloud.ID}}</span>)</div>
+      </div>
+      <p class="footer">也可到 云详情 → 概览 查看 agent 状态与握手拒绝告警。</p>
+    </div>
+  {{end}}
+
+  </div>
+
+  <div>
+  {{if eq .Step 1}}
+    <div class="card tight">
+      <h3>派生预览</h3>
+      <div class="kv" id="wiz-preview">
+        <div class="k">通道名前缀</div><div class="mono" id="pv-prefix">-</div>
+        <div class="k">channel_id 样式</div><div class="mono" id="pv-cid">-</div>
+        <div class="k">agent_id</div><div class="mono" id="pv-agent">-</div>
+      </div>
+      <p class="footer">标识决定所有名字;现在取好,后面不用改。</p>
+    </div>
+  {{end}}
+  {{if eq .Step 2}}
+    <div class="card tight">
+      <h3>cap 与白名单的关系</h3>
+      <p class="hint">cap(网段上限)= 本云允许配置的天花板;白名单(allowed)⊆ cap,是实际放行的网段与端口;通道 target ⊆ allowed。三层逐级收紧。</p>
+    </div>
+  {{end}}
+  {{if eq .Step 3}}
+    <div class="card tight">
+      <h3>最小放行原则</h3>
+      <p class="hint">只放行实际要访问的网段与端口。后续建通道遇到未放行的 target,控制台会给出「提升白名单」确认,不必现在放宽。</p>
+    </div>
+  {{end}}
+  {{if eq .Step 4}}
+    <div class="card tight">
+      <h3>镜像信息</h3>
+      <div class="kv">
+        <div class="k">镜像仓库</div><div class="mono" style="word-break:break-all">{{.Image}}</div>
+        <div class="k">agent_id</div><div class="mono">{{.AgentID}}</div>
+      </div>
+    </div>
+  {{end}}
+  {{if eq .Step 5}}
+    <div class="card tight">
+      <h3>中断了怎么办</h3>
+      <p class="hint">物料链接是一次性的且 24 小时过期;过期或丢失就到 云详情 → 安装与升级 重新生成,不影响已装好的 agent。</p>
+    </div>
+  {{end}}
+  </div>
+</div>
+
+<script>
+(function(){
+  var id=document.getElementById('wiz-id'); if(!id)return;
+  function upd(){
+    var v=id.value.trim().toLowerCase();
+    document.getElementById('pv-prefix').textContent=v?v+'-业务名':'-';
+    document.getElementById('pv-cid').textContent=v?'ch-'+v+'-NN(系统分配)':'-';
+    document.getElementById('pv-agent').textContent=v?'zz-'+v+'-01':'-';
+  }
+  id.addEventListener('input',upd); upd();
+})();
+</script>
+{{end}}

@@ -5,6 +5,7 @@ package console
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -114,8 +115,8 @@ func (c *Console) pageDashboard(w http.ResponseWriter, r *http.Request, user str
 		{"③ agent 目标白名单", "allowed_cidrs / allowed_ports ⊆ 本机 cap;目标逐通道校验", "ok"},
 		{"④ 安全组出向", "仅后端 IP:端口;新后端需逐条放行", "ok"},
 	}
-	c.render(w, "dashboard", map[string]any{
-		"User": user, "Flash": c.readFlash(r), "KPIs": kpis, "Rows": rows,
+	c.render(w, r, "dashboard", map[string]any{
+		"User": user, "KPIs": kpis, "Rows": rows,
 		"Channels": channels, "Live": live, "ByChannel": byChannel,
 		"Changes": changes, "Alerts": openAlerts, "Four": four,
 		"TunnelPin": c.sg.TunnelPin().Colons(), "SignPub": c.sg.ConfigPubHex(),
@@ -130,13 +131,13 @@ func syncLabel(a *store.Agent, expVer uint64) (string, string) {
 	case expVer == 0:
 		return "尚无已签名配置", "warning"
 	case a.AppliedVersion < expVer:
-		return fmt.Sprintf("下发中 v%d → v%d", a.AppliedVersion, expVer), "info"
+		return fmt.Sprintf("等待 agent 确认(v%d → v%d)", a.AppliedVersion, expVer), "info"
 	case a.AppliedVersion > expVer:
 		return "配置漂移(agent 版本更高)", "error"
 	case a.Status == "degraded":
 		return "agent 拒绝过配置", "error"
 	default:
-		return "已同步", "success"
+		return "已生效", "success"
 	}
 }
 
@@ -231,15 +232,9 @@ func (c *Console) pageChannels(w http.ResponseWriter, r *http.Request, user stri
 			Applied: appliedVersion(agentByCloud[ch.CloudID]), Idle: channelLimitLabel(ch),
 		})
 	}
-	policies := map[string]store.CloudPolicy{}
-	for _, cl := range clouds {
-		if p, err := c.st.GetCloudPolicy(ctx, cl.ID); err == nil {
-			policies[cl.ID] = p
-		}
-	}
-	c.render(w, "channels", map[string]any{
-		"User": user, "Flash": c.readFlash(r), "Rows": rows, "Clouds": clouds,
-		"Policies": policies, "Q": q, "FCloud": fCloud, "FStatus": fStatus,
+	c.render(w, r, "channels", map[string]any{
+		"User": user, "Rows": rows, "Clouds": clouds,
+		"Q": q, "FCloud": fCloud, "FStatus": fStatus,
 		"Groups": groupsAll, "FGroup": fGroup,
 		"Total": len(channels),
 	})
@@ -254,15 +249,15 @@ func appliedVersion(a *store.Agent) uint64 {
 
 func channelStatus(ch store.Channel, a *store.Agent, expVer uint64) (string, string) {
 	if !ch.Enabled {
-		return "停用", "muted"
+		return "已停用", "muted"
 	}
 	if a == nil || expVer == 0 || a.AppliedVersion < expVer {
-		return "下发中", "info"
+		return "等待 agent 确认", "info"
 	}
 	if a.AppliedVersion > expVer || a.Status == "degraded" {
 		return "配置漂移", "error"
 	}
-	return "正常", "success"
+	return "已生效", "success"
 }
 
 func (c *Console) groupNamesByChannel(ctx context.Context) map[string][]string {
@@ -308,26 +303,31 @@ func (c *Console) pageChannelNew(w http.ResponseWriter, r *http.Request, user st
 		cloud = clouds[0].ID
 	}
 	ch := store.Channel{CloudID: cloud, Proto: "tcp", MaxSessions: 4, IdleTimeoutS: 1800, Enabled: true}
-	c.render(w, "channelform", map[string]any{
-		"User": user, "Flash": c.readFlash(r), "Ch": ch, "IsNew": true,
-		"Clouds": clouds, "Groups": c.groupChecks(r.Context(), nil, cloud),
-		"Checks": c.channelChecks(r.Context(), &ch, nil), "AutoCID": c.autoCID(cloud),
-	})
+	c.renderChannelForm(w, r, user, &ch, true, nil, nil, nil, "")
 }
 
 func (c *Console) pageChannelEdit(w http.ResponseWriter, r *http.Request, user string) {
 	ch, err := c.st.GetChannel(r.Context(), r.URL.Query().Get("cid"))
 	if err != nil || ch == nil {
-		c.flash(w, "通道不存在")
+		c.flashErr(w, "通道不存在")
 		http.Redirect(w, r, "/channels", http.StatusSeeOther)
 		return
 	}
-	clouds, _ := c.st.ListClouds(r.Context())
 	groups := c.groupNamesByChannel(r.Context())[ch.ChannelID]
-	c.render(w, "channelform", map[string]any{
-		"User": user, "Flash": c.readFlash(r), "Ch": *ch, "IsNew": false,
-		"Clouds": clouds, "Groups": c.groupChecks(r.Context(), groups, ch.CloudID),
-		"Checks": c.channelChecks(r.Context(), ch, groups), "AutoCID": ch.ChannelID,
+	c.renderChannelForm(w, r, user, ch, false, groups, nil, nil, "")
+}
+
+// renderChannelForm 渲染通道表单(新增/编辑共用):失败不惩罚人 —— 200 回渲染
+// 回填全部已填内容,字段级错误(Errors)就地标红;越白名单未确认时就地展开
+// 提升确认卡(ElevateAdds);IP 超出 cap 时展开上机指引卡(CapDeny)。
+func (c *Console) renderChannelForm(w http.ResponseWriter, r *http.Request, user string, ch *store.Channel,
+	isNew bool, selectedGroups []string, errs map[string]string, elevateAdds []string, capDeny string) {
+	clouds, _ := c.st.ListClouds(r.Context())
+	c.render(w, r, "channelform", map[string]any{
+		"User": user, "Ch": *ch, "IsNew": isNew, "Clouds": clouds,
+		"Groups": c.groupChecks(r.Context(), selectedGroups, ch.CloudID),
+		"Checks": c.channelChecks(r.Context(), ch, selectedGroups), "AutoCID": c.autoCID(ch.CloudID),
+		"Errors": errs, "ElevateAdds": elevateAdds, "CapDeny": capDeny,
 	})
 }
 
@@ -413,14 +413,8 @@ func (c *Console) doChannelNew(w http.ResponseWriter, r *http.Request, user stri
 	idle, _ := strconvAtoi(formValue(r, "idle_timeout_s"), 1800)
 	from, to := formValue(r, "time_from"), formValue(r, "time_to")
 	bw, _ := strconvAtoi(formValue(r, "bandwidth_kbps"), 0)
-	if _, _, err := config.ParseWindow(from, to); err != nil {
-		c.flash(w, "附加约束不合法: "+err.Error())
-		http.Redirect(w, r, "/channels/new?cloud="+urlQuery(cloud), http.StatusSeeOther)
-		return
-	}
-	if bw < 0 {
-		bw = 0
-	}
+	elevate := formValue(r, "elevate") != ""
+	selected := r.Form["group"]
 	if proto != "udp" {
 		proto = "tcp"
 	}
@@ -430,36 +424,63 @@ func (c *Console) doChannelNew(w http.ResponseWriter, r *http.Request, user stri
 	if idle <= 0 {
 		idle = 1800
 	}
+	if bw < 0 {
+		bw = 0
+	}
 	all, _ := c.st.ListChannelsAll(ctx)
 	if cid == "" {
 		cid = nextChannelID(all, cloud)
-	}
-	if msg := channelPrefixErr(cloud, cid, name); msg != "" {
-		c.flash(w, msg)
-		http.Redirect(w, r, "/channels/new?cloud="+urlQuery(cloud), http.StatusSeeOther)
-		return
-	}
-	elevate := formValue(r, "elevate") != ""
-	notes, deny := c.precheckTarget(ctx, user, cloud, target, elevate)
-	if deny != "" {
-		c.flash(w, deny)
-		http.Redirect(w, r, "/channels/new?cloud="+urlQuery(cloud), http.StatusSeeOther)
-		return
 	}
 	ch := &store.Channel{ChannelID: cid, CloudID: cloud, Name: name, Proto: proto,
 		Target: target, MaxSessions: maxS, IdleTimeoutS: idle,
 		TimeFrom: from, TimeTo: to, BandwidthKBps: bw,
 		Enabled: true, CreatedBy: user}
+
+	// 失败不惩罚人:以下任一不通过都以 200 回渲染本表单,保留全部已填内容。
+	errs := map[string]string{}
+	if _, _, err := config.ParseWindow(from, to); err != nil {
+		errs["window"] = "附加约束不合法: " + err.Error()
+	}
+	if !strings.HasPrefix(cid, "ch-"+cloud+"-") {
+		errs["channel_id"] = fmt.Sprintf("channel_id 必须以 ch-%s- 开头(留空可自动分配)", cloud)
+	}
+	if !strings.HasPrefix(name, cloud+"-") {
+		errs["name"] = fmt.Sprintf("通道名必须以云标识 %s- 为前缀,且全局唯一(跨云同名是连错事故的根源)", cloud)
+	}
+	// target 三态:已放行直接保存;越白名单未确认 → 就地确认卡;IP 超出 cap → 上机指引卡。
+	var capDeny string
+	var elevateAdds []string
+	if len(errs) == 0 {
+		ts, deny := c.targetState(ctx, cloud, target)
+		switch {
+		case deny != "" && strings.Contains(deny, "cap 只能在 agent 机器上改"):
+			capDeny = deny
+		case deny != "":
+			errs["target"] = deny
+		case !ts.InAllowed && !elevate:
+			elevateAdds = ts.Adds
+		}
+	}
+	if len(errs) > 0 || capDeny != "" || len(elevateAdds) > 0 {
+		c.renderChannelForm(w, r, user, ch, true, selected, errs, elevateAdds, capDeny)
+		return
+	}
+	notes, deny := c.precheckTarget(ctx, user, cloud, target, elevate)
+	if deny != "" {
+		c.renderChannelForm(w, r, user, ch, true, selected,
+			map[string]string{"target": deny}, nil, "")
+		return
+	}
 	if err := c.st.UpsertChannel(ctx, ch); err != nil {
-		c.flash(w, "创建通道失败: "+err.Error())
+		c.flashErr(w, "创建通道失败: "+err.Error())
 		http.Redirect(w, r, "/channels", http.StatusSeeOther)
 		return
 	}
-	c.syncChannelGroups(ctx, ch, r.Form["group"], user)
-	_ = c.st.Log(ctx, user, "channel.add", cid, fmt.Sprintf("%s %s max=%d idle=%ds window=%s-%s bw=%dKB/s groups=%v", proto, target, maxS, idle, from, to, bw, r.Form["group"]))
+	c.syncChannelGroups(ctx, ch, selected, user)
+	_ = c.st.Log(ctx, user, "channel.add", cid, fmt.Sprintf("%s %s max=%d idle=%ds window=%s-%s bw=%dKB/s groups=%v", proto, target, maxS, idle, from, to, bw, selected))
 	msgs := append([]string{"通道 " + cid + " 已创建"}, notes...)
 	msgs = append(msgs, c.rebuild(ctx, cloud, user)...)
-	c.flash(w, strings.Join(msgs, "\n"))
+	c.flashOK(w, strings.Join(msgs, "\n"))
 	http.Redirect(w, r, "/channel/"+cid+"?tab=config", http.StatusSeeOther)
 }
 
@@ -468,7 +489,7 @@ func (c *Console) doChannelEdit(w http.ResponseWriter, r *http.Request, user str
 	cid := formValue(r, "channel_id")
 	ch, err := c.st.GetChannel(ctx, cid)
 	if err != nil || ch == nil {
-		c.flash(w, "通道不存在: "+cid)
+		c.flashErr(w, "通道不存在: "+cid)
 		http.Redirect(w, r, "/channels", http.StatusSeeOther)
 		return
 	}
@@ -477,11 +498,8 @@ func (c *Console) doChannelEdit(w http.ResponseWriter, r *http.Request, user str
 	idle, _ := strconvAtoi(formValue(r, "idle_timeout_s"), ch.IdleTimeoutS)
 	from, to := formValue(r, "time_from"), formValue(r, "time_to")
 	bw, _ := strconvAtoi(formValue(r, "bandwidth_kbps"), ch.BandwidthKBps)
-	if _, _, err := config.ParseWindow(from, to); err != nil {
-		c.flash(w, "附加约束不合法: "+err.Error())
-		http.Redirect(w, r, "/channels/edit?cid="+urlQuery(cid), http.StatusSeeOther)
-		return
-	}
+	elevate := formValue(r, "elevate") != ""
+	selected := r.Form["group"]
 	if bw < 0 {
 		bw = 0
 	}
@@ -491,18 +509,43 @@ func (c *Console) doChannelEdit(w http.ResponseWriter, r *http.Request, user str
 	if idle <= 0 {
 		idle = ch.IdleTimeoutS
 	}
-	if msg := channelPrefixErr(ch.CloudID, cid, name); msg != "" {
-		c.flash(w, msg)
-		http.Redirect(w, r, "/channels/edit?cid="+urlQuery(cid), http.StatusSeeOther)
+	if !strings.HasPrefix(cid, "ch-"+ch.CloudID+"-") {
+		cid = ch.ChannelID
+	}
+	edit := *ch
+	edit.Name, edit.Target, edit.MaxSessions, edit.IdleTimeoutS = name, target, maxS, idle
+	edit.TimeFrom, edit.TimeTo, edit.BandwidthKBps = from, to, bw
+
+	errs := map[string]string{}
+	if _, _, err := config.ParseWindow(from, to); err != nil {
+		errs["window"] = "附加约束不合法: " + err.Error()
+	}
+	if !strings.HasPrefix(name, ch.CloudID+"-") {
+		errs["name"] = fmt.Sprintf("通道名必须以云标识 %s- 为前缀,且全局唯一(跨云同名是连错事故的根源)", ch.CloudID)
+	}
+	var capDeny string
+	var elevateAdds []string
+	if len(errs) == 0 {
+		ts, deny := c.targetState(ctx, ch.CloudID, target)
+		switch {
+		case deny != "" && strings.Contains(deny, "cap 只能在 agent 机器上改"):
+			capDeny = deny
+		case deny != "":
+			errs["target"] = deny
+		case !ts.InAllowed && !elevate && target != ch.Target:
+			elevateAdds = ts.Adds
+		}
+	}
+	if len(errs) > 0 || capDeny != "" || len(elevateAdds) > 0 {
+		c.renderChannelForm(w, r, user, &edit, false, selected, errs, elevateAdds, capDeny)
 		return
 	}
 	var msgs []string
 	if target != ch.Target {
-		elevate := formValue(r, "elevate") != ""
 		notes, deny := c.precheckTarget(ctx, user, ch.CloudID, target, elevate)
 		if deny != "" {
-			c.flash(w, deny)
-			http.Redirect(w, r, "/channels/edit?cid="+urlQuery(cid), http.StatusSeeOther)
+			c.renderChannelForm(w, r, user, &edit, false, selected,
+				map[string]string{"target": deny}, nil, "")
 			return
 		}
 		msgs = append(msgs, notes...)
@@ -525,20 +568,18 @@ func (c *Console) doChannelEdit(w http.ResponseWriter, r *http.Request, user str
 	if bw != oldBw {
 		msgs = append(msgs, fmt.Sprintf("单会话限速: %dKB/s → %dKB/s", oldBw, bw))
 	}
-	ch.Name, ch.Target, ch.MaxSessions, ch.IdleTimeoutS = name, target, maxS, idle
-	ch.TimeFrom, ch.TimeTo, ch.BandwidthKBps = from, to, bw
-	if err := c.st.UpsertChannel(ctx, ch); err != nil {
-		c.flash(w, "保存失败: "+err.Error())
+	if err := c.st.UpsertChannel(ctx, &edit); err != nil {
+		c.flashErr(w, "保存失败: "+err.Error())
 		http.Redirect(w, r, "/channels/edit?cid="+urlQuery(cid), http.StatusSeeOther)
 		return
 	}
-	c.syncChannelGroups(ctx, ch, r.Form["group"], user)
+	c.syncChannelGroups(ctx, &edit, selected, user)
 	if err := c.st.Log(ctx, user, "channel.edit", cid, strings.Join(msgs, "; ")); err != nil {
 		c.log.Warn("audit channel.edit", "err", err)
 	}
 	msgs = append([]string{"通道 " + cid + " 已保存"}, msgs...)
 	msgs = append(msgs, c.rebuild(ctx, ch.CloudID, user)...)
-	c.flash(w, strings.Join(msgs, "\n"))
+	c.flashOK(w, strings.Join(msgs, "\n"))
 	http.Redirect(w, r, "/channel/"+cid+"?tab=config", http.StatusSeeOther)
 }
 
@@ -644,9 +685,11 @@ func (c *Console) pageChannelDetail(w http.ResponseWriter, r *http.Request, user
 	}
 	groups := c.grantGroups(ctx, cid)
 	personal := c.personalUsers(ctx, cid)
-	c.render(w, "channeldetail", map[string]any{
-		"User": user, "Flash": c.readFlash(r), "Ch": ch, "Cloud": cloud,
+	deployPending := expVer > 0 && (agent == nil || agent.AppliedVersion < expVer)
+	c.render(w, r, "channeldetail", map[string]any{
+		"User": user, "Ch": ch, "Cloud": cloud,
 		"Agent": agent, "ExpVer": expVer, "ExpSha": expSha, "Synced": synced,
+		"DeployPending": deployPending,
 		"SyncNote": syncNote, "SyncTone": syncTone, "Conns": conns, "Changes": changes,
 		"SigText": sigText, "SigTone": sigTone, "WhitelistText": whitelistText, "WhitelistTone": whitelistTone,
 		"PersistText": persistText, "PersistTone": persistTone,
@@ -701,7 +744,7 @@ func (c *Console) personalUsers(ctx context.Context, cid string) []string {
 func tabOf(r *http.Request, def string) string {
 	t := formValue(r, "tab")
 	switch t {
-	case "sessions", "config", "logs", "history":
+	case "sessions", "config", "logs", "history", "overview", "whitelist", "package", "naming":
 		return t
 	}
 	return def
@@ -712,13 +755,13 @@ func (c *Console) doChannelToggle(w http.ResponseWriter, r *http.Request, user s
 	cid := formValue(r, "channel_id")
 	ch, err := c.st.GetChannel(ctx, cid)
 	if err != nil || ch == nil {
-		c.flash(w, "通道不存在")
+		c.flashErr(w, "通道不存在")
 		http.Redirect(w, r, "/channels", http.StatusSeeOther)
 		return
 	}
 	ch.Enabled = !ch.Enabled
 	if err := c.st.UpsertChannel(ctx, ch); err != nil {
-		c.flash(w, "操作失败: "+err.Error())
+		c.flashErr(w, "操作失败: "+err.Error())
 		http.Redirect(w, r, "/channels", http.StatusSeeOther)
 		return
 	}
@@ -732,8 +775,75 @@ func (c *Console) doChannelToggle(w http.ResponseWriter, r *http.Request, user s
 	_ = c.st.Log(ctx, user, act, cid, "")
 	msgs := []string{fmt.Sprintf("通道 %s 已%s", cid, label)}
 	msgs = append(msgs, c.rebuild(ctx, ch.CloudID, user)...)
-	c.flash(w, strings.Join(msgs, "\n"))
+	c.flashOK(w, strings.Join(msgs, "\n"))
 	http.Redirect(w, r, "/channel/"+cid+"?tab=config", http.StatusSeeOther)
+}
+
+// pageChannelToggle 停用/启用确认页:有影响的操作先看影响面再执行。
+func (c *Console) pageChannelToggle(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	ch, err := c.st.GetChannel(ctx, r.PathValue("cid"))
+	if err != nil || ch == nil {
+		c.flashErr(w, "通道不存在")
+		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		return
+	}
+	live := 0
+	for _, ls := range c.liveSessions() {
+		if ls.ChannelID == ch.ChannelID {
+			live++
+		}
+	}
+	c.render(w, r, "channeltoggle", map[string]any{
+		"User": user, "Ch": ch, "Live": live,
+	})
+}
+
+// ---- 下发进度(sync.json 轮询端点) ----
+
+func (c *Console) agentOfCloud(ctx context.Context, cloudID string) *store.Agent {
+	agents, _ := c.st.ListAgents(ctx)
+	for i := range agents {
+		if agents[i].CloudID == cloudID {
+			return &agents[i]
+		}
+	}
+	return nil
+}
+
+func (c *Console) writeSyncJSON(w http.ResponseWriter, ctx context.Context, cloudID string) {
+	a := c.agentOfCloud(ctx, cloudID)
+	_, _, expVer, _, _ := c.st.LatestConfig(ctx, cloudID)
+	var applied uint64
+	online, hasAgent, status := false, a != nil, ""
+	if a != nil {
+		applied = a.AppliedVersion
+		online = a.Status == "online"
+		status = a.Status
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"exp": expVer, "applied": applied, "online": online, "agent": hasAgent, "status": status,
+	})
+}
+
+// channelSyncJSON 供通道详情「下发进度」轮询。
+func (c *Console) channelSyncJSON(w http.ResponseWriter, r *http.Request, user string) {
+	ch, err := c.st.GetChannel(r.Context(), r.PathValue("cid"))
+	if err != nil || ch == nil {
+		http.Error(w, `{"error":"通道不存在"}`, http.StatusNotFound)
+		return
+	}
+	c.writeSyncJSON(w, r.Context(), ch.CloudID)
+}
+
+// agentSyncJSON 供云详情「白名单」保存后的下发进度轮询。
+func (c *Console) agentSyncJSON(w http.ResponseWriter, r *http.Request, user string) {
+	if c.findCloud(r.Context(), r.PathValue("cloud")) == nil {
+		http.Error(w, `{"error":"云不存在"}`, http.StatusNotFound)
+		return
+	}
+	c.writeSyncJSON(w, r.Context(), r.PathValue("cloud"))
 }
 
 // doChannelTest 通道级连接测试:经隧道让 agent 对通道目标做一次与业务
@@ -773,7 +883,11 @@ func (c *Console) doChannelTest(w http.ResponseWriter, r *http.Request, user str
 		msg = fmt.Sprintf("连接测试失败:%s %s", cid, res.Msg)
 	}
 	_ = c.st.Log(ctx, user, "channel.test", ch.CloudID, cid+" → "+ch.Target+":"+msg)
-	c.flash(w, msg)
+	if strings.HasPrefix(msg, "连接测试通过") {
+		c.flashOK(w, msg)
+	} else {
+		c.flashErr(w, msg)
+	}
 	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
@@ -785,9 +899,9 @@ func (c *Console) doDisconnect(w http.ResponseWriter, r *http.Request, user stri
 	}
 	if ok {
 		_ = c.st.Log(r.Context(), user, "session.kick", formValue(r, "channel_id"), fmt.Sprintf("sid=%d", id))
-		c.flash(w, "会话已断开")
+		c.flashOK(w, "会话已断开")
 	} else {
-		c.flash(w, "会话不存在或已结束")
+		c.flashErr(w, "会话不存在或已结束")
 	}
 	http.Redirect(w, r, "/channel/"+formValue(r, "channel_id")+"?tab=sessions", http.StatusSeeOther)
 }
@@ -816,8 +930,8 @@ func (c *Console) pageChannelDelete(w http.ResponseWriter, r *http.Request, user
 			live++
 		}
 	}
-	c.render(w, "channeldelete", map[string]any{
-		"User": user, "Flash": c.readFlash(r), "Ch": ch,
+	c.render(w, r, "channeldelete", map[string]any{
+		"User": user, "Ch": ch,
 		"Groups": c.grantGroups(ctx, ch.ChannelID), "Personal": c.personalUsers(ctx, ch.ChannelID),
 		"Live": live, "Done": false,
 	})
@@ -923,7 +1037,7 @@ func (c *Console) doChannelDelete(w http.ResponseWriter, r *http.Request, user s
 	results = append(results, deleteResult{Step: 4, Label: "下发删除配置", Impact: "agent 拒绝新 stream;版本递增",
 		Result: delDetail + "; " + strings.Join(pushMsgs, "; "), Tone: tone, OK: delOK && pushOK})
 	_ = c.st.Log(ctx, user, "channel.delete", ch.ChannelID, "四步删除向导;通道名永久占用")
-	c.render(w, "channeldelete", map[string]any{
+	c.render(w, r, "channeldelete", map[string]any{
 		"User": user, "Ch": ch, "Done": true, "Results": results,
 	})
 }
@@ -934,7 +1048,7 @@ func (c *Console) doChannelDel(w http.ResponseWriter, r *http.Request, user stri
 	cid := formValue(r, "channel_id")
 	ch, _ := c.st.GetChannel(ctx, cid)
 	if ch == nil {
-		c.flash(w, "通道不存在")
+		c.flashErr(w, "通道不存在")
 		http.Redirect(w, r, "/channels", http.StatusSeeOther)
 		return
 	}
@@ -942,57 +1056,72 @@ func (c *Console) doChannelDel(w http.ResponseWriter, r *http.Request, user stri
 		c.hooks.KickChannel(cid, "通道删除")
 	}
 	if err := c.st.SoftDeleteChannel(ctx, cid); err != nil {
-		c.flash(w, "删除失败: "+err.Error())
+		c.flashErr(w, "删除失败: "+err.Error())
 	} else {
 		_ = c.st.Log(ctx, user, "channel.delete", cid, "通道名永久占用")
-		c.flash(w, "通道 "+cid+" 已软删(名称永久占用)")
+		c.flashOK(w, "通道 "+cid+" 已软删(名称永久占用)")
 	}
 	http.Redirect(w, r, "/channels", http.StatusSeeOther)
 }
 
-// ---- 白名单 ----
+// ---- 白名单(云详情 → 白名单 tab,全平台唯一编辑处) ----
 
 func (c *Console) doPolicy(w http.ResponseWriter, r *http.Request, user string) {
 	ctx := r.Context()
 	cloud := formValue(r, "cloud")
-	clouds, _ := c.st.ListClouds(ctx)
-	var cloudRow *store.Cloud
-	for i := range clouds {
-		if clouds[i].ID == cloud {
-			cloudRow = &clouds[i]
-			break
-		}
-	}
+	cloudRow := c.findCloud(ctx, cloud)
 	if cloudRow == nil {
-		c.flash(w, "云不存在: "+cloud)
-		http.Redirect(w, r, "/channels", http.StatusSeeOther)
+		c.flashErr(w, "云不存在: "+cloud)
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
 		return
 	}
 	cidrs := splitList(formValue(r, "cidrs"))
 	ports := parsePorts(formValue(r, "ports"))
+	back := "/agent/" + cloud + "?tab=whitelist"
 	cur, _ := c.st.GetCloudPolicy(ctx, cloud)
+	// 空提交守卫:非空白名单的清空必须显式确认(confirm_clear 字段保留)。
 	if len(cidrs) == 0 && len(ports) == 0 && formValue(r, "confirm_clear") == "" {
 		if len(cur.AllowedCIDRs) > 0 || len(cur.AllowedPorts) > 0 {
-			c.flash(w, "检测到空提交且当前白名单非空:为防误清空未保存;确认要清空请勾选「确认清空」后再保存")
-			http.Redirect(w, r, "/channels", http.StatusSeeOther)
+			c.flash(w, "检测到空提交且当前白名单非空:为防误清空未保存;确认要清空请点「确认清空并保存」")
+			http.Redirect(w, r, back+"&confirm_empty=1", http.StatusSeeOther)
 			return
 		}
+	}
+	// allowed ⊆ cap;违规时回渲染本页,保留提交值并给出超限条目。
+	var over []string
+	capSet, capErr := policy.New(cloudRow.CapCIDRs, nil)
+	if capErr == nil && !capSet.Empty() {
+		for _, s := range cidrs {
+			one, err := policy.New([]string{s}, nil)
+			if err != nil {
+				c.flashErr(w, "allowed_cidrs 不是合法 CIDR: "+s)
+				http.Redirect(w, r, back, http.StatusSeeOther)
+				return
+			}
+			if !policy.CIDRSubset(one, capSet) {
+				over = append(over, s)
+			}
+		}
+	}
+	if len(over) > 0 {
+		c.renderAgentPage(w, r, user, cloud, map[string]any{
+			"Tab":        "whitelist",
+			"PolicyErr":  "以下条目超出 cap(" + strings.Join(cloudRow.CapCIDRs, ", ") + "),allowed 只能是 cap 的子集(cap 只能上机改):" + strings.Join(over, "、"),
+			"PolicyCIDRs": strings.Join(cidrs, ", "),
+			"PolicyPorts": joinPorts(ports),
+		})
+		return
 	}
 	next := store.CloudPolicy{AllowedCIDRs: cidrs, AllowedPorts: ports}
-	if capSet, err := policy.New(cloudRow.CapCIDRs, nil); err == nil && !capSet.Empty() {
-		if allowed, err := policy.New(cidrs, ports); err == nil && !policy.CIDRSubset(allowed, capSet) {
-			c.flash(w, "allowed_cidrs 超出云 "+cloud+" 的 cap 网段 "+strings.Join(cloudRow.CapCIDRs, ",")+":allowed 只能是 cap 的子集(cap 只能上机改)")
-			http.Redirect(w, r, "/channels", http.StatusSeeOther)
-			return
-		}
-	}
 	if err := c.st.SetCloudPolicy(ctx, cloud, next); err != nil {
-		c.flash(w, "保存失败: "+err.Error())
+		c.flashErr(w, "保存失败: "+err.Error())
 	} else {
 		_ = c.st.Log(ctx, user, "policy.set", cloud, fmt.Sprintf("cidrs=%v ports=%v", cidrs, ports))
-		c.flash(w, "云 "+cloud+" 白名单已更新(记得下发)")
+		msgs := []string{"云 " + cloud + " 白名单已保存"}
+		msgs = append(msgs, c.rebuild(ctx, cloud, user)...)
+		c.flashOK(w, strings.Join(msgs, "\n"))
 	}
-	http.Redirect(w, r, "/channels", http.StatusSeeOther)
+	http.Redirect(w, r, back+"&deployed=1", http.StatusSeeOther)
 }
 
 func splitList(s string) []string {
@@ -1039,17 +1168,20 @@ func urlQuery(s string) string {
 	return url.QueryEscape(s)
 }
 
-// ---- S11 云登记表 ----
+// ---- S11 云列表 / 接入向导 ----
 
+// cloudRow 是 S11 云列表行:状态徽标(在线/等待上线/未装机)+ cap/白名单计数,机器串退场。
 type cloudRow struct {
-	Cloud   store.Cloud
-	Agent   *store.Agent
-	Status  string
-	AgentID string
-	Allowed string
-	Ports   string
-	Enabled int
-	Total   int
+	Cloud     store.Cloud
+	Agent     *store.Agent
+	Status    string
+	Tone      string
+	AgentID   string
+	WlCIDRs   int
+	WlPorts   int
+	Enabled   int
+	Total     int
+	Incomplete bool // 未完成接入(缺网络/白名单/物料/未上线),行内给「继续接入」
 }
 
 func (c *Console) pageClouds(w http.ResponseWriter, r *http.Request, user string) {
@@ -1064,11 +1196,20 @@ func (c *Console) pageClouds(w http.ResponseWriter, r *http.Request, user string
 	var rows []cloudRow
 	for _, cl := range clouds {
 		pol, _ := c.st.GetCloudPolicy(ctx, cl.ID)
-		row := cloudRow{Cloud: cl, Agent: agentByCloud[cl.ID], AgentID: cloudAgentID(cl.ID),
-			Allowed: strings.Join(pol.AllowedCIDRs, ","), Ports: joinPorts(pol.AllowedPorts)}
-		if row.Agent != nil {
-			row.Status = row.Agent.Status
+		ag := agentByCloud[cl.ID]
+		row := cloudRow{Cloud: cl, Agent: ag, AgentID: cloudAgentID(cl.ID),
+			WlCIDRs: len(pol.AllowedCIDRs), WlPorts: len(pol.AllowedPorts)}
+		switch {
+		case ag == nil:
+			row.Status, row.Tone = "未装机", "muted"
+		case ag.Status == "online":
+			row.Status, row.Tone = "在线", "ok"
+		case ag.Status == "degraded":
+			row.Status, row.Tone = "异常", "error"
+		default:
+			row.Status, row.Tone = "等待上线", "info"
 		}
+		row.Incomplete = len(cl.CapCIDRs) == 0 || ag == nil || ag.Status != "online"
 		for _, ch := range channels {
 			if ch.CloudID == cl.ID {
 				row.Total++
@@ -1079,8 +1220,8 @@ func (c *Console) pageClouds(w http.ResponseWriter, r *http.Request, user string
 		}
 		rows = append(rows, row)
 	}
-	c.render(w, "clouds", map[string]any{
-		"User": user, "Flash": c.readFlash(r), "Rows": rows,
+	c.render(w, r, "clouds", map[string]any{
+		"User": user, "Rows": rows,
 	})
 }
 
@@ -1092,64 +1233,244 @@ func joinPorts(ps []uint16) string {
 	return strings.Join(out, ",")
 }
 
-func (c *Console) doCloudNew(w http.ResponseWriter, r *http.Request, user string) {
+// ---- 接入向导 /clouds/new:五步,每步独立 POST 即时落库,中断后「继续接入」恢复 ----
+
+// wizardStep 依据现有数据判定向导当前步:行存在=步1+2(网络缺失回2)、policy 有值=步3、
+// agent 存在=步4、agent 在线=步5 完成。complete 表示接入全部完成。
+func wizardStep(cloud *store.Cloud, agent *store.Agent, pol store.CloudPolicy) (int, bool) {
+	if cloud == nil {
+		return 1, false
+	}
+	if len(cloud.CapCIDRs) == 0 {
+		return 2, false
+	}
+	if len(pol.AllowedCIDRs) == 0 && len(pol.AllowedPorts) == 0 {
+		return 3, false
+	}
+	if agent == nil {
+		return 4, false
+	}
+	if agent.Status != "online" {
+		return 5, false
+	}
+	return 5, true
+}
+
+// renderCloudWizard 渲染向导页;cloudID 为空表示全新登记(步1)。extra 覆盖默认数据。
+func (c *Console) renderCloudWizard(w http.ResponseWriter, r *http.Request, user, cloudID string, step int, extra map[string]any) {
+	ctx := r.Context()
+	var cloud *store.Cloud
+	if cloudID != "" {
+		cloud = c.findCloud(ctx, cloudID)
+	}
+	var agent *store.Agent
+	var agentsOf []store.Agent
+	agents, _ := c.st.ListAgents(ctx)
+	for i := range agents {
+		if agents[i].CloudID == cloudID {
+			agentsOf = append(agentsOf, agents[i])
+			if agent == nil {
+				agent = &agents[i]
+			}
+		}
+	}
+	pol, _ := c.st.GetCloudPolicy(ctx, cloudID)
+	var caps []string
+	agentID, image := "", c.agentImage
+	if cloud != nil {
+		caps = cloud.CapCIDRs
+		agentID = cloudAgentID(cloudID)
+	}
+	var pkg *packageResult
+	if tok := formValue(r, "token"); tok != "" && cloud != nil {
+		pkg = &packageResult{Token: tok, Archive: formValue(r, "archive"),
+			Manifest: formValue(r, "manifest"), Link: "/package/" + tok, Expires: "24 小时"}
+		if agent != nil {
+			pkg.AgentID = cloudAgentID(cloudID)
+			pkg.Fingerprint = agent.CertFP
+		}
+	}
+	data := map[string]any{
+		"User": user, "Cloud": cloud, "Agent": agent, "Agents": agentsOf,
+		"Stats": statsOf(agent), "Policy": pol, "Cap": caps, "Pkg": pkg,
+		"Step": step, "AgentID": agentID, "AgentVersion": buildinfo.Version,
+		"Image": image, "Errors": map[string]string{},
+	}
+	for k, v := range extra {
+		data[k] = v
+	}
+	c.render(w, r, "cloudwizard", data)
+}
+
+func (c *Console) pageCloudWizard(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	id := formValue(r, "cloud")
+	if id == "" {
+		c.renderCloudWizard(w, r, user, "", 1, nil)
+		return
+	}
+	cloud := c.findCloud(ctx, id)
+	if cloud == nil {
+		c.flashErr(w, "云不存在: "+id)
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	agent := c.agentOfCloud(ctx, id)
+	pol, _ := c.st.GetCloudPolicy(ctx, id)
+	step, complete := wizardStep(cloud, agent, pol)
+	// 物料已生成(token 还在 URL 上)但 agent 未上线时,直接落到步5 等待上线。
+	if agent == nil && step <= 4 && formValue(r, "token") != "" {
+		step, complete = 5, false
+	}
+	c.renderCloudWizard(w, r, user, id, step, map[string]any{"Complete": complete})
+}
+
+// doWizardIdentity 步1 云身份:登记一行,redirect 进步2;失败 200 回渲染保留输入。
+func (c *Console) doWizardIdentity(w http.ResponseWriter, r *http.Request, user string) {
 	ctx := r.Context()
 	id := formValue(r, "id")
 	display := formValue(r, "display")
-	capRaw := formValue(r, "cap")
 	account := formValue(r, "account")
-	endpoint := formValue(r, "endpoint")
+	if display == "" {
+		display = id
+	}
 	if !cloudIDRe.MatchString(id) {
-		c.flash(w, "云标识必须小写字母开头、1-8 位字母数字(如 a、b、c1)")
-		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		c.renderCloudWizard(w, r, user, "", 1, map[string]any{
+			"Errors":   map[string]string{"id": "云标识必须小写字母开头、1-8 位字母数字(如 a、b、c1)"},
+			"FormID": id, "FormDisplay": display, "FormAccount": account,
+		})
 		return
 	}
 	clouds, _ := c.st.ListClouds(ctx)
 	for _, cl := range clouds {
 		if cl.ID == id {
-			c.flash(w, "云 "+id+" 已登记,拒绝重复登记(重复会覆盖显示名与 cap);如需重来,先用本页「清理」删除该云,再换新标识重登记")
-			http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+			c.renderCloudWizard(w, r, user, "", 1, map[string]any{
+				"Errors": map[string]string{"id": "云 " + id + " 已登记,拒绝重复登记(重复会覆盖显示名与 cap);如需重来,请先在云列表「清理」该云,再换新标识重登记"},
+				"FormID": id, "FormDisplay": display, "FormAccount": account,
+			})
 			return
 		}
 	}
-	if display == "" {
-		display = id
+	if err := c.st.UpsertCloud(ctx, id, display); err != nil {
+		c.renderCloudWizard(w, r, user, "", 1, map[string]any{
+			"Errors": map[string]string{"id": "登记失败: " + err.Error() + "(标识清理后永久占用,不可复用)"},
+			"FormID": id, "FormDisplay": display, "FormAccount": account,
+		})
+		return
 	}
+	_ = c.st.SetCloudMeta(ctx, id, account, "")
+	_ = c.st.Log(ctx, user, "cloud.add", id, fmt.Sprintf("display=%q account=%q(向导步1)", display, account))
+	http.Redirect(w, r, "/clouds/new?cloud="+urlQuery(id), http.StatusSeeOther)
+}
+
+// doWizardNetwork 步2 网络:cap(网段上限)+ endpoint。
+func (c *Console) doWizardNetwork(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	id := formValue(r, "cloud")
+	cloud := c.findCloud(ctx, id)
+	if cloud == nil {
+		c.flashErr(w, "云不存在: "+id)
+		http.Redirect(w, r, "/clouds/new", http.StatusSeeOther)
+		return
+	}
+	capRaw := formValue(r, "cap")
+	endpoint := formValue(r, "endpoint")
 	var caps []string
 	for _, s := range splitList(capRaw) {
 		if _, _, err := net.ParseCIDR(s); err != nil {
-			c.flash(w, "cap 网段不是合法 CIDR: "+s)
-			http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+			c.renderCloudWizard(w, r, user, id, 2, map[string]any{
+				"Errors": map[string]string{"cap": "cap 网段不是合法 CIDR: " + s},
+			})
 			return
 		}
 		caps = append(caps, s)
 	}
 	if len(caps) == 0 {
-		c.flash(w, "请填本云 VPC 网段 cap(如 192.168.0.0/16);allowed 白名单只能是它的子集")
-		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		c.renderCloudWizard(w, r, user, id, 2, map[string]any{
+			"Errors": map[string]string{"cap": "请填本云 VPC 网段 cap(如 192.168.0.0/16);allowed 白名单只能是它的子集"},
+		})
 		return
 	}
 	if endpoint != "" {
 		if host, port, err := net.SplitHostPort(endpoint); err != nil || host == "" || port == "0" {
-			c.flash(w, "endpoint 格式应为 公网IP:端口")
-			http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+			c.renderCloudWizard(w, r, user, id, 2, map[string]any{
+				"Errors": map[string]string{"endpoint": "endpoint 格式应为 公网IP:端口"},
+			})
 			return
 		}
 	}
-	if err := c.st.UpsertCloud(ctx, id, display); err != nil {
-		c.flash(w, "登记失败: "+err.Error())
-		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
-		return
-	}
 	if err := c.st.SetCloudCap(ctx, id, caps); err != nil {
-		c.flash(w, "写 cap 失败: "+err.Error())
-		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		c.flashErr(w, "写 cap 失败: "+err.Error())
+		http.Redirect(w, r, "/clouds/new?cloud="+urlQuery(id), http.StatusSeeOther)
 		return
 	}
-	_ = c.st.SetCloudMeta(ctx, id, account, endpoint)
-	_ = c.st.Log(ctx, user, "cloud.add", id, fmt.Sprintf("display=%q account=%q endpoint=%q cap=%v", display, account, endpoint, caps))
-	c.flash(w, "云 "+id+"("+display+")已登记。下一步:进入该云页面生成安装物料,装机后 ZZ 拨号命中(≤15s)自动上线;通道名前缀 "+id+"-、channel_id 前缀 ch-"+id+"-")
-	http.Redirect(w, r, "/agent/"+id, http.StatusSeeOther)
+	_ = c.st.SetCloudMeta(ctx, id, cloud.Account, endpoint)
+	_ = c.st.Log(ctx, user, "cloud.cap", id, fmt.Sprintf("cap=%v endpoint=%q(向导步2)", caps, endpoint))
+	http.Redirect(w, r, "/clouds/new?cloud="+urlQuery(id), http.StatusSeeOther)
+}
+
+// doWizardPolicy 步3 初始白名单:校验 ⊆ cap 后落库,再进发物料。
+func (c *Console) doWizardPolicy(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	id := formValue(r, "cloud")
+	cloud := c.findCloud(ctx, id)
+	if cloud == nil {
+		c.flashErr(w, "云不存在: "+id)
+		http.Redirect(w, r, "/clouds/new", http.StatusSeeOther)
+		return
+	}
+	cidrs := splitList(formValue(r, "cidrs"))
+	ports := parsePorts(formValue(r, "ports"))
+	var over []string
+	capSet, capErr := policy.New(cloud.CapCIDRs, nil)
+	for _, s := range cidrs {
+		one, err := policy.New([]string{s}, nil)
+		if err != nil {
+			c.renderCloudWizard(w, r, user, id, 3, map[string]any{
+				"Errors": map[string]string{"cidrs": "allowed_cidrs 不是合法 CIDR: " + s},
+			})
+			return
+		}
+		if capErr == nil && !capSet.Empty() && !policy.CIDRSubset(one, capSet) {
+			over = append(over, s)
+		}
+	}
+	if len(over) > 0 {
+		c.renderCloudWizard(w, r, user, id, 3, map[string]any{
+			"Errors": map[string]string{"cidrs": "以下条目超出 cap(" + strings.Join(cloud.CapCIDRs, ", ") + "),allowed 只能是 cap 的子集:" + strings.Join(over, "、")},
+		})
+		return
+	}
+	if err := c.st.SetCloudPolicy(ctx, id, store.CloudPolicy{AllowedCIDRs: cidrs, AllowedPorts: ports}); err != nil {
+		c.flashErr(w, "保存失败: "+err.Error())
+		http.Redirect(w, r, "/clouds/new?cloud="+urlQuery(id), http.StatusSeeOther)
+		return
+	}
+	_ = c.st.Log(ctx, user, "policy.set", id, fmt.Sprintf("cidrs=%v ports=%v(向导步3 初始白名单)", cidrs, ports))
+	http.Redirect(w, r, "/clouds/new?cloud="+urlQuery(id), http.StatusSeeOther)
+}
+
+// wizardStatusJSON 步5 等待上线的轮询端点:{exists,agent,online,hasPolicy}。
+func (c *Console) wizardStatusJSON(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	id := formValue(r, "cloud")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	cloud := c.findCloud(ctx, id)
+	if cloud == nil {
+		_ = json.NewEncoder(w).Encode(map[string]any{"exists": false})
+		return
+	}
+	agent := c.agentOfCloud(ctx, id)
+	pol, _ := c.st.GetCloudPolicy(ctx, id)
+	status := ""
+	if agent != nil {
+		status = agent.Status
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"exists": true, "agent": agent != nil,
+		"online": agent != nil && agent.Status == "online",
+		"status": status, "hasPolicy": len(pol.AllowedCIDRs) > 0 || len(pol.AllowedPorts) > 0,
+	})
 }
 
 func (c *Console) doAgentMeta(w http.ResponseWriter, r *http.Request, user string) {
@@ -1253,12 +1574,46 @@ func sameCIDRList(a, b []string) bool {
 	return true
 }
 
+// pageCloudDelete 清理云 L2 确认页:列出阻断项(未删除通道),需输名确认。
+func (c *Console) pageCloudDelete(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	id := r.PathValue("cloud")
+	cloud := c.findCloud(ctx, id)
+	if cloud == nil {
+		c.flashErr(w, "云不存在: "+id)
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	var blockers []store.Channel
+	channels, _ := c.st.ListChannels(ctx)
+	for _, ch := range channels {
+		if ch.CloudID == id {
+			blockers = append(blockers, ch)
+		}
+	}
+	c.render(w, r, "clouddelete", map[string]any{
+		"User": user, "Cloud": cloud, "Blockers": blockers,
+		"HadAgent": c.agentOfCloud(ctx, id) != nil,
+	})
+}
+
 func (c *Console) doCloudDel(w http.ResponseWriter, r *http.Request, user string) {
 	ctx := r.Context()
 	id := formValue(r, "id")
+	if c.findCloud(ctx, id) == nil {
+		c.flashErr(w, "云不存在: "+id)
+		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
+		return
+	}
+	// L2 输名确认:清理不可逆(标识永久占用),必须显式输入云标识。
+	if formValue(r, "confirm") != id {
+		c.flashErr(w, "请输入云标识 "+id+" 以确认清理")
+		http.Redirect(w, r, "/clouds/del/"+urlQuery(id), http.StatusSeeOther)
+		return
+	}
 	hadAgent, err := c.st.SoftDeleteCloud(ctx, id)
 	if err != nil {
-		c.flash(w, "清理失败: "+err.Error())
+		c.flashErr(w, "清理失败: "+err.Error())
 		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
 		return
 	}
@@ -1267,9 +1622,9 @@ func (c *Console) doCloudDel(w http.ResponseWriter, r *http.Request, user string
 	}
 	_ = c.st.Log(ctx, user, "cloud.del", id, "软删;标识永久占用不可复用;agent 随云清理;历史日志保留")
 	if hadAgent {
-		c.flash(w, "云 "+id+" 已清理(软删):标识永久占用不可复用;该云 agent 登记一并移除;历史日志仍按标识保留")
+		c.flashOK(w, "云 "+id+" 已清理(软删):标识永久占用不可复用;该云 agent 登记一并移除;历史日志仍按标识保留")
 	} else {
-		c.flash(w, "云 "+id+" 已清理(软删):标识永久占用不可复用;历史日志仍按标识保留")
+		c.flashOK(w, "云 "+id+" 已清理(软删):标识永久占用不可复用;历史日志仍按标识保留")
 	}
 	http.Redirect(w, r, "/clouds", http.StatusSeeOther)
 }
@@ -1284,6 +1639,7 @@ func (c *Console) doCloudTest(w http.ResponseWriter, r *http.Request, user strin
 		return
 	}
 	var msg string
+	ok := false
 	if c.hooks.TestCloud == nil {
 		msg = "隧道组件不可用,无法测试"
 	} else if res, err := c.hooks.TestCloud(ctx, id); err != nil {
@@ -1294,11 +1650,16 @@ func (c *Console) doCloudTest(w http.ResponseWriter, r *http.Request, user strin
 			rtt = "RTT <1 ms"
 		}
 		msg = fmt.Sprintf("连接测试通过:云 %s 隧道在线,%s", id, rtt)
+		ok = true
 	} else {
 		msg = fmt.Sprintf("连接测试失败:云 %s %s", id, res.Msg)
 	}
 	_ = c.st.Log(ctx, user, "cloud.test", id, msg)
-	c.flash(w, msg)
+	if ok {
+		c.flashOK(w, msg)
+	} else {
+		c.flashErr(w, msg)
+	}
 	http.Redirect(w, r, "/clouds", http.StatusSeeOther)
 }
 
@@ -1310,9 +1671,16 @@ type packageResult struct {
 	Expires                        string
 }
 
-func (c *Console) pageAgent(w http.ResponseWriter, r *http.Request, user string) {
+// agentChannelRow 云详情页内嵌的该云通道行(白名单影响面 / 命名与清理阻断项)。
+type agentChannelRow struct {
+	Ch     store.Channel
+	Status string
+	Tone   string
+}
+
+// renderAgentPage 渲染云详情 4-tab 页;extra 覆盖默认数据(回填/回显/指定 tab)。
+func (c *Console) renderAgentPage(w http.ResponseWriter, r *http.Request, user, cloudID string, extra map[string]any) {
 	ctx := r.Context()
-	cloudID := r.PathValue("cloud")
 	clouds, _ := c.st.ListClouds(ctx)
 	var cloud *store.Cloud
 	for i := range clouds {
@@ -1321,7 +1689,7 @@ func (c *Console) pageAgent(w http.ResponseWriter, r *http.Request, user string)
 		}
 	}
 	if cloud == nil {
-		c.flash(w, "云不存在: "+cloudID)
+		c.flashErr(w, "云不存在: "+cloudID)
 		http.Redirect(w, r, "/clouds", http.StatusSeeOther)
 		return
 	}
@@ -1353,14 +1721,38 @@ func (c *Console) pageAgent(w http.ResponseWriter, r *http.Request, user string)
 			pkg.Fingerprint = agent.CertFP
 		}
 	}
-	c.render(w, "agent", map[string]any{
-		"User": user, "Flash": c.readFlash(r), "Cloud": cloud, "Agent": agent,
+	// 该云通道(白名单影响面与清理阻断项共用),状态口径与通道列表一致。
+	var chRows []agentChannelRow
+	_, _, expVer, _, _ := c.st.LatestConfig(ctx, cloudID)
+	channels, _ := c.st.ListChannels(ctx)
+	for _, ch := range channels {
+		if ch.CloudID == cloudID {
+			label, tone := channelStatus(ch, agent, expVer)
+			chRows = append(chRows, agentChannelRow{Ch: ch, Status: label, Tone: tone})
+		}
+	}
+	deployPending := expVer > 0 && (agent == nil || agent.AppliedVersion < expVer)
+	data := map[string]any{
+		"User": user, "Cloud": cloud, "Agent": agent,
 		"Stats": statsOf(agent), "Policy": pol, "Cap": cloud.CapCIDRs,
 		"Agents": agentsOf, "Alerts": cloudAlerts, "Pkg": pkg,
 		"TunnelPin": c.sg.TunnelPin().Colons(), "SignPub": c.sg.ConfigPubHex(),
 		"AgentID": cloudAgentID(cloudID), "AgentVersion": buildinfo.Version,
 		"Image": c.agentImage,
-	})
+		"Tab":           tabOf(r, "overview"),
+		"ChChannels":    chRows,
+		"ConfirmEmpty":  formValue(r, "confirm_empty") != "",
+		"Deployed":      formValue(r, "deployed") != "",
+		"DeployPending": deployPending,
+	}
+	for k, v := range extra {
+		data[k] = v
+	}
+	c.render(w, r, "agent", data)
+}
+
+func (c *Console) pageAgent(w http.ResponseWriter, r *http.Request, user string) {
+	c.renderAgentPage(w, r, user, r.PathValue("cloud"), nil)
 }
 
 func statsOf(a *store.Agent) store.AgentStats {
@@ -1378,21 +1770,26 @@ func (c *Console) doAgentPackage(w http.ResponseWriter, r *http.Request, user st
 	recipient := formValue(r, "recipient")
 	cidrs := splitList(formValue(r, "cidrs"))
 	ports := parsePorts(formValue(r, "ports"))
+	// back=返回页:向导步4 出物料后回到向导;默认回云详情安装与升级 tab。
+	back := "/agent/" + cloudID + "?tab=package"
+	if b := formValue(r, "back"); b == "/clouds/new" {
+		back = "/clouds/new?cloud=" + urlQuery(cloudID)
+	}
 	if c.hooks.BuildPackage == nil {
-		c.flash(w, "服务端未接入安装物料生成")
-		http.Redirect(w, r, "/agent/"+cloudID, http.StatusSeeOther)
+		c.flashErr(w, "服务端未接入安装物料生成")
+		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
 	}
 	token, archive, manifest, err := c.hooks.BuildPackage(cloudID, tag, endpoint, cidrs, ports)
 	if err != nil {
-		c.flash(w, "生成安装物料失败: "+err.Error())
-		http.Redirect(w, r, "/agent/"+cloudID, http.StatusSeeOther)
+		c.flashErr(w, "生成安装物料失败: "+err.Error())
+		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
 	}
 	_ = c.st.Log(ctx, user, "agent.package", cloudID, fmt.Sprintf("tag=%s endpoint=%s recipient=%q cidrs=%v ports=%v", tag, endpoint, recipient, cidrs, ports))
-	c.flash(w, "安装物料已生成:一次性下载链接 24 小时内有效;私钥打包后已销毁。装机后无需回控制台,ZZ 下一轮拨号(≤15s)命中即自动上线。")
+	// 结果卡承载(不走 flash):一次性链接在结果卡独立展示、可单独复制。
 	q := url.QueryEscape(token)
-	http.Redirect(w, r, "/agent/"+cloudID+"?token="+q+"&archive="+url.QueryEscape(archive)+"&manifest="+url.QueryEscape(manifest), http.StatusSeeOther)
+	http.Redirect(w, r, back+("&token="+q+"&archive="+url.QueryEscape(archive)+"&manifest="+url.QueryEscape(manifest)), http.StatusSeeOther)
 }
 
 // doAgentProbe 是 S10 的「探测可达」:不等安装完成,先从 ZZ 拨一次,
@@ -1469,12 +1866,17 @@ func (c *Console) findCloud(ctx context.Context, id string) *store.Cloud {
 func (c *Console) doRebuild(w http.ResponseWriter, r *http.Request, user string) {
 	cloud := r.PathValue("cloud")
 	msgs := c.rebuild(r.Context(), cloud, user)
-	c.flash(w, strings.Join(msgs, "\n"))
+	joined := strings.Join(msgs, "\n")
+	if strings.Contains(joined, "失败") {
+		c.flashErr(w, joined)
+	} else {
+		c.flashOK(w, joined)
+	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (c *Console) pageDownload(w http.ResponseWriter, r *http.Request, user string) {
-	c.render(w, "download", map[string]any{"User": user, "Flash": c.readFlash(r)})
+	c.render(w, r, "download", map[string]any{"User": user})
 }
 
 func (c *Console) getPackage(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,35 @@
+{{define "content"}}
+<h1>{{if .Ch.Enabled}}停用{{else}}启用{{end}}通道 {{.Ch.Name}}</h1>
+<p class="sub"><span class="chip info">{{.Ch.CloudID}}</span> <span class="mono">{{.Ch.ChannelID}}</span> → <span class="mono">{{.Ch.Target}}</span></p>
+
+<div class="grid k2">
+  <div class="card">
+    <h2>{{if .Ch.Enabled}}停用影响{{else}}启用影响{{end}}</h2>
+    {{if .Ch.Enabled}}
+    <div class="kv">
+      <div class="k">当前会话</div><div>{{if .Live}}<b>{{.Live}} 条将被立即断开</b>,客户端对应监听口收到 RST{{else}}0 条(无感知){{end}}</div>
+      <div class="k">新连接</div><div>不再接受</div>
+      <div class="k">配置</div><div>停用状态会签名下发,agent 停止监听</div>
+      <div class="k">可逆性</div><div>随时可再启用</div>
+    </div>
+    {{else}}
+    <div class="kv">
+      <div class="k">配置</div><div>启用状态会签名下发,agent 恢复监听</div>
+      <div class="k">生效</div><div>agent 确认后即可连接(通常数秒)</div>
+    </div>
+    {{end}}
+  </div>
+
+  <div class="card">
+    <h2>确认</h2>
+    {{if .Ch.Enabled}}
+    <p class="hint">{{if .Live}}有 {{.Live}} 条会话正在传输,断开会立刻影响使用,建议先在详情页确认。{{else}}当前没有会话,可以放心停用。{{end}}</p>
+    {{end}}
+    <form method="post" action="/channels/toggle">
+      <input type="hidden" name="channel_id" value="{{.Ch.ChannelID}}">
+      <button class="btn {{if .Ch.Enabled}}danger{{else}}primary{{end}}" type="submit">确认{{if .Ch.Enabled}}停用{{else}}启用{{end}}</button>
+      <a class="btn" href="/channel/{{.Ch.ChannelID}}">取消</a>
+    </form>
+  </div>
+</div>
+{{end}}

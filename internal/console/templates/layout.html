@@ -65,7 +65,22 @@ form.inline{display:inline}
 input[type=text],input[type=password],input[type=number],select,textarea{width:100%;padding:8px 10px;border:1px solid #cfd7e2;border-radius:8px;background:#fff;font:inherit}
 input[type=checkbox]{width:16px;height:16px;vertical-align:-2px}
 .hint{color:var(--muted);font-size:12px}
-.flash{background:#fff8e5;border:1px solid #f0d48a;color:#6b4b00;border-radius:10px;padding:10px 14px;margin-bottom:16px;white-space:pre-line}
+.flash{background:#eef6ff;border:1px solid #cfe2ff;color:#1b4d8c;border-radius:10px;padding:10px 14px;margin-bottom:16px;white-space:pre-line;transition:opacity .4s}
+.flash.success{background:#eaf7ee;border-color:#b7e4c7;color:#116329}
+.flash.error{background:#fff5f5;border-color:#f5c2c7;color:#cf222e}
+.fielderr{color:var(--err);font-size:12px;margin-top:3px;white-space:pre-line}
+.field input.err,.field select.err{border-color:#f2b8bd;background:#fffafa}
+.copyline{display:flex;gap:8px;align-items:center;background:#f6f8fa;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;word-break:break-all;margin:6px 0}
+.copyline .btn{flex:0 0 auto}
+details.menu{position:relative;display:inline-block}
+details.menu>summary{list-style:none;cursor:pointer;border:1px solid var(--line);border-radius:8px;background:#fff;padding:4px 9px;font-size:12px;color:var(--ink);display:inline-block}
+details.menu>summary::-webkit-details-marker{display:none}
+details.menu[open]>summary{background:#f1f5fa}
+.menu-list{position:absolute;right:0;top:calc(100% + 4px);z-index:30;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(20,40,70,.12);min-width:140px;padding:6px}
+.menu-list a{display:block;padding:7px 10px;border-radius:7px;color:var(--ink);font-size:13px;white-space:nowrap}
+.menu-list a:hover{background:#f1f5fa;text-decoration:none}
+.menu-list a.danger{color:var(--err)}
+.deploysteps{border:1px solid #b6d0f7;background:#eef6ff;border-radius:10px;padding:12px 14px;margin-bottom:14px}
 .notice{background:#eef6ff;border:1px solid #cfe2ff;color:#1b4d8c;border-radius:10px;padding:10px 14px;margin:12px 0}
 .danger-box{background:#fff5f5;border:1px solid #f5c2c7;color:#8c1d24;border-radius:10px;padding:12px 14px;margin-bottom:14px}
 .tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin-bottom:16px;flex-wrap:wrap}
@@ -118,9 +133,46 @@ input[type=checkbox]{width:16px;height:16px;vertical-align:-2px}
 </header>
 {{end}}
 <main>
-{{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}
+{{if .Flash}}<div class="flash {{.FlashKind}}">{{.Flash}}</div>{{end}}
 {{template "content" .}}
 </main>
+<script>
+(function(){
+  // flash:成功类 6s 后淡出(其余保留,等用户读)。
+  var f=document.querySelector('main .flash');
+  if(f&&f.classList.contains('success')){setTimeout(function(){f.style.opacity='0';setTimeout(function(){f.remove()},450)},6000)}
+  // [data-copy=目标元素id或文本]:复制按钮,复制后短暂反馈。
+  document.addEventListener('click',function(e){
+    var b=e.target.closest?e.target.closest('[data-copy]'):null;
+    if(!b)return;
+    var id=b.getAttribute('data-copy'),t=id?document.getElementById(id):null;
+    var txt=t?(t.value!==undefined&&t.tagName==='INPUT'||t.tagName==='TEXTAREA'?t.value:t.textContent):id;
+    if(navigator.clipboard&&txt){navigator.clipboard.writeText(txt.trim()).then(function(){
+      var o=b.textContent;b.textContent='已复制';setTimeout(function(){b.textContent=o},1500);
+    })}
+  });
+  // [data-sync=url]:下发进度轮询(3s),agent 确认到位(applied>=exp>0)后刷新页面。
+  document.querySelectorAll('[data-sync]').forEach(function(el){
+    var url=el.getAttribute('data-sync');
+    var timer=setInterval(function(){
+      fetch(url).then(function(r){return r.json()}).then(function(d){
+        var p=el.querySelector('[data-sync-note]');
+        if(p&&d.applied>0){p.textContent='agent 已确认 v'+d.applied+(d.exp?'(期望 v'+d.exp+')':'')}
+        if(d.exp>0&&d.applied>=d.exp){clearInterval(timer);location.reload()}
+      }).catch(function(){});
+    },3000);
+  });
+  // [data-wait-online=url]:等待上线轮询(5s),agent 上线后刷新页面。
+  document.querySelectorAll('[data-wait-online]').forEach(function(el){
+    var url=el.getAttribute('data-wait-online');
+    var timer=setInterval(function(){
+      fetch(url).then(function(r){return r.json()}).then(function(d){
+        if(d.online){clearInterval(timer);location.reload()}
+      }).catch(function(){});
+    },5000);
+  });
+})();
+</script>
 </body>
 </html>
 {{end}}

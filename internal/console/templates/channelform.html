@@ -9,7 +9,32 @@
   <div class="step"><b>4 生效</b>客户端刷新后出现</div>
 </div>
 
-<form method="post" action="{{if .IsNew}}/channels/new{{else}}/channels/edit{{end}}">
+<form method="post" action="{{if .IsNew}}/channels/new{{else}}/channels/edit{{end}}" id="chform">
+
+{{if .CapDeny}}
+<div class="danger-box" id="capdeny">
+  <b>target 的 IP 超出该云的网段上限(cap),控制台改不了</b>
+  <p style="margin:8px 0 0" class="hint">{{.CapDeny}}</p>
+  <p style="margin:8px 0 4px">在 agent 目标机上扩本地 cap(扩完回来重新保存):</p>
+  <div class="copyline"><code id="capcmd">docker compose exec zz-agent zz-agent agent cap set 10.0.0.0/8 && docker compose restart zz-agent</code><button class="btn sm" type="button" data-copy="capcmd">复制</button></div>
+  <p class="hint" style="margin:8px 0 0">扩完 agent 本地 cap 后,还要在 云详情 → 云信息 同步扩大登记侧 cap(allowed 的上界),否则下发的配置会被 agent 拒收。</p>
+</div>
+{{end}}
+
+{{if .ElevateAdds}}
+<div class="danger-box" id="elevatecard">
+  <b>target 不在该云白名单内</b>
+  <p class="hint" style="margin:6px 0">确认后保存会把以下条目并入该云白名单(allowed)并立即下发(仍需安全组放行后端出方向):</p>
+  <ul style="margin:4px 0 10px 18px">
+    {{range .ElevateAdds}}<li class="mono">{{.}}</li>{{end}}
+  </ul>
+  <div class="row">
+    <button class="btn primary" type="submit" name="elevate" value="1">提升白名单并保存</button>
+    <button class="btn" type="button" id="backedit">返回修改</button>
+  </div>
+</div>
+{{end}}
+
 <div class="grid side">
   <div class="card">
     <h2>通道</h2>
@@ -17,32 +42,35 @@
     <div class="row">
       {{if .IsNew}}
       <div class="field" style="flex:1;min-width:180px"><label>云</label>
-        <select name="cloud">{{range .Clouds}}<option value="{{.ID}}" {{if eq $.Ch.CloudID .ID}}selected{{end}}>{{.Display}} ({{.ID}})</option>{{end}}</select>
+        <select name="cloud" id="cloudsel">{{range .Clouds}}<option value="{{.ID}}" {{if eq $.Ch.CloudID .ID}}selected{{end}}>{{.Display}} ({{.ID}})</option>{{end}}</select>
       </div>
-      <div class="field" style="flex:1;min-width:160px"><label>channel_id(留空自动分配)</label><input type="text" name="channel_id" value="{{.Ch.ChannelID}}" placeholder="{{.AutoCID}}"></div>
+      <div class="field" style="flex:1;min-width:160px"><label>channel_id(留空自动分配)</label><input type="text" name="channel_id" value="{{.Ch.ChannelID}}" placeholder="{{.AutoCID}}" class="{{if index .Errors "channel_id"}}err{{end}}">
+        {{if index .Errors "channel_id"}}<div class="fielderr">{{index .Errors "channel_id"}}</div>{{end}}</div>
       {{else}}
       <div class="field" style="flex:1;min-width:180px"><label>云 / channel_id</label><input type="text" value="{{.Ch.CloudID}} / {{.Ch.ChannelID}}" disabled></div>
       {{end}}
-      <div class="field" style="flex:1;min-width:180px"><label>通道名</label><input type="text" name="name" value="{{.Ch.Name}}" placeholder="{{.Ch.CloudID}}-业务名" required></div>
+      <div class="field" style="flex:1;min-width:180px"><label>通道名</label><input type="text" name="name" id="nameinput" value="{{.Ch.Name}}" placeholder="{{.Ch.CloudID}}-业务名" class="{{if index .Errors "name"}}err{{end}}" required>
+        {{if index .Errors "name"}}<div class="fielderr">{{index .Errors "name"}}</div>{{end}}</div>
     </div>
     <div class="row">
       <div class="field" style="flex:1;min-width:150px"><label>协议</label>
         {{if .IsNew}}<select name="proto"><option value="tcp" {{if eq .Ch.Proto "tcp"}}selected{{end}}>tcp</option><option value="udp" {{if eq .Ch.Proto "udp"}}selected{{end}}>udp</option></select>{{else}}<input type="text" value="{{.Ch.Proto}}" disabled>{{end}}
       </div>
-      <div class="field" style="flex:2;min-width:220px"><label>target(host:port)</label><input type="text" name="target" value="{{.Ch.Target}}" placeholder="rds1:3306" required></div>
+      <div class="field" style="flex:2;min-width:220px"><label>target(host:port)</label><input type="text" name="target" id="targetinput" value="{{.Ch.Target}}" placeholder="rds1:3306" class="{{if or (index .Errors "target") .ElevateAdds}}err{{end}}" required>
+        {{if index .Errors "target"}}<div class="fielderr">{{index .Errors "target"}}</div>{{else if .ElevateAdds}}<div class="fielderr">target 不在白名单内:确认后保存将自动提升白名单</div>{{end}}</div>
     </div>
-    <div class="notice">预检由保存时的服务端校验完成:已放行 → 直接保存;端口/IP 未放行 → 勾选「一键提升」;IP 超出云 cap → 只能上机改 cap。</div>
+    <div class="notice">保存时的服务端校验:target 已放行 → 直接保存并下发;不在白名单但未超 cap → 弹出确认卡,确认后自动提升白名单;IP 超出云 cap → 只能上机改 agent 本地 cap。</div>
     <div class="row">
       <div class="field" style="min-width:140px"><label>最大并发</label><input type="number" name="max_sessions" min="1" value="{{.Ch.MaxSessions}}"></div>
       <div class="field" style="min-width:160px"><label>空闲超时(秒)</label><input type="number" name="idle_timeout_s" min="1" value="{{.Ch.IdleTimeoutS}}"></div>
     </div>
     <div class="row">
-      <div class="field" style="min-width:130px"><label>允许开始(HH:MM)</label><input type="text" name="time_from" value="{{.Ch.TimeFrom}}" placeholder="如 08:00"></div>
-      <div class="field" style="min-width:130px"><label>允许结束(HH:MM)</label><input type="text" name="time_to" value="{{.Ch.TimeTo}}" placeholder="如 20:00"></div>
+      <div class="field" style="min-width:130px"><label>允许开始(HH:MM)</label><input type="text" name="time_from" id="timefrom" value="{{.Ch.TimeFrom}}" placeholder="如 08:00" class="{{if index .Errors "window"}}err{{end}}"></div>
+      <div class="field" style="min-width:130px"><label>允许结束(HH:MM)</label><input type="text" name="time_to" id="timeto" value="{{.Ch.TimeTo}}" placeholder="如 20:00" class="{{if index .Errors "window"}}err{{end}}"></div>
       <div class="field" style="min-width:170px"><label>单会话限速(KB/s,0=不限)</label><input type="number" name="bandwidth_kbps" min="0" value="{{.Ch.BandwidthKBps}}"></div>
     </div>
+    {{if index .Errors "window"}}<div class="fielderr" style="margin-top:-6px">{{index .Errors "window"}}</div>{{end}}
     <div class="hint" style="margin-bottom:6px">时间段可跨零点(如 22:00–06:00);两端留空表示全天可用。限速只作用于本通道每个 TCP 会话。</div>
-    <label class="check"><input type="checkbox" name="elevate" value="1"> <span><b>一键提升白名单</b><div class="detail">把 target 的 IP/端口并入该云 allowed(仍需安全组放行后端出方向)</div></span></label>
   </div>
 
   <div>
@@ -68,4 +96,34 @@
   </div>
 </div>
 </form>
+
+<script>
+(function () {
+  var sel = document.getElementById('cloudsel'), name = document.getElementById('nameinput');
+  if (sel && name) {
+    var sync = function () { name.placeholder = sel.value + '-业务名'; };
+    sel.addEventListener('change', sync); sync();
+  }
+  var t = document.getElementById('targetinput');
+  if (t) t.addEventListener('blur', function () {
+    var v = t.value.trim();
+    t.classList.remove('err');
+    if (v && !/^[^:\s]+:\d+$/.test(v)) t.classList.add('err');
+  });
+  var hm = /^([01]?\d|2[0-3]):[0-5]\d$/;
+  ['timefrom', 'timeto'].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el) el.addEventListener('blur', function () {
+      var v = el.value.trim();
+      el.classList.remove('err');
+      if (v && !hm.test(v)) el.classList.add('err');
+    });
+  });
+  var back = document.getElementById('backedit'), card = document.getElementById('elevatecard');
+  if (back && card) back.addEventListener('click', function () {
+    card.style.display = 'none';
+    var t2 = document.getElementById('targetinput'); if (t2) t2.focus();
+  });
+})();
+</script>
 {{end}}

@@ -6,7 +6,7 @@
   <a class="btn" href="/channels">返回列表</a>
   <a class="btn" href="/channels/edit?cid={{.Ch.ChannelID}}">编辑</a>
   <form class="inline" method="post" action="/channels/test"><input type="hidden" name="channel_id" value="{{.Ch.ChannelID}}"><button class="btn" type="submit" title="经隧道让 agent 对目标做一次真实校验/拨号">连接测试</button></form>
-  <form class="inline" method="post" action="/channels/toggle"><input type="hidden" name="channel_id" value="{{.Ch.ChannelID}}"><button class="btn" type="submit">{{if .Ch.Enabled}}停用{{else}}启用{{end}}</button></form>
+  <a class="btn" href="/channel/{{.Ch.ChannelID}}/toggle">{{if .Ch.Enabled}}停用{{else}}启用{{end}}</a>
   <form class="inline" method="post" action="/rebuild/{{.Ch.CloudID}}"><button class="btn" type="submit">重新下发</button></form>
   <a class="btn danger" href="/channels/delete/{{.Ch.ChannelID}}">删除通道</a>
   <span class="chip {{.SyncTone}}">{{.SyncNote}}</span>
@@ -35,6 +35,15 @@
 {{end}}
 
 {{if eq .Tab "config"}}
+{{if .DeployPending}}
+<div class="card deploysteps" data-sync="/channel/{{.Ch.ChannelID}}/sync.json">
+  <div class="card-h"><h2>下发进度</h2><span class="chip warn">等待 agent 确认</span></div>
+  <div class="check ok"><span class="dot"></span><div><b>已保存</b><div class="detail">配置 v{{.ExpVer}} 已签名落库</div></div></div>
+  <div class="check ok"><span class="dot"></span><div><b>已通知 agent</b><div class="detail">已向 agent 推送 v{{.ExpVer}}</div></div></div>
+  <div class="check no"><span class="dot"></span><div><b>agent 已确认</b><div class="detail" data-sync-note>等待 agent 确认(应用 v{{.ExpVer}})</div></div></div>
+  <p class="hint" style="margin-top:8px">agent 在线时通常数秒内确认。长时间未确认请检查 agent 状态:<a href="/agent/{{.Ch.CloudID}}">{{.Ch.CloudID}} 云详情</a>。不支持自动刷新时,确认后手动刷新本页。</p>
+</div>
+{{end}}
 <div class="grid k2">
   <div class="card">
     <h2>基本信息</h2>

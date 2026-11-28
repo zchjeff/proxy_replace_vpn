@@ -5,6 +5,7 @@ package console
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -113,8 +114,8 @@ func (c *Console) pageSystem(w http.ResponseWriter, r *http.Request, user string
 		{"③ agent 目标白名单", "allowed_cidrs / allowed_ports ⊆ 本机 cap;目标逐通道校验", "ok"},
 		{"④ 安全组出向", "仅后端 IP:端口;新后端需逐条放行", "ok"},
 	}
-	c.render(w, "system", map[string]any{
-		"User": user, "Flash": c.readFlash(r), "Metrics": metrics, "Cards": cards,
+	c.render(w, r, "system", map[string]any{
+		"User": user, "Metrics": metrics, "Cards": cards,
 		"Agents": agents, "Alerts": alerts, "Waiting": waiting, "Clouds": len(clouds),
 		"Four": four, "Now": time.Now(),
 	})
@@ -144,7 +145,12 @@ func (c *Console) doSystemRebuildAll(w http.ResponseWriter, r *http.Request, use
 	if len(msgs) == 0 {
 		msgs = append(msgs, "没有可下发的云")
 	}
-	c.flash(w, "全部重新下发:\n"+strings.Join(msgs, "\n"))
+	joined := "全部重新下发:\n" + strings.Join(msgs, "\n")
+	if strings.Contains(joined, "失败") {
+		c.flashErr(w, joined)
+	} else {
+		c.flashOK(w, joined)
+	}
 	http.Redirect(w, r, "/system", http.StatusSeeOther)
 }
 
@@ -193,12 +199,12 @@ func (c *Console) doAgentRotate(w http.ResponseWriter, r *http.Request, user str
 	cloudID := r.PathValue("cloud")
 	cloud := c.findCloud(ctx, cloudID)
 	if cloud == nil {
-		c.flash(w, "云不存在: "+cloudID)
+		c.flashErr(w, "云不存在: "+cloudID)
 		http.Redirect(w, r, "/system", http.StatusSeeOther)
 		return
 	}
 	if c.hooks.BuildPackage == nil {
-		c.flash(w, "服务端未接入安装物料生成")
+		c.flashErr(w, "服务端未接入安装物料生成")
 		http.Redirect(w, r, "/system", http.StatusSeeOther)
 		return
 	}
@@ -206,11 +212,13 @@ func (c *Console) doAgentRotate(w http.ResponseWriter, r *http.Request, user str
 	pol, _ := c.st.GetCloudPolicy(ctx, cloudID)
 	token, archive, manifest, err := c.hooks.BuildPackage(cloudID, "", endpoint, pol.AllowedCIDRs, pol.AllowedPorts)
 	if err != nil {
-		c.flash(w, "轮换失败: "+err.Error())
+		c.flashErr(w, "轮换失败: "+err.Error())
 		http.Redirect(w, r, "/system", http.StatusSeeOther)
 		return
 	}
 	_ = c.st.Log(ctx, user, "agent.rotate", cloudID, "双指纹并存:旧指纹保留 24h")
-	c.flash(w, fmt.Sprintf("已生成新身份安装物料(旧指纹保留 24h):一次性链接 /package/%s;archive=%s;manifest=%s", token, archive, manifest))
-	http.Redirect(w, r, "/agent/"+cloudID, http.StatusSeeOther)
+	// 一次性链接由结果卡承载(不走 flash):回云详情「安装与升级」tab 展示。
+	c.flashOK(w, "已生成新身份安装物料(旧指纹保留 24h),请在下方结果卡查看一次性链接")
+	q := url.QueryEscape(token)
+	http.Redirect(w, r, "/agent/"+cloudID+"?tab=package&token="+q+"&archive="+url.QueryEscape(archive)+"&manifest="+url.QueryEscape(manifest), http.StatusSeeOther)
 }

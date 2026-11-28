@@ -91,15 +91,17 @@ func TestConsoleAllPagesRender(t *testing.T) {
 	defer ts.Close()
 	sess := login(t, ts, user, pass)
 	for _, path := range []string{
-		"/", "/channels", "/channels?q=rds&cloud=a&status=正常",
+		"/", "/channels", "/channels?q=rds&cloud=a&status=已生效",
 		"/channels/new", "/channels/edit?cid=ch-a-01",
 		"/channel/ch-a-01", "/channel/ch-a-01?tab=config",
 		"/channel/ch-a-01?tab=logs", "/channel/ch-a-01?tab=history",
 		"/channels/delete/ch-a-01",
-		"/clouds", "/grants", "/users", "/users?tab=matrix",
+		"/clouds", "/clouds/new", "/clouds/new?cloud=a",
+		"/grants", "/users", "/users?tab=matrix",
 		"/users?tab=derive&target=boss", "/users/edit?name=boss",
 		"/conns", "/conns?tab=audit", "/conns?tab=alerts",
-		"/agent/a", "/download",
+		"/agent/a", "/agent/a?tab=whitelist", "/agent/a?tab=package", "/agent/a?tab=naming",
+		"/channel/ch-a-01/toggle", "/clouds/del/a", "/download",
 	} {
 		status, body := getWith(t, ts, sess, path)
 		if status != http.StatusOK {
@@ -221,23 +223,41 @@ func TestConsoleCloudsPage(t *testing.T) {
 		t.Fatalf("/clouds: want 200 云登记, got %d: %s", code, body)
 	}
 
-	// 页面新增一朵云(数据不是枚举)
-	postWith(t, ts, sess, "/clouds/new", map[string][]string{
-		"id": {"b"}, "display": {"上海-B"}, "cap": {"192.168.0.0/16,10.1.0.0/16"},
+	// 页面新增一朵云(数据不是枚举):向导步1 身份 → 步2 网络
+	resp := postWith(t, ts, sess, "/clouds/wizard/identity", map[string][]string{
+		"id": {"b"}, "display": {"上海-B"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("向导步1 应 303 跳步2, got %d", resp.StatusCode)
+	}
+	_, body = getWith(t, ts, sess, "/clouds/new?cloud=b")
+	if !strings.Contains(body, "上海-B") || !strings.Contains(body, "cap 网段上限") {
+		t.Fatalf("向导步2 未回显新云: %s", body)
+	}
+	postWith(t, ts, sess, "/clouds/wizard/network", map[string][]string{
+		"cloud": {"b"}, "cap": {"192.168.0.0/16,10.1.0.0/16"},
 	})
 	_, body = getWith(t, ts, sess, "/clouds")
 	if !strings.Contains(body, "上海-B") || !strings.Contains(body, "192.168.0.0/16") {
 		t.Fatalf("新增云未出现在云登记表: %s", body)
 	}
 
-	// 非法标识被拒(大写/太短)
-	postWith(t, ts, sess, "/clouds/new", map[string][]string{
-		"id": {"Bad"}, "display": {"x"}, "cap": {"192.168.0.0/16"},
+	// 非法标识被拒:向导步1 200 回渲染字段错误,不落库
+	resp = postWith(t, ts, sess, "/clouds/wizard/identity", map[string][]string{
+		"id": {"Bad"}, "display": {"x"},
 	})
-	// 非法 cap 被拒
-	postWith(t, ts, sess, "/clouds/new", map[string][]string{
-		"id": {"c2"}, "display": {"x"}, "cap": {"not-a-cidr"},
+	wizBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(wizBody), "云标识必须小写字母开头") {
+		t.Fatalf("非法标识未报字段错误: %d %s", resp.StatusCode, wizBody)
+	}
+	// 非法 cap 被拒:向导步2 200 回渲染字段错误,不落库
+	resp = postWith(t, ts, sess, "/clouds/wizard/network", map[string][]string{
+		"cloud": {"b"}, "cap": {"not-a-cidr"},
 	})
+	wizBody, _ = io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(wizBody), "cap 网段不是合法 CIDR") {
+		t.Fatalf("非法 cap 未报字段错误: %d %s", resp.StatusCode, wizBody)
+	}
 	_, body = getWith(t, ts, sess, "/clouds")
 	if strings.Contains(body, "not-a-cidr") {
 		t.Fatal("非法 cap 不应入表")
@@ -444,8 +464,8 @@ func TestPolicyEchoAndEmptyGuard(t *testing.T) {
 	defer ts.Close()
 	sess := login(t, ts, user, pass)
 
-	// 回显:input 必须带当前值
-	_, body := getWith(t, ts, sess, "/channels")
+	// 回显:云详情白名单 tab 的 input 必须带当前值
+	_, body := getWith(t, ts, sess, "/agent/a?tab=whitelist")
 	if !strings.Contains(body, `value="10.0.0.0/24"`) {
 		t.Fatalf("白名单 cidrs 未回显: %s", body)
 	}
@@ -601,9 +621,14 @@ func TestCloudReRegisterRejected(t *testing.T) {
 	defer ts.Close()
 	sess := login(t, ts, user, pass)
 
-	postWith(t, ts, sess, "/clouds/new", map[string][]string{
-		"id": {"a"}, "display": {"冒充覆盖"}, "cap": {"10.9.9.0/24"},
+	// 向导步1 重复登记已存在的云 id → 200 回渲染字段错误,不覆盖
+	resp := postWith(t, ts, sess, "/clouds/wizard/identity", map[string][]string{
+		"id": {"a"}, "display": {"冒充覆盖"},
 	})
+	wizBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(wizBody), "拒绝重复登记") {
+		t.Fatalf("重复登记未被向导拒绝: %d %s", resp.StatusCode, wizBody)
+	}
 	for _, cl := range mustListClouds(t, st, ctx) {
 		if cl.ID == "a" && (cl.Display != "上海-A" || len(cl.CapCIDRs) != 0) {
 			t.Fatalf("重复登记覆盖了已有云: %+v", cl)
@@ -619,9 +644,22 @@ func TestConsoleCloudDelete(t *testing.T) {
 	defer ts.Close()
 	sess := login(t, ts, user, pass)
 
-	// 带通道的云必须被守卫拦下(初始云 a 有 1 条通道)
+	// 带通道的云必须被守卫拦下(初始云 a 有 1 条通道);L2 输名确认:不输名先被拦
 	resp := postWith(t, ts, sess, "/clouds/del", map[string][]string{"id": {"a"}})
 	flash := ""
+	for _, ck := range resp.Cookies() {
+		if ck.Name == "zzflash" {
+			if v, err := url.QueryUnescape(ck.Value); err == nil {
+				flash = v
+			}
+		}
+	}
+	if !strings.Contains(flash, "请输入云标识 a 以确认清理") {
+		t.Fatalf("未输名未被拦下,flash=%q", flash)
+	}
+	// 输名正确但云带通道 → 守卫拦下
+	resp = postWith(t, ts, sess, "/clouds/del", map[string][]string{"id": {"a"}, "confirm": {"a"}})
+	flash = ""
 	for _, ck := range resp.Cookies() {
 		if ck.Name == "zzflash" {
 			if v, err := url.QueryUnescape(ck.Value); err == nil {
@@ -642,14 +680,17 @@ func TestConsoleCloudDelete(t *testing.T) {
 		t.Fatal("守卫失效:带通道的云 a 被删了")
 	}
 
-	// 无通道云:登记 → 登记 agent → 清理 → 云与 agent 都从列表消失
-	postWith(t, ts, sess, "/clouds/new", map[string][]string{
-		"id": {"t"}, "display": {"测试清理云"}, "cap": {"10.9.0.0/16"},
+	// 无通道云:向导登记 → 登记 agent → 输名清理 → 云与 agent 都从列表消失
+	postWith(t, ts, sess, "/clouds/wizard/identity", map[string][]string{
+		"id": {"t"}, "display": {"测试清理云"},
+	})
+	postWith(t, ts, sess, "/clouds/wizard/network", map[string][]string{
+		"cloud": {"t"}, "cap": {"10.9.0.0/16"},
 	})
 	if _, err := st.UpsertAgent(ctx, "t", "agent-t", "127.0.0.1:1", "fp"); err != nil {
 		t.Fatal(err)
 	}
-	postWith(t, ts, sess, "/clouds/del", map[string][]string{"id": {"t"}})
+	postWith(t, ts, sess, "/clouds/del", map[string][]string{"id": {"t"}, "confirm": {"t"}})
 	_, body := getWith(t, ts, sess, "/clouds")
 	if strings.Contains(body, "测试清理云") {
 		t.Fatalf("清理后云仍在登记表: %s", body)
@@ -669,10 +710,14 @@ func TestConsoleCloudDelete(t *testing.T) {
 		}
 	}
 
-	// 清理后的标识永久占用:同 id 重登记被拒
-	postWith(t, ts, sess, "/clouds/new", map[string][]string{
-		"id": {"t"}, "display": {"冒充新云"}, "cap": {"10.9.0.0/16"},
+	// 清理后的标识永久占用:向导重登记被拒
+	resp = postWith(t, ts, sess, "/clouds/wizard/identity", map[string][]string{
+		"id": {"t"}, "display": {"冒充新云"},
 	})
+	wizBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(wizBody), "永久不可复用") {
+		t.Fatalf("已清理标识未被向导拒绝: %d %s", resp.StatusCode, wizBody)
+	}
 	for _, cl := range mustListClouds(t, st, ctx) {
 		if cl.ID == "t" {
 			t.Fatalf("已清理标识被重新登记: %+v", cl)

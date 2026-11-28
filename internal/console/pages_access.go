@@ -52,8 +52,8 @@ func (c *Console) pageGrants(w http.ResponseWriter, r *http.Request, user string
 	ctx := r.Context()
 	mg, channels := c.matrix(ctx)
 	groups, _ := c.st.ListGroups(ctx)
-	c.render(w, "grants", map[string]any{
-		"User": user, "Flash": c.readFlash(r), "Matrix": mg, "Channels": channels, "Groups": groups,
+	c.render(w, r, "grants", map[string]any{
+		"User": user, "Matrix": mg, "Channels": channels, "Groups": groups,
 	})
 }
 
@@ -97,7 +97,7 @@ func (c *Console) doGrantMatrix(w http.ResponseWriter, r *http.Request, user str
 			}
 		}
 	}
-	c.flash(w, "授权矩阵已更新(立即生效,已留痕)")
+	c.flashOK(w, "授权矩阵已更新(立即生效,已留痕)")
 	http.Redirect(w, r, "/grants", http.StatusSeeOther)
 }
 
@@ -124,7 +124,7 @@ func (c *Console) pageUsers(w http.ResponseWriter, r *http.Request, user string)
 		certs, _ := c.st.CountClientCerts(ctx, u.ID)
 		rows = append(rows, userRow{U: u, Groups: groups, Online: online[u.Name], Certs: certs})
 	}
-	data := map[string]any{"User": user, "Flash": c.readFlash(r), "Tab": tab, "Rows": rows}
+	data := map[string]any{"User": user, "Tab": tab, "Rows": rows}
 	switch tab {
 	case "matrix":
 		mg, channels := c.matrix(ctx)
@@ -138,7 +138,7 @@ func (c *Console) pageUsers(w http.ResponseWriter, r *http.Request, user string)
 		data["Derive"] = c.derive(ctx, target)
 		data["Channels"] = mustChannels(ctx, c.st)
 	}
-	c.render(w, "users", data)
+	c.render(w, r, "users", data)
 }
 
 type deriveView struct {
@@ -187,7 +187,7 @@ func (c *Console) pageUserEdit(w http.ResponseWriter, r *http.Request, user stri
 	ctx := r.Context()
 	u, _ := c.st.UserByName(ctx, formValue(r, "name"))
 	if u == nil {
-		c.flash(w, "用户不存在")
+		c.flashErr(w, "用户不存在")
 		http.Redirect(w, r, "/users", http.StatusSeeOther)
 		return
 	}
@@ -214,8 +214,8 @@ func (c *Console) pageUserEdit(w http.ResponseWriter, r *http.Request, user stri
 	for _, ch := range channels {
 		ccs = append(ccs, cc{ChannelID: ch.ChannelID, Name: ch.Name, Checked: contains(personal, ch.ChannelID)})
 	}
-	c.render(w, "useredit", map[string]any{
-		"User": user, "Flash": c.readFlash(r), "U": u, "Groups": gcs,
+	c.render(w, r, "useredit", map[string]any{
+		"User": user, "U": u, "Groups": gcs,
 		"Channels": ccs, "Certs": certs,
 	})
 }
@@ -224,7 +224,7 @@ func (c *Console) doUserGroups(w http.ResponseWriter, r *http.Request, user stri
 	ctx := r.Context()
 	u, _ := c.st.UserByName(ctx, formValue(r, "name"))
 	if u == nil {
-		c.flash(w, "用户不存在")
+		c.flashErr(w, "用户不存在")
 		http.Redirect(w, r, "/users", http.StatusSeeOther)
 		return
 	}
@@ -251,7 +251,7 @@ func (c *Console) doUserGroups(w http.ResponseWriter, r *http.Request, user stri
 			}
 		}
 	}
-	c.flash(w, u.Name+" 的组已更新")
+	c.flashOK(w, u.Name+" 的组已更新")
 	http.Redirect(w, r, "/users/edit?name="+urlQuery(u.Name), http.StatusSeeOther)
 }
 
@@ -259,7 +259,7 @@ func (c *Console) doUserGrants(w http.ResponseWriter, r *http.Request, user stri
 	ctx := r.Context()
 	u, _ := c.st.UserByName(ctx, formValue(r, "name"))
 	if u == nil {
-		c.flash(w, "用户不存在")
+		c.flashErr(w, "用户不存在")
 		http.Redirect(w, r, "/users", http.StatusSeeOther)
 		return
 	}
@@ -290,7 +290,7 @@ func (c *Console) doUserGrants(w http.ResponseWriter, r *http.Request, user stri
 			}
 		}
 	}
-	c.flash(w, u.Name+" 的个人授权已更新")
+	c.flashOK(w, u.Name+" 的个人授权已更新")
 	http.Redirect(w, r, "/users/edit?name="+urlQuery(u.Name), http.StatusSeeOther)
 }
 
@@ -301,7 +301,7 @@ func (c *Console) doUserNew(w http.ResponseWriter, r *http.Request, user string)
 	if password == "" {
 		tok, _, err := authn.NewToken()
 		if err != nil {
-			c.flash(w, "生成密码失败")
+			c.flashErr(w, "生成密码失败")
 			http.Redirect(w, r, "/users", http.StatusSeeOther)
 			return
 		}
@@ -309,13 +309,13 @@ func (c *Console) doUserNew(w http.ResponseWriter, r *http.Request, user string)
 	}
 	hash, err := authn.HashPassword(password)
 	if err != nil {
-		c.flash(w, "失败: "+err.Error())
+		c.flashErr(w, "失败: "+err.Error())
 		http.Redirect(w, r, "/users", http.StatusSeeOther)
 		return
 	}
 	uid, err := c.st.UpsertUser(ctx, name, hash)
 	if err != nil {
-		c.flash(w, "建用户失败: "+err.Error())
+		c.flashErr(w, "建用户失败: "+err.Error())
 		http.Redirect(w, r, "/users", http.StatusSeeOther)
 		return
 	}
@@ -323,7 +323,7 @@ func (c *Console) doUserNew(w http.ResponseWriter, r *http.Request, user string)
 	if formValue(r, "is_admin") != "" {
 		_ = c.st.SetAdmin(ctx, uid, true)
 	}
-	c.flash(w, "用户 "+name+" 已创建,初始密码(只显示一次): "+password)
+	c.flashOK(w, "用户 "+name+" 已创建,初始密码(只显示一次): "+password)
 	http.Redirect(w, r, "/users", http.StatusSeeOther)
 }
 
@@ -332,7 +332,7 @@ func (c *Console) doUserToggle(w http.ResponseWriter, r *http.Request, user stri
 	name := formValue(r, "name")
 	u, err := c.st.UserByName(ctx, name)
 	if err != nil || u == nil {
-		c.flash(w, "用户不存在")
+		c.flashErr(w, "用户不存在")
 		http.Redirect(w, r, "/users", http.StatusSeeOther)
 		return
 	}
@@ -341,13 +341,13 @@ func (c *Console) doUserToggle(w http.ResponseWriter, r *http.Request, user stri
 		status = "active"
 	}
 	if err := c.st.SetUserStatus(ctx, u.ID, status); err != nil {
-		c.flash(w, "失败: "+err.Error())
+		c.flashErr(w, "失败: "+err.Error())
 	} else {
 		_ = c.st.Log(ctx, user, "user.status", name, status)
 		if status == "disabled" && c.hooks.KickUser != nil {
 			c.hooks.KickUser(u.ID, "账号禁用")
 		}
-		c.flash(w, name+" 状态: "+status)
+		c.flashOK(w, name+" 状态: "+status)
 	}
 	http.Redirect(w, r, "/users", http.StatusSeeOther)
 }
@@ -356,7 +356,7 @@ func (c *Console) doUserUnlock(w http.ResponseWriter, r *http.Request, user stri
 	name := formValue(r, "name")
 	c.lim.Reset(name)
 	_ = c.st.Log(r.Context(), user, "user.unlock", name, "")
-	c.flash(w, name+" 的登录锁已解除")
+	c.flashOK(w, name+" 的登录锁已解除")
 	http.Redirect(w, r, "/users", http.StatusSeeOther)
 }
 
@@ -368,24 +368,24 @@ func (c *Console) doUserCertRevoke(w http.ResponseWriter, r *http.Request, user 
 	serial := formValue(r, "serial")
 	u, _ := c.st.UserByName(ctx, name)
 	if u == nil {
-		c.flash(w, "用户不存在: "+name)
+		c.flashErr(w, "用户不存在: "+name)
 		http.Redirect(w, r, "/users", http.StatusSeeOther)
 		return
 	}
 	cert, _ := c.st.ClientCertBySerial(ctx, serial)
 	if cert == nil || cert.UserID != u.ID {
-		c.flash(w, "设备证书不存在或不属于该用户")
+		c.flashErr(w, "设备证书不存在或不属于该用户")
 		http.Redirect(w, r, "/users/edit?name="+urlQuery(name), http.StatusSeeOther)
 		return
 	}
 	if err := c.st.RevokeClientCert(ctx, serial); err != nil {
-		c.flash(w, "吊销失败: "+err.Error())
+		c.flashErr(w, "吊销失败: "+err.Error())
 	} else {
 		_ = c.st.Log(ctx, user, "user.cert.revoke", name, serial)
 		if c.hooks.KickUser != nil {
 			c.hooks.KickUser(u.ID, "设备证书吊销")
 		}
-		c.flash(w, name+" 的设备证书 "+serial+" 已吊销;该设备下次重连将被拒绝")
+		c.flashOK(w, name+" 的设备证书 "+serial+" 已吊销;该设备下次重连将被拒绝")
 	}
 	http.Redirect(w, r, "/users/edit?name="+urlQuery(name), http.StatusSeeOther)
 }
@@ -399,7 +399,7 @@ func (c *Console) pageConns(w http.ResponseWriter, r *http.Request, user string)
 		tab = "conns"
 	}
 	clouds, _ := c.st.ListClouds(ctx)
-	data := map[string]any{"User": user, "Flash": c.readFlash(r), "Tab": tab,
+	data := map[string]any{"User": user, "Tab": tab,
 		"Clouds": clouds, "Q": formValue(r, "q"), "FCloud": formValue(r, "cloud")}
 	switch tab {
 	case "audit":
@@ -412,7 +412,7 @@ func (c *Console) pageConns(w http.ResponseWriter, r *http.Request, user string)
 		logs, _ := c.st.ListConnLogs(ctx, 300)
 		data["Conns"] = filterConns(logs, formValue(r, "q"), formValue(r, "cloud"))
 	}
-	c.render(w, "conns", data)
+	c.render(w, r, "conns", data)
 }
 
 func filterConns(in []store.ConnLog, q, cloud string) []store.ConnLog {
@@ -450,10 +450,10 @@ func (c *Console) doAlertResolve(w http.ResponseWriter, r *http.Request, user st
 	id, _ := strconvParseUint(formValue(r, "id"))
 	note := formValue(r, "note")
 	if err := c.st.ResolveAlert(r.Context(), int64(id), note); err != nil {
-		c.flash(w, "标记失败: "+err.Error())
+		c.flashErr(w, "标记失败: "+err.Error())
 	} else {
 		_ = c.st.Log(r.Context(), user, "alert.resolve", fmt.Sprint(id), note)
-		c.flash(w, "告警已标记处理")
+		c.flashOK(w, "告警已标记处理")
 	}
 	http.Redirect(w, r, r.Referer(), http.StatusSeeOther)
 }
@@ -464,15 +464,15 @@ func (c *Console) doGroupNew(w http.ResponseWriter, r *http.Request, user string
 	ctx := r.Context()
 	name := formValue(r, "name")
 	if name == "" {
-		c.flash(w, "组名不能为空")
+		c.flashErr(w, "组名不能为空")
 		http.Redirect(w, r, "/grants", http.StatusSeeOther)
 		return
 	}
 	if _, err := c.st.UpsertGroup(ctx, name); err != nil {
-		c.flash(w, "建组失败: "+err.Error())
+		c.flashErr(w, "建组失败: "+err.Error())
 	} else {
 		_ = c.st.Log(ctx, user, "group.add", name, "")
-		c.flash(w, "组 "+name+" 已创建")
+		c.flashOK(w, "组 "+name+" 已创建")
 	}
 	http.Redirect(w, r, "/grants", http.StatusSeeOther)
 }
@@ -482,21 +482,21 @@ func (c *Console) doGrant(w http.ResponseWriter, r *http.Request, user string) {
 	group, cid := formValue(r, "group"), formValue(r, "channel_id")
 	gid, err := c.st.UpsertGroup(ctx, group)
 	if err != nil {
-		c.flash(w, "失败: "+err.Error())
+		c.flashErr(w, "失败: "+err.Error())
 		http.Redirect(w, r, "/grants", http.StatusSeeOther)
 		return
 	}
 	ch, _ := c.st.GetChannel(ctx, cid)
 	if ch == nil {
-		c.flash(w, "通道不存在")
+		c.flashErr(w, "通道不存在")
 		http.Redirect(w, r, "/grants", http.StatusSeeOther)
 		return
 	}
 	if err := c.st.Grant(ctx, gid, ch.ID); err != nil {
-		c.flash(w, "授权失败: "+err.Error())
+		c.flashErr(w, "授权失败: "+err.Error())
 	} else {
 		_ = c.st.Log(ctx, user, "grant.add", cid, "组 "+group)
-		c.flash(w, "组 "+group+" 已授权 "+cid)
+		c.flashOK(w, "组 "+group+" 已授权 "+cid)
 	}
 	http.Redirect(w, r, "/grants", http.StatusSeeOther)
 }
@@ -506,18 +506,18 @@ func (c *Console) doRevoke(w http.ResponseWriter, r *http.Request, user string) 
 	group, cid := formValue(r, "group"), formValue(r, "channel_id")
 	gid, err := c.st.UpsertGroup(ctx, group)
 	if err != nil {
-		c.flash(w, "失败: "+err.Error())
+		c.flashErr(w, "失败: "+err.Error())
 		http.Redirect(w, r, "/grants", http.StatusSeeOther)
 		return
 	}
 	ch, _ := c.st.GetChannel(ctx, cid)
 	if ch == nil {
-		c.flash(w, "通道不存在")
+		c.flashErr(w, "通道不存在")
 		http.Redirect(w, r, "/grants", http.StatusSeeOther)
 		return
 	}
 	if err := c.st.Revoke(ctx, gid, ch.ID); err != nil {
-		c.flash(w, "取消失败: "+err.Error())
+		c.flashErr(w, "取消失败: "+err.Error())
 	} else {
 		_ = c.st.Log(ctx, user, "grant.revoke", cid, "组 "+group)
 		if c.hooks.KickUserChannel != nil {
@@ -528,7 +528,7 @@ func (c *Console) doRevoke(w http.ResponseWriter, r *http.Request, user string) 
 				}
 			}
 		}
-		c.flash(w, "组 "+group+" 已取消 "+cid)
+		c.flashOK(w, "组 "+group+" 已取消 "+cid)
 	}
 	http.Redirect(w, r, "/grants", http.StatusSeeOther)
 }
@@ -538,21 +538,21 @@ func (c *Console) doMember(w http.ResponseWriter, r *http.Request, user string) 
 	group, userName := formValue(r, "group"), formValue(r, "user")
 	u, err := c.st.UserByName(ctx, userName)
 	if err != nil || u == nil {
-		c.flash(w, "用户不存在: "+userName)
+		c.flashErr(w, "用户不存在: "+userName)
 		http.Redirect(w, r, "/grants", http.StatusSeeOther)
 		return
 	}
 	gid, err := c.st.UpsertGroup(ctx, group)
 	if err != nil {
-		c.flash(w, "失败: "+err.Error())
+		c.flashErr(w, "失败: "+err.Error())
 		http.Redirect(w, r, "/grants", http.StatusSeeOther)
 		return
 	}
 	if err := c.st.AddUserToGroup(ctx, u.ID, gid); err != nil {
-		c.flash(w, "入组失败: "+err.Error())
+		c.flashErr(w, "入组失败: "+err.Error())
 	} else {
 		_ = c.st.Log(ctx, user, "group.member", group, userName)
-		c.flash(w, userName+" 已入组 "+group)
+		c.flashOK(w, userName+" 已入组 "+group)
 	}
 	http.Redirect(w, r, "/grants", http.StatusSeeOther)
 }
@@ -581,7 +581,7 @@ func (c *Console) doGrantToggle(w http.ResponseWriter, r *http.Request, user str
 	gid, rowID := int64(gidInt), int64(rowInt)
 	want := formValue(r, "want") == "1"
 	if err1 != nil || err2 != nil {
-		c.flash(w, "授权参数不合法")
+		c.flashErr(w, "授权参数不合法")
 		http.Redirect(w, r, "/grants", http.StatusSeeOther)
 		return
 	}
@@ -594,7 +594,7 @@ func (c *Console) doGrantToggle(w http.ResponseWriter, r *http.Request, user str
 		}
 	}
 	if ch == nil {
-		c.flash(w, "通道不存在")
+		c.flashErr(w, "通道不存在")
 		http.Redirect(w, r, "/grants", http.StatusSeeOther)
 		return
 	}
@@ -607,20 +607,20 @@ func (c *Console) doGrantToggle(w http.ResponseWriter, r *http.Request, user str
 		}
 	}
 	if gname == "" {
-		c.flash(w, "组不存在")
+		c.flashErr(w, "组不存在")
 		http.Redirect(w, r, "/grants", http.StatusSeeOther)
 		return
 	}
 	if want {
 		if err := c.st.Grant(ctx, gid, rowID); err != nil {
-			c.flash(w, "授权失败: "+err.Error())
+			c.flashErr(w, "授权失败: "+err.Error())
 		} else {
 			_ = c.st.Log(ctx, user, "grant.add", ch.ChannelID, "组 "+gname)
-			c.flash(w, "已授权组 "+gname+" → "+ch.ChannelID+"(立即生效)")
+			c.flashOK(w, "已授权组 "+gname+" → "+ch.ChannelID+"(立即生效)")
 		}
 	} else {
 		if err := c.st.Revoke(ctx, gid, rowID); err != nil {
-			c.flash(w, "撤销失败: "+err.Error())
+			c.flashErr(w, "撤销失败: "+err.Error())
 		} else {
 			_ = c.st.Log(ctx, user, "grant.revoke", ch.ChannelID, "组 "+gname)
 			if c.hooks.KickUserChannel != nil {
@@ -631,7 +631,7 @@ func (c *Console) doGrantToggle(w http.ResponseWriter, r *http.Request, user str
 					}
 				}
 			}
-			c.flash(w, "已撤销组 "+gname+" → "+ch.ChannelID+",该组存量会话已断开")
+			c.flashOK(w, "已撤销组 "+gname+" → "+ch.ChannelID+",该组存量会话已断开")
 		}
 	}
 	http.Redirect(w, r, "/grants", http.StatusSeeOther)

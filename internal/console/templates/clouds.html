@@ -1,46 +1,49 @@
 {{define "content"}}
-<h1>云登记表</h1>
-<p class="sub">登记行只是数据:云标识永久占用,是通道名前缀与 channel_id 的约束来源。证书与密钥在 agent 页「生成安装物料」时才产生。</p>
+<h1>云登记</h1>
+<p class="sub">云是登记表数据:标识永久占用,决定通道名前缀与 channel_id;证书与密钥在「生成安装物料」时才产生。</p>
+
+<div class="card-h" style="margin-bottom:12px">
+  <div></div>
+  <a class="btn primary" href="/clouds/new">+ 接入新云</a>
+</div>
 
 <div class="grid side">
   <div class="card">
     <table>
-      <thead><tr><th>标识 / 显示名</th><th>阿里云账号</th><th>endpoint</th><th>cap / allowed</th><th>agent</th><th>通道</th><th>操作</th></tr></thead>
+      <thead><tr><th>标识 / 显示名</th><th>状态</th><th>网段上限 cap</th><th>通道</th><th>白名单</th><th>操作</th></tr></thead>
       <tbody>
       {{range .Rows}}
         <tr>
           <td><b class="mono">{{.Cloud.ID}}</b><div class="hint">{{.Cloud.Display}}</div></td>
-          <td>{{if .Cloud.Account}}{{.Cloud.Account}}{{else}}<span class="hint">未填</span>{{end}}</td>
-          <td class="mono">{{if .Cloud.Endpoint}}{{.Cloud.Endpoint}}{{else}}<span class="hint">未填(出包时)</span>{{end}}</td>
-          <td class="mono">{{join .Cloud.CapCIDRs ", "}}<div class="hint">allowed: {{.Allowed}} / ports: {{.Ports}}</div></td>
-          <td>{{if .Agent}}<span class="chip {{if eq .Agent.Status "online"}}ok{{else}}warn{{end}}">{{statusText .Agent.Status}}</span><div class="hint mono">{{.AgentID}}</div>{{else}}<span class="chip warn">等待上线</span><div class="hint mono">{{.AgentID}}</div>{{end}}</td>
-          <td>{{.Enabled}} 启用 / {{.Total}} 总数</td>
+          <td><span class="chip {{.Tone}}">{{.Status}}</span>
+            {{if .Incomplete}}<div class="hint"><a href="/clouds/new?cloud={{.Cloud.ID}}">继续接入 →</a></div>{{end}}</td>
+          <td>{{range .Cloud.CapCIDRs}}<span class="chip mono">{{.}}</span> {{else}}<span class="hint">未填</span>{{end}}</td>
+          <td>{{if .Total}}<a href="/channels?cloud={{.Cloud.ID}}">{{.Enabled}} 启用 / {{.Total}}</a>{{else}}<span class="hint">0</span>{{end}}</td>
+          <td>{{if or .WlCIDRs .WlPorts}}<a href="/agent/{{.Cloud.ID}}?tab=whitelist">{{.WlCIDRs}} 段{{if .WlPorts}} / {{.WlPorts}} 端口{{end}}</a>{{else}}<span class="hint">未设置</span>{{end}}</td>
           <td>
             <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center">
-              <a class="btn sm" href="/agent/{{.Cloud.ID}}">agent</a>
-              <a class="btn sm" href="/channels?cloud={{.Cloud.ID}}">通道</a>
+              <a class="btn sm" href="/agent/{{.Cloud.ID}}">详情</a>
               <form class="inline" method="post" action="/clouds/test"><input type="hidden" name="cloud" value="{{.Cloud.ID}}"><button class="btn sm" type="submit" title="对该云隧道 ping 一次,测在线与 RTT">连接测试</button></form>
-              <form class="inline" method="post" action="/clouds/del" onsubmit="return confirm('清理云 {{.Cloud.ID}}?标识将永久占用,且要求该云已无未删除通道。')"><input type="hidden" name="id" value="{{.Cloud.ID}}"><button class="btn sm danger" type="submit">清理</button></form>
+              <details class="menu">
+                <summary>更多⋯</summary>
+                <div class="menu-list">
+                  <a href="/agent/{{.Cloud.ID}}?tab=package">出物料 / 升级</a>
+                  <a href="/agent/{{.Cloud.ID}}?tab=whitelist">白名单</a>
+                  <a class="danger" href="/clouds/del/{{.Cloud.ID}}">清理(标识永久占用)</a>
+                </div>
+              </details>
             </div>
           </td>
         </tr>
-      {{else}}<tr><td colspan="7" class="empty">还没有云。用右侧表单登记第一朵。</td></tr>{{end}}
+      {{else}}<tr><td colspan="6" class="empty">还没有云。点右上「+ 接入新云」开始向导,登记、白名单、出物料、装机一气呵成。</td></tr>{{end}}
       </tbody>
     </table>
   </div>
 
   <div>
-    <div class="card">
-      <h2>登记新云</h2>
-      <form method="post" action="/clouds/new">
-        <div class="field"><label>云标识(小写 1-8 位)</label><input type="text" name="id" placeholder="c" required></div>
-        <div class="field"><label>显示名</label><input type="text" name="display" placeholder="广州-C"></div>
-        <div class="field"><label>阿里云账号</label><input type="text" name="account" placeholder="可选,用于对账"></div>
-        <div class="field"><label>VPC 网段 cap(逗号分隔)</label><input type="text" name="cap" placeholder="192.168.0.0/16" required></div>
-        <div class="field"><label>默认 endpoint</label><input type="text" name="endpoint" placeholder="1.2.3.4:443(可留空,出包时填)"></div>
-        <button class="btn primary" type="submit">登记</button>
-      </form>
-      <p class="footer">登记后跳到该云 agent 页生成安装物料;镜像先 make build-agent-image && make push-agent-image。装机后 ZZ 拨号命中,自动上线。</p>
+    <div class="card tight">
+      <h3>接入向导怎么走</h3>
+      <div class="hint">① 云身份(标识/显示名)→ ② 网段上限与 endpoint → ③ 初始白名单 → ④ 生成安装物料 → ⑤ 等待装机上线。中断随时可从列表「继续接入」恢复。</div>
     </div>
     <div class="card tight">
       <h3>命名规则</h3>

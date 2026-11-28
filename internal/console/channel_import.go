@@ -292,8 +292,8 @@ func importStats(rows []importRow) (ok, add, upd, same, bad int) {
 }
 
 func (c *Console) pageChannelImport(w http.ResponseWriter, r *http.Request, user string) {
-	c.render(w, "channelimport", map[string]any{
-		"User": user, "Flash": c.readFlash(r),
+	c.render(w, r, "channelimport", map[string]any{
+		"User": user,
 		"Sample": "channels:\n  - name: a-prod-mysql\n    cloud: a\n    target: 192.168.11.10:3306\n    groups: [dba, dev]\n    max_sessions: 10\n    idle_timeout: 30m\n",
 	})
 }
@@ -302,14 +302,14 @@ func (c *Console) doChannelImportPreview(w http.ResponseWriter, r *http.Request,
 	src := formValue(r, "yaml")
 	chans, err := parseImportYAML(src)
 	if err != nil {
-		c.flash(w, "YAML 解析失败: "+err.Error())
+		c.flashErr(w, "YAML 解析失败: "+err.Error())
 		http.Redirect(w, r, "/channels/import", http.StatusSeeOther)
 		return
 	}
 	rows := c.importPreview(&importCtx{ctx: r.Context(), actor: user}, chans)
 	ok, add, upd, same, bad := importStats(rows)
-	c.render(w, "channelimport", map[string]any{
-		"User": user, "Flash": c.readFlash(r), "YAML": src, "Rows": rows, "Preview": true,
+	c.render(w, r, "channelimport", map[string]any{
+		"User": user, "YAML": src, "Rows": rows, "Preview": true,
 		"OK": ok, "Add": add, "Update": upd, "Same": same, "Bad": bad,
 	})
 }
@@ -319,15 +319,15 @@ func (c *Console) doChannelImportApply(w http.ResponseWriter, r *http.Request, u
 	src := formValue(r, "yaml")
 	chans, err := parseImportYAML(src)
 	if err != nil {
-		c.flash(w, "YAML 解析失败: "+err.Error())
+		c.flashErr(w, "YAML 解析失败: "+err.Error())
 		http.Redirect(w, r, "/channels/import", http.StatusSeeOther)
 		return
 	}
 	rows := c.importPreview(&importCtx{ctx: ctx, actor: user}, chans)
 	_, add, upd, same, bad := importStats(rows)
 	if bad > 0 {
-		c.flash(w, fmt.Sprintf("导入未执行:%d 行校验未通过,请修正后重新预览", bad))
-		c.render(w, "channelimport", map[string]any{
+		c.flashErr(w, fmt.Sprintf("导入未执行:%d 行校验未通过,请修正后重新预览", bad))
+		c.render(w, r, "channelimport", map[string]any{
 			"User": user, "YAML": src, "Rows": rows, "Preview": true,
 			"Add": add, "Update": upd, "Same": same, "Bad": bad,
 		})
@@ -381,7 +381,7 @@ func (c *Console) doChannelImportApply(w http.ResponseWriter, r *http.Request, u
 			}
 		}
 		if err := c.st.UpsertChannel(ctx, ch); err != nil {
-			c.flash(w, "写入 "+row.ChannelID+" 失败: "+err.Error())
+			c.flashErr(w, "写入 "+row.ChannelID+" 失败: "+err.Error())
 			http.Redirect(w, r, "/channels/import", http.StatusSeeOther)
 			return
 		}
@@ -396,6 +396,6 @@ func (c *Console) doChannelImportApply(w http.ResponseWriter, r *http.Request, u
 	if len(msgs) == 0 {
 		msgs = append(msgs, "没有需要写入的变更")
 	}
-	c.flash(w, fmt.Sprintf("YAML 导入完成:新增 %d、更新 %d、无变化 %d\n%s", add, upd, same, strings.Join(msgs, "\n")))
+	c.flashOK(w, fmt.Sprintf("YAML 导入完成:新增 %d、更新 %d、无变化 %d\n%s", add, upd, same, strings.Join(msgs, "\n")))
 	http.Redirect(w, r, "/channels", http.StatusSeeOther)
 }

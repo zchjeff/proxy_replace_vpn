@@ -121,6 +121,7 @@ func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, p
 		sessions: make(map[string]*session),
 		tpl:      make(map[string]*template.Template),
 	}
+	// flash 分级:success 绿 / error 红 / info 蓝(默认)。见 layout.html。
 	funcs := template.FuncMap{
 		"fmtTime":  fmtTime,
 		"fmtDur":   fmtDuration,
@@ -160,7 +161,8 @@ func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, p
 		},
 	}
 	pages := []string{"login", "dashboard", "channels", "channelform", "channeldetail",
-		"channeldelete", "channelimport", "system", "clouds", "grants", "users", "useredit", "conns", "agent", "download"}
+		"channeldelete", "channelimport", "system", "clouds", "grants", "users", "useredit", "conns",
+		"agent", "download", "cloudwizard", "channeltoggle", "clouddelete"}
 	for _, page := range pages {
 		t, err := template.New("layout").Funcs(funcs).ParseFS(templatesFS,
 			"templates/layout.html", "templates/"+page+".html")
@@ -194,6 +196,8 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("GET /channel/{cid}", c.auth(c.pageChannelDetail))
 	mux.HandleFunc("GET /channel/{cid}/bundle", c.auth(c.channelConfigBundle))
 	mux.HandleFunc("POST /channels/toggle", c.auth(c.doChannelToggle))
+	mux.HandleFunc("GET /channel/{cid}/toggle", c.auth(c.pageChannelToggle))
+	mux.HandleFunc("GET /channel/{cid}/sync.json", c.auth(c.channelSyncJSON))
 	mux.HandleFunc("POST /channels/disconnect", c.auth(c.doDisconnect))
 	mux.HandleFunc("POST /channels/test", c.auth(c.doChannelTest))
 	mux.HandleFunc("GET /channels/delete/{cid}", c.auth(c.pageChannelDelete))
@@ -202,7 +206,12 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("POST /policy", c.auth(c.doPolicy))
 
 	mux.HandleFunc("GET /clouds", c.auth(c.pageClouds))
-	mux.HandleFunc("POST /clouds/new", c.auth(c.doCloudNew))
+	mux.HandleFunc("GET /clouds/new", c.auth(c.pageCloudWizard))
+	mux.HandleFunc("POST /clouds/wizard/identity", c.auth(c.doWizardIdentity))
+	mux.HandleFunc("POST /clouds/wizard/network", c.auth(c.doWizardNetwork))
+	mux.HandleFunc("POST /clouds/wizard/policy", c.auth(c.doWizardPolicy))
+	mux.HandleFunc("GET /clouds/wizard/status", c.auth(c.wizardStatusJSON))
+	mux.HandleFunc("GET /clouds/del/{cloud}", c.auth(c.pageCloudDelete))
 	mux.HandleFunc("POST /clouds/del", c.auth(c.doCloudDel))
 	mux.HandleFunc("POST /clouds/test", c.auth(c.doCloudTest))
 
@@ -231,6 +240,7 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("POST /alerts/resolve", c.auth(c.doAlertResolve))
 
 	mux.HandleFunc("GET /agent/{cloud}", c.auth(c.pageAgent))
+	mux.HandleFunc("GET /agent/{cloud}/sync.json", c.auth(c.agentSyncJSON))
 	mux.HandleFunc("POST /agent/{cloud}/package", c.auth(c.doAgentPackage))
 	mux.HandleFunc("POST /agent/{cloud}/probe", c.auth(c.doAgentProbe))
 	mux.HandleFunc("POST /agent/{cloud}/rotate", c.auth(c.doAgentRotate))
@@ -292,7 +302,17 @@ func (c *Console) auth(next func(http.ResponseWriter, *http.Request, string)) ht
 	}
 }
 
-func (c *Console) render(w http.ResponseWriter, page string, data map[string]any) {
+func (c *Console) render(w http.ResponseWriter, r *http.Request, page string, data map[string]any) {
+	if data == nil {
+		data = map[string]any{}
+	}
+	// flash 读后即清:提示只显示一次。
+	msg, kind := c.readFlash(r), c.readFlashKind(r)
+	if msg != "" {
+		http.SetCookie(w, &http.Cookie{Name: "zzflash", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+		http.SetCookie(w, &http.Cookie{Name: "zzflashkind", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	}
+	data["Flash"], data["FlashKind"] = msg, kind
 	t, ok := c.tpl[page]
 	if !ok {
 		http.Error(w, "console: unknown page "+page, http.StatusInternalServerError)
@@ -309,8 +329,24 @@ func (c *Console) render(w http.ResponseWriter, page string, data map[string]any
 }
 
 func (c *Console) flash(w http.ResponseWriter, msg string) {
+	c.flashKind(w, msg, "info")
+}
+
+// flashOK 成功提示(绿);flashErr 失败提示(红)。
+func (c *Console) flashOK(w http.ResponseWriter, msg string) {
+	c.flashKind(w, msg, "success")
+}
+
+func (c *Console) flashErr(w http.ResponseWriter, msg string) {
+	c.flashKind(w, msg, "error")
+}
+
+func (c *Console) flashKind(w http.ResponseWriter, msg, kind string) {
 	http.SetCookie(w, &http.Cookie{
 		Name: "zzflash", Value: url.QueryEscape(msg), Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name: "zzflashkind", Value: kind, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 	})
 }
 
@@ -321,6 +357,18 @@ func (c *Console) readFlash(r *http.Request) string {
 	}
 	msg, _ := url.QueryUnescape(ck.Value)
 	return msg
+}
+
+func (c *Console) readFlashKind(r *http.Request) string {
+	ck, err := r.Cookie("zzflashkind")
+	if err != nil || ck.Value == "" {
+		return "info"
+	}
+	switch ck.Value {
+	case "success", "error", "info":
+		return ck.Value
+	}
+	return "info"
 }
 
 func formValue(r *http.Request, key string) string {
@@ -334,7 +382,7 @@ func (c *Console) pageLogin(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	c.render(w, "login", map[string]any{"Flash": c.readFlash(r)})
+	c.render(w, r, "login", nil)
 }
 
 func (c *Console) doLogin(w http.ResponseWriter, r *http.Request) {
@@ -343,19 +391,19 @@ func (c *Console) doLogin(w http.ResponseWriter, r *http.Request) {
 	u, err := authn.PasswordLogin(ctx, c.st, c.lim, name, password)
 	switch {
 	case err == authn.ErrLocked:
-		c.flash(w, "登录失败次数过多,已锁定 10 分钟")
+		c.flashErr(w, "登录失败次数过多,已锁定 10 分钟")
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	case err != nil:
-		c.flash(w, "登录失败: "+err.Error())
+		c.flashErr(w, "登录失败: "+err.Error())
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	case u == nil:
-		c.flash(w, "账号或密码错误")
+		c.flashErr(w, "账号或密码错误")
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	case !u.IsAdmin:
-		c.flash(w, "控制台仅限管理员账号;员工请使用 ZZ 客户端")
+		c.flashErr(w, "控制台仅限管理员账号;员工请使用 ZZ 客户端")
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
@@ -467,6 +515,44 @@ func (c *Console) precheckTarget(ctx context.Context, actor, cloudID, target str
 		_ = c.st.Log(ctx, actor, "policy.elevate", cloudID, strings.Join(notes, ";"))
 	}
 	return notes, ""
+}
+
+// targetState 无副作用地判定 target 相对该云 allowed / cap 的位置:
+//   - InAllowed:IP 与端口都已在白名单内 → 直接保存
+//   - !InAllowed 且在 cap 内:Adds 列出将提升并入白名单的条目 → 需确认后保存
+//   - IP 超出 cap:deny 带指引 → 只能上机扩 cap
+type targetState struct {
+	Host      string
+	Port      uint16
+	CapCIDRs  []string
+	InAllowed bool
+	Adds      []string // 确认提升时将并入白名单的条目描述
+}
+
+func (c *Console) targetState(ctx context.Context, cloudID, target string) (targetState, string) {
+	host, port, err := policy.ParseTarget(target)
+	if err != nil {
+		return targetState{}, "target 格式不对(应为 host:port): " + err.Error()
+	}
+	cloud := c.findCloud(ctx, cloudID)
+	if cloud == nil {
+		return targetState{}, "所属云不存在(先在云登记表登记)"
+	}
+	pol, _ := c.st.GetCloudPolicy(ctx, cloudID)
+	allowed, _ := policy.New(pol.AllowedCIDRs, pol.AllowedPorts)
+	capSet, _ := policy.New(cloud.CapCIDRs, nil)
+	st := targetState{Host: host, Port: port, CapCIDRs: cloud.CapCIDRs}
+	if ip := net.ParseIP(host); ip != nil && !capSet.Empty() && !capSet.ContainsIP(ip) {
+		return st, fmt.Sprintf("target IP %s 超出云 %s 的 cap 网段 %v:cap 只能在 agent 机器上改(zz agent cap set),控制台无法提升", host, cloudID, cloud.CapCIDRs)
+	}
+	if ip := net.ParseIP(host); ip != nil && !allowed.ContainsIP(ip) {
+		st.Adds = append(st.Adds, host+"/32")
+	}
+	if !allowed.ContainsPort(port) {
+		st.Adds = append(st.Adds, fmt.Sprintf("端口 %d", port))
+	}
+	st.InAllowed = len(st.Adds) == 0
+	return st, ""
 }
 
 // fmtTime 支持 int64 秒 / time.Time。

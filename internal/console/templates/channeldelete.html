@@ -33,7 +33,7 @@
   <div>
     {{if .Done}}
     <div class="card">
-      <h2>执行结果</h2>
+      <div class="card-h"><h2>执行结果</h2><span class="chip ok">已完成</span></div>
       <table>
         <thead><tr><th>步骤</th><th>动作</th><th>影响面</th><th>结果</th></tr></thead>
         <tbody>
@@ -47,7 +47,10 @@
         {{end}}
         </tbody>
       </table>
-      <a class="btn" href="/channels" style="margin-top:12px">返回通道列表</a>
+      <div class="row" style="margin-top:12px">
+        <a class="btn" href="/channels">返回通道列表</a>
+        <a class="btn" href="/agent/{{.Ch.CloudID}}?tab=whitelist">查看该云白名单</a>
+      </div>
     </div>
     {{else}}
     <div class="card">
