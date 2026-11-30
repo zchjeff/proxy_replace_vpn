@@ -437,6 +437,10 @@ func (c *Client) afterConnect(user, access, refresh string, views []proto.Channe
 	c.gen++
 	gen := c.gen
 	c.mu.Unlock()
+	c.recMu.Lock()
+	c.logoutReason = ""
+	c.reconnectDeadline = time.Time{}
+	c.recMu.Unlock()
 	c.setChannels(views)
 	c.saveState()
 	c.setState(StateConnected)
@@ -455,9 +459,11 @@ func (c *Client) LogoutReason() string {
 func (c *Client) Logout() {
 	c.mu.Lock()
 	c.running = false
-	c.access, c.refresh = "", ""
+	c.user, c.access, c.refresh = "", "", ""
+	c.gen++
 	c.mu.Unlock()
 	c.disconnect()
+	c.setChannels(nil)
 	c.clearState()
 	c.setState(StateDisconnected)
 	c.emit(EventLogout, "", c.LogoutReason(), 0)
@@ -682,7 +688,9 @@ func (c *Client) readLoop(gen uint64) {
 			var fl proto.ForceLogout
 			_ = env.Decode(&fl)
 			// Logout 自身会 emit EventLogout;这里不再重复发,否则 GUI 会弹两次登录窗。
-			_ = fl
+			c.recMu.Lock()
+			c.logoutReason = fl.Msg
+			c.recMu.Unlock()
 			c.Logout()
 			return
 		case proto.TypeUDPOpenResp:

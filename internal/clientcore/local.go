@@ -82,11 +82,12 @@ func (c *Client) DisconnectChannel(channelID string) {
 		lt.closeOnce.Do(func() { lt.ln.Close() })
 		delete(c.listeners, channelID)
 	}
-	if lu := c.udps[channelID]; lu != nil {
-		lu.close()
-		delete(c.udps, channelID)
-	}
+	lu := c.udps[channelID]
+	delete(c.udps, channelID)
 	c.listenersMu.Unlock()
+	if lu != nil {
+		lu.close()
+	}
 	c.sendListenAck(channelID, false, 0)
 	if ch := c.channel(channelID); ch != nil {
 		ch.Listening = false
@@ -162,6 +163,7 @@ func (c *Client) spliceCounted(stream transport.Stream, conn net.Conn, st *Chann
 		defer wg.Done()
 		n := copyLoop(conn, stream)
 		st.BytesOut.Add(n)
+		_ = stream.SetReadDeadline(time.Now())
 		forceClose(conn)
 		stream.Close()
 	}()
@@ -180,7 +182,7 @@ func copyLoop(r io.Reader, w io.Writer) int64 {
 	buf := make([]byte, 32*1024)
 	var total int64
 	for {
-		_ = setReadDeadline(r, time.Now().Add(10*time.Minute))
+		// 会话空闲时间由 agent 统一按双向流量判定。
 		n, err := r.Read(buf)
 		if n > 0 {
 			if _, werr := w.Write(buf[:n]); werr != nil {
@@ -192,13 +194,6 @@ func copyLoop(r io.Reader, w io.Writer) int64 {
 			return total
 		}
 	}
-}
-
-func setReadDeadline(r io.Reader, t time.Time) error {
-	if d, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
-		return d.SetReadDeadline(t)
-	}
-	return nil
 }
 
 // forceClose 立即断开本地连接(TCP 用 SetLinger(0) 触发 RST)。
@@ -357,10 +352,17 @@ func (c *Client) udpEnsure(flow *udpFlow, lu *localUDP, key, channelID string) e
 		if !resp.OK {
 			return &proto.Error{Code: resp.Code, Msg: resp.Msg}
 		}
+		lu.mu.Lock()
+		if lu.closed {
+			lu.mu.Unlock()
+			c.sendUDPClose(sid)
+			return &proto.Error{Code: proto.E3001, Msg: "监听已关闭"}
+		}
 		flow.sid = sid
 		c.listenersMu.Lock()
 		c.udpRefs[sid] = &udpRef{flow: flow, lu: lu, addr: key}
 		c.listenersMu.Unlock()
+		lu.mu.Unlock()
 		return nil
 	case <-time.After(5 * time.Second):
 		c.pendMu.Lock()
