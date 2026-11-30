@@ -1,0 +1,79 @@
+# ZZ 服务端 docker compose 示例 —— 配置与数据库全部外挂到宿主,容器本身无状态。
+#
+# 设计目标:
+#   - 容器可随时删除 / 重建(on -d --force-recreate、换镜像升级都不会丢数据);
+#   - 配置(server.yaml + 签名密钥)与数据库(zz.db)都落在宿主目录;
+#   - 一份文件即可跑起来,宿主路径用环境变量 ZZ_HOME 覆盖(默认 ./data)。
+#
+# 宿主目录布局(挂载进容器后即为下方 container path):
+#   ${ZZ_HOME}/etc  -> /etc/zz     配置: server.yaml、keys/ 签名密钥(私钥 0600)
+#   ${ZZ_HOME}/lib  -> /var/lib/zz 数据库: zz.db(及自动备份 backup-*.db、packages/)
+#   ${ZZ_HOME}/log  -> /var/log/zz 日志(server.yaml 里 log.file 指向此处;留空则走 stdout)
+#
+# ── 首次初始化(一次性,输出的 TunnelPin / ConfigPubHex 只打印一次,立即抄存) ──
+#   mkdir -p data/etc data/lib data/log
+#   docker compose -f zz-compose-example.yml run --rm zz-server \
+#     server init \
+#     --config /etc/zz/server.yaml \
+#     --keys-dir /etc/zz/keys \
+#     --data-dir /var/lib/zz \
+#     --listen 0.0.0.0:7000 \
+#     --admin-user admin \
+#     --admin-password '<强密码>'
+#
+#   ⚠ init 生成的 server.yaml 没有 console 段,须手工补上才能启动控制台:
+#       console:
+#           listen: 0.0.0.0:7001        # 容器内监听 0.0.0.0,由下面的 127.0.0.1 端口映射挡在宿主本机
+#           package_dir: /var/lib/zz/packages
+#           agent_image: registry.example/zz/zz-agent
+#
+# ── 启动 / 运维 ──
+#   docker compose -f zz-compose-example.yml up -d
+#   docker compose -f zz-compose-example.yml ps
+#   docker compose -f zz-compose-example.yml logs -f zz-server
+#   升级: docker compose -f zz-compose-example.yml up -d --build
+#
+# 端口:
+#   7000/tcp + 7000/udp  客户端接入网关(QUIC 走 UDP,TCP 回退,必须两条都映射)
+#   7001/tcp             控制台;此处只绑宿主 127.0.0.1,配合 SSH 隧道或内网反向代理使用
+#
+# 若部署机是 Linux 且希望免端口映射,可改用 network_mode: host(参见
+# deploy/compose.server.yaml),此时把下面 ports: 整段删掉,console.listen 用 127.0.0.1:7001。
+
+# 项目名刻意与生产用的 zz-server 区分,避免同名项目互相 up/down 干扰。
+name: zz-example
+
+x-zz-server: &zz-server
+  # 本地示例默认现场构建;已有仓库镜像时用 ZZ_IMAGE 覆盖即可跳过 build:
+  #   ZZ_IMAGE=registry.example/zz/zz:1.2.3 docker compose -f zz-compose-example.yml up -d
+  image: ${ZZ_IMAGE:-zz-server:local}
+  build:
+    context: .
+    dockerfile: ${ZZ_DOCKERFILE:-Dockerfile}
+
+services:
+  zz-server:
+    <<: *zz-server
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      # 客户端接入网关:UDP(QUIC)+ TCP 同端口双栈
+      - "0.0.0.0:7000:7000/tcp"
+      - "0.0.0.0:7000:7000/udp"
+      # 控制台:仅宿主回环,避免直接暴露公网
+      - "127.0.0.1:7001:7001/tcp"
+    volumes:
+      # 配置外挂:server.yaml 与 keys/ 落宿主,重建容器不丢签名密钥
+      - ${ZZ_HOME:-./data}/etc:/etc/zz
+      # 数据库外挂:zz.db 落宿主,SQLite 数据与自动备份持久化
+      - ${ZZ_HOME:-./data}/lib:/var/lib/zz
+      # 日志外挂:可选,log.file 指向 /var/log/zz 时写入
+      - ${ZZ_HOME:-./data}/log:/var/log/zz
+    command: ["server", "run", "--config", "/etc/zz/server.yaml"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:7001/login"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s

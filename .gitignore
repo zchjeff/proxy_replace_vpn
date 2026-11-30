@@ -12,6 +12,10 @@ dist/
 # 本机构建产物
 /zz-gui
 
+# zz-compose-example.yml 的外挂数据目录(server.yaml、签名密钥、SQLite db)
+/data/
+zz-compose.yml
+
 # UI 自动化产物
 /test-results/
 /e2e/console/node_modules/
