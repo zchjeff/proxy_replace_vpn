@@ -97,7 +97,7 @@ docker compose -f deploy/compose.server.yaml logs -f zz-server
 
 1. 浏览器打开 `http://<内网IP>:7001`，admin 登录；失败 5 次锁 10 分钟，限速按用户名隔离，15 分钟无操作自动退出。
 2. 「云登记」登记第一朵云：标识（小写字母开头、2-8 位字母数字，如 `clouda`）+ 显示名 + **cap 网段**（本云 VPC 网段上限，如 `10.0.0.0/16`，可逗号分隔多个）+ 阿里云账号（可选）+ agent 公网 endpoint（可选，出包时补）。
-3. 「云登记 → 该云 agent 页」生成安装物料（镜像分发）：填镜像 tag（默认 = 当前 agent 版本）、endpoint（公网 `IP:443`）、初始 allowed CIDR/端口、接收人。物料解压即 compose 项目，共 6 件：`zz-agent-<云>/{compose.yaml, manifest.json, etc/zz/{certs/agent.crt, certs/agent.key, policy.yaml, cap.yaml}}`，不含二进制与 install.sh——compose.yaml 写死完整镜像引用 `<registry>/zz-agent:<tag>`；**下载链接一次性、24h 有效、用后即焚**，重新出物料会立即作废旧链接、删旧归档（私钥随包销毁）。
+3. 「云登记 → 该云 agent 页」生成安装物料(镜像分发)：填镜像 tag（默认 = 当前 agent 版本）、endpoint（公网 `IP:443`）、接收人。物料解压即 compose 项目，共 6 件：`zz-agent-<云>/{compose.yaml, manifest.json, etc/zz/{certs/agent.crt, certs/agent.key, policy.yaml, cap.yaml}}`，不含二进制与 install.sh——compose.yaml 写死完整镜像引用 `<registry>/zz-agent:<tag>`；**物料不含 allowed 白名单**：初始白名单在向导步3 落库、后续在「白名单」tab（唯一编辑处）维护，agent 上线后由 ZZ 推送签名配置下发，出物料不改 policy；**下载链接一次性、24h 有效、用后即焚**，重新出物料会立即作废旧链接、删旧归档（私钥随包销毁）。
 4. 把物料送到云上 ECS 并手动装机（三段命令，agent 页生成后直接展示）：管理机 `curl -fL <链接> -o zz-agent-a.tar.gz && scp … root@A_IP:/opt/`；目标机 `tar xzf /opt/zz-agent-a.tar.gz -C /opt/ && cd /opt/zz-agent-a && docker compose up -d`；验证 `docker compose ps && docker compose logs -f zz-agent`（容器 running = 入口 selfcheck 全绿）。cap 已由登记表预填进物料 `etc/zz/cap.yaml`；目标机首次需 `docker login <registry>`、安全组放行 443/tcp+udp。
 5. agent 上线由 ZZ 每 15s 拨号命中自动变「已连接」，**不需要人点确认**；控制台看到隧道状态从 pending → online。重装/换物料在运行期即可生效（服务端会读取新 endpoint/指纹重新拨号），无需重启 server。
 6. 建通道（名称须 `<云>-` 前缀；channel_id 留空自动分配 `ch-<云>-NN`）、建用户组、授权、`rebuild + 推送` 下发签名配置。

@@ -1846,9 +1846,8 @@ func (c *Console) doAgentPackage(w http.ResponseWriter, r *http.Request, user st
 	tag := formValue(r, "tag")
 	endpoint := formValue(r, "endpoint")
 	recipient := formValue(r, "recipient")
-	cidrs := splitList(formValue(r, "cidrs"))
-	ports := parsePorts(formValue(r, "ports"))
 	// back=返回页:向导步4 出物料后回到向导;默认回云详情安装与升级 tab。
+	// 白名单不在出物料表单里:向导步3 / 白名单 tab 落库,物料不含 allowed。
 	back := "/agent/" + cloudID + "?tab=package"
 	if b := formValue(r, "back"); b == "/clouds/new" {
 		back = "/clouds/new?cloud=" + urlQuery(cloudID)
@@ -1858,13 +1857,13 @@ func (c *Console) doAgentPackage(w http.ResponseWriter, r *http.Request, user st
 		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
 	}
-	token, archive, manifest, err := c.hooks.BuildPackage(cloudID, tag, endpoint, cidrs, ports)
+	token, archive, manifest, err := c.hooks.BuildPackage(cloudID, tag, endpoint)
 	if err != nil {
 		c.flashErr(w, "生成安装物料失败: "+err.Error())
 		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
 	}
-	_ = c.st.Log(ctx, user, "agent.package", cloudID, fmt.Sprintf("tag=%s endpoint=%s recipient=%q cidrs=%v ports=%v", tag, endpoint, recipient, cidrs, ports))
+	_ = c.st.Log(ctx, user, "agent.package", cloudID, fmt.Sprintf("tag=%s endpoint=%s recipient=%q", tag, endpoint, recipient))
 	// 结果卡承载(不走 flash):一次性链接在结果卡独立展示、可单独复制。
 	q := url.QueryEscape(token)
 	http.Redirect(w, r, back+("&token="+q+"&archive="+url.QueryEscape(archive)+"&manifest="+url.QueryEscape(manifest)), http.StatusSeeOther)

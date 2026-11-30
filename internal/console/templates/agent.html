@@ -204,12 +204,10 @@
         <div class="field"><label>endpoint(ZZ 拨号用公网 IP:port)</label>
           <div class="row"><input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443" required style="flex:1"><button class="btn" type="submit" formaction="/agent/{{.Cloud.ID}}/probe">探测可达</button></div>
         </div>
-        <div class="field"><label>初始 allowed CIDR(⊆ cap,逗号分隔)</label><input type="text" name="cidrs" placeholder="192.168.20.0/24"></div>
-        <div class="field"><label>初始 allowed ports</label><input type="text" name="ports" placeholder="3306,22"></div>
         <div class="field"><label>接收人(留痕用)</label><input type="text" name="recipient" placeholder="如 ops-liu"></div>
         <button class="btn primary" type="submit">生成安装物料</button>
       </form>
-      <p class="footer">装机前置(仅首次):目标机已装 Docker + compose 插件;{{if .AgentBuild}}首次构建需拉 golang/alpine 基础镜像(内网可用 <span class="mono">--build-arg ZZ_AGENT_GO_IMAGE=...</span> 指定);{{else}}<span class="mono">docker login</span> 镜像仓库一次;{{end}}安全组放行 443/tcp+udp。</p>
+      <p class="footer">白名单不在出物料表单里:在「白名单」tab 维护(唯一编辑处),agent 上线后由 ZZ 推送签名配置下发。装机前置(仅首次):目标机已装 Docker + compose 插件;{{if .AgentBuild}}首次构建需拉 golang/alpine 基础镜像(内网可用 <span class="mono">--build-arg ZZ_AGENT_GO_IMAGE=...</span> 指定);{{else}}<span class="mono">docker login</span> 镜像仓库一次;{{end}}安全组放行 443/tcp+udp。</p>
 
       {{if .Pkg}}
       <div class="notice">

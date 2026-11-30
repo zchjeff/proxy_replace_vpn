@@ -210,8 +210,7 @@ func (c *Console) doAgentRotate(w http.ResponseWriter, r *http.Request, user str
 		return
 	}
 	endpoint := cloud.Endpoint
-	pol, _ := c.st.GetCloudPolicy(ctx, cloudID)
-	token, archive, manifest, err := c.hooks.BuildPackage(cloudID, "", endpoint, pol.AllowedCIDRs, pol.AllowedPorts)
+	token, archive, manifest, err := c.hooks.BuildPackage(cloudID, "", endpoint)
 	if err != nil {
 		c.flashErr(w, "轮换失败: "+err.Error())
 		http.Redirect(w, r, "/system", http.StatusSeeOther)

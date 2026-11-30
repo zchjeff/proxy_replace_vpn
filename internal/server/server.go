@@ -22,8 +22,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/metrics"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -32,7 +30,6 @@ import (
 	"zz/internal/config"
 	"zz/internal/console"
 	"zz/internal/notify"
-	"zz/internal/policy"
 	"zz/internal/proto"
 	"zz/internal/signer"
 	"zz/internal/store"
@@ -250,10 +247,12 @@ func (srv *Server) purgeOnce(ctx context.Context) {
 
 // BuildAgentPackage 生成某云 agent 安装物料(镜像分发,控制台/CLI 共用)。
 // cap 网段取自云登记表;endpoint 是 ZZ 拨号用的公网 IP:port(留空则沿用
-// 已登记值);tag 是镜像 tag(空 = 当前 agent 版本);cidrs/ports 为初始
-// 白名单(必须 ⊆ cap)。每次出物料都会换新 agent 证书,因此必须同步更新
-// agents.cert_fp 并重开隧道,否则新机一装就因指纹不匹配被拒绝。
-func (srv *Server) BuildAgentPackage(cloudID, tag, endpoint string, cidrs []string, ports []uint16) (token, archivePath, manifestSHA string, err error) {
+// 已登记值);tag 是镜像 tag(空 = 当前 agent 版本)。每次出物料都会换新
+// agent 证书,因此必须同步更新 agents.cert_fp 并重开隧道,否则新机一装
+// 就因指纹不匹配被拒绝。物料不含 allowed:白名单由 ZZ 在 agent 上线后
+// 推送签名配置下发,出物料不改 policy(白名单唯一编辑处 = 白名单 tab
+// 与向导步3)。
+func (srv *Server) BuildAgentPackage(cloudID, tag, endpoint string) (token, archivePath, manifestSHA string, err error) {
 	ctx := context.Background()
 	name := "zz-" + cloudID + "-01" // agent_id 由系统派生,一云一个
 	clouds, err := srv.st.ListClouds(ctx)
@@ -284,25 +283,6 @@ func (srv *Server) BuildAgentPackage(cloudID, tag, endpoint string, cidrs []stri
 	}
 	if host, port, e := net.SplitHostPort(endpoint); e != nil || host == "" || port == "0" {
 		return "", "", "", fmt.Errorf("endpoint 格式应为 公网IP:端口: %q", endpoint)
-	}
-
-	// 初始白名单:与现有 policy 幂等合并(已存在条目跳过、保持顺序);
-	// 必须是 cap 的子集。不去重会让「重复生成物料 / 轮换证书」把白名单
-	// 整组翻倍(doAgentRotate 会把当前 policy 原样作为初始白名单传入)。
-	if len(cidrs) > 0 || len(ports) > 0 {
-		capSet, _ := policy.New(cloud.CapCIDRs, nil)
-		cur, _ := srv.st.GetCloudPolicy(ctx, cloudID)
-		nextCIDRs, nextPorts := mergeWhitelist(cur, cidrs, ports)
-		allowed, perr := policy.New(nextCIDRs, nextPorts)
-		if perr != nil {
-			return "", "", "", perr
-		}
-		if !capSet.Empty() && !policy.CIDRSubset(allowed, capSet) {
-			return "", "", "", fmt.Errorf("初始 allowed_cidrs 超出云 %s 的 cap %v", cloudID, cloud.CapCIDRs)
-		}
-		if err := srv.st.SetCloudPolicy(ctx, cloudID, store.CloudPolicy{AllowedCIDRs: nextCIDRs, AllowedPorts: nextPorts}); err != nil {
-			return "", "", "", err
-		}
 	}
 
 	// 重新出包前作废旧链接:一次性归档里的私钥不应长期留在磁盘。
@@ -367,27 +347,6 @@ func (srv *Server) BuildAgentPackage(cloudID, tag, endpoint string, cidrs []stri
 	}
 	srv.cfg.Notify.Info("package", "为云 "+cloudID+" 生成了 agent 安装物料("+modeText+")")
 	return token, pkg.ArchivePath, pkg.ManifestSHA, nil
-}
-
-// mergeWhitelist 把初始白名单并入现有 policy:已存在的条目跳过、保持出现
-// 顺序,幂等——同一份初始白名单无论重复传入多少次都不产生重复条目。
-// BuildAgentPackage 每次生成物料都会走这里(doAgentRotate 还会把当前
-// policy 原样传回来),不去重会把白名单整组翻倍。
-func mergeWhitelist(cur store.CloudPolicy, cidrs []string, ports []uint16) ([]string, []uint16) {
-	nextCIDRs := append([]string{}, cur.AllowedCIDRs...)
-	for _, c := range cidrs {
-		if c = strings.TrimSpace(c); c == "" || slices.Contains(nextCIDRs, c) {
-			continue
-		}
-		nextCIDRs = append(nextCIDRs, c)
-	}
-	nextPorts := append([]uint16{}, cur.AllowedPorts...)
-	for _, p := range ports {
-		if !slices.Contains(nextPorts, p) {
-			nextPorts = append(nextPorts, p)
-		}
-	}
-	return nextCIDRs, nextPorts
 }
 
 // serveClient 处理一条客户端连接:数据流 + 控制流 + 数据报。

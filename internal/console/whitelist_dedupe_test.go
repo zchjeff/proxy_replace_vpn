@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// Bug:白名单保存与解析不去重,配合 BuildAgentPackage 的盲目合并,
-// 重复生成物料/轮换会把白名单整组翻倍并原样落库、签名下发。
+// Bug:白名单保存与解析曾不去重,手滑粘贴/输入重复条目会原样落库并签名
+// 下发(此前叠加 BuildAgentPackage 的盲目合并,更是整组翻倍)。保存必须去重。
 func TestPolicyDedupe(t *testing.T) {
 	// splitList / parsePorts:重复条目去重、保持顺序
 	got := splitList("192.168.0.0/16, 192.168.0.0/16 ,192.168.0.0/16")

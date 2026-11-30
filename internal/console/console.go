@@ -41,7 +41,9 @@ type Hooks struct {
 	// Rebuild 重建并推送某云配置(server.RebuildConfig)。
 	Rebuild func(ctx context.Context, cloudID, actor string) (uint64, error)
 	// BuildPackage 生成 agent 安装物料(镜像分发),返回 (token, archivePath, manifestSHA, err)。
-	BuildPackage func(cloudID, tag, endpoint string, cidrs []string, ports []uint16) (string, string, string, error)
+	// 物料不含 allowed(白名单由 ZZ 在 agent 上线后推送签名配置下发);
+	// 白名单只在向导步3 与 白名单 tab 落库,出物料不碰 policy。
+	BuildPackage func(cloudID, tag, endpoint string) (string, string, string, error)
 	// AgentStatuses 返回各云隧道的在线状态(transport 等)。
 	AgentStatuses func() map[string]string
 	// AgentStop 云清理时停该云隧道与探测循环(server.tunnels.Stop;可为 nil)。
