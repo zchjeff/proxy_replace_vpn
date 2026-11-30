@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/metrics"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -285,18 +286,13 @@ func (srv *Server) BuildAgentPackage(cloudID, tag, endpoint string, cidrs []stri
 		return "", "", "", fmt.Errorf("endpoint 格式应为 公网IP:端口: %q", endpoint)
 	}
 
-	// 初始白名单:与现有 policy 合并;必须是 cap 的子集。
+	// 初始白名单:与现有 policy 幂等合并(已存在条目跳过、保持顺序);
+	// 必须是 cap 的子集。不去重会让「重复生成物料 / 轮换证书」把白名单
+	// 整组翻倍(doAgentRotate 会把当前 policy 原样作为初始白名单传入)。
 	if len(cidrs) > 0 || len(ports) > 0 {
 		capSet, _ := policy.New(cloud.CapCIDRs, nil)
 		cur, _ := srv.st.GetCloudPolicy(ctx, cloudID)
-		nextCIDRs := append([]string{}, cur.AllowedCIDRs...)
-		for _, c := range cidrs {
-			if c = strings.TrimSpace(c); c != "" {
-				nextCIDRs = append(nextCIDRs, c)
-			}
-		}
-		nextPorts := append([]uint16{}, cur.AllowedPorts...)
-		nextPorts = append(nextPorts, ports...)
+		nextCIDRs, nextPorts := mergeWhitelist(cur, cidrs, ports)
 		allowed, perr := policy.New(nextCIDRs, nextPorts)
 		if perr != nil {
 			return "", "", "", perr
@@ -371,6 +367,27 @@ func (srv *Server) BuildAgentPackage(cloudID, tag, endpoint string, cidrs []stri
 	}
 	srv.cfg.Notify.Info("package", "为云 "+cloudID+" 生成了 agent 安装物料("+modeText+")")
 	return token, pkg.ArchivePath, pkg.ManifestSHA, nil
+}
+
+// mergeWhitelist 把初始白名单并入现有 policy:已存在的条目跳过、保持出现
+// 顺序,幂等——同一份初始白名单无论重复传入多少次都不产生重复条目。
+// BuildAgentPackage 每次生成物料都会走这里(doAgentRotate 还会把当前
+// policy 原样传回来),不去重会把白名单整组翻倍。
+func mergeWhitelist(cur store.CloudPolicy, cidrs []string, ports []uint16) ([]string, []uint16) {
+	nextCIDRs := append([]string{}, cur.AllowedCIDRs...)
+	for _, c := range cidrs {
+		if c = strings.TrimSpace(c); c == "" || slices.Contains(nextCIDRs, c) {
+			continue
+		}
+		nextCIDRs = append(nextCIDRs, c)
+	}
+	nextPorts := append([]uint16{}, cur.AllowedPorts...)
+	for _, p := range ports {
+		if !slices.Contains(nextPorts, p) {
+			nextPorts = append(nextPorts, p)
+		}
+	}
+	return nextCIDRs, nextPorts
 }
 
 // serveClient 处理一条客户端连接:数据流 + 控制流 + 数据报。

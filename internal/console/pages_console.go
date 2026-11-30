@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -1158,7 +1159,7 @@ func (c *Console) doPolicy(w http.ResponseWriter, r *http.Request, user string) 
 func splitList(s string) []string {
 	var out []string
 	for _, x := range strings.Split(s, ",") {
-		if x = strings.TrimSpace(x); x != "" {
+		if x = strings.TrimSpace(x); x != "" && !slices.Contains(out, x) {
 			out = append(out, x)
 		}
 	}
@@ -1173,7 +1174,7 @@ func parsePorts(s string) []uint16 {
 			continue
 		}
 		var n int
-		if _, err := fmt.Sscanf(x, "%d", &n); err == nil && n > 0 && n < 65536 {
+		if _, err := fmt.Sscanf(x, "%d", &n); err == nil && n > 0 && n < 65536 && !slices.Contains(out, uint16(n)) {
 			out = append(out, uint16(n))
 		}
 	}
