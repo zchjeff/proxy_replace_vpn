@@ -41,7 +41,7 @@ make docker-up / docker-logs / docker-down
 
 ## 测试约定与坑
 
-- **已知红项是实现缺口,不是环境问题,不要强行改绿**:服务端不发 `CHANNELS_CHANGED` / `FORCE_LOGOUT`、GUI 无周期拉取、E4001 几乎不触发。清单见 `docs/zz-test-automation.md` §4.4 与 `e2e/console/tests/12-gaps.spec.js`。
+- **已知红项是实现缺口,不是环境问题,不要强行改绿**:服务端尚未覆盖全部通道变更推送、GUI 无周期拉取、E4001 几乎不触发。清单见 `docs/zz-test-automation.md` §4.4 与 `e2e/console/tests/12-gaps.spec.js`。
 - 控制台 E2E 每轮重新 `zz server init` + CLI 播种 + admin 登录态复用;产物(截图/HTML 报告/server.log)在 `test-results/<日期>/ui-console/`;端口与产物目录可用 `ZZ_E2E_CONSOLE_PORT` / `ZZ_E2E_TUNNEL_PORT` / `ZZ_E2E_RESULTS` 覆盖(默认 17801/17802)。
 - Docker 联合栈(根 `compose.yaml`,project `zz-e2e`):宿主 `17000` 网关(tcp+udp)、`17001` 控制台、`18443/18444` agent;账号 `alice/alice-pw-000`(云 a)、`bob/bob-pw-000`(云 b);连接指纹 `ZZ_PIN` 取自 `docker compose exec server cat /var/lib/zz/test.env`。客户端 `docker compose run --rm client-a`,成功打印 `SELFTEST-CLIENT-OK`。
 - **每账号设备证书上限 2 张**:客户端 state 在命名卷里,`down -v` 后用同一账号反复登记会撞配额。
