@@ -229,3 +229,64 @@ func TestClientResume(t *testing.T) {
 		t.Fatal("resume channels empty")
 	}
 }
+
+func TestDisabledUserLosesSessions(t *testing.T) {
+	h, c, _ := newClientHarness(t)
+	ctx := context.Background()
+	if err := c.Login(ctx, "u1", h.userPW); err != nil {
+		t.Fatal(err)
+	}
+	tcpPort, err := c.ConnectChannel("ch-a-tcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	udpPort, err := c.ConnectChannel("ch-a-udp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcp, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", tcpPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	tcp.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err = tcp.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	var b [1]byte
+	if _, err = io.ReadFull(tcp, b[:]); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := udpLocalEcho(t, udpPort, "udp"); err != nil || got != "udp" {
+		t.Fatalf("UDP %q: %v", got, err)
+	}
+	u, err := h.st.UserByName(ctx, "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.st.SetUserStatus(ctx, u.ID, "disabled"); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.KickUser(u.ID, "账号禁用")
+	waitFor(t, 3*time.Second, func() bool { return c.State() == clientcore.StateDisconnected })
+	if c.LogoutReason() != "账号禁用" || len(c.Channels()) != 0 || c.User() != "" {
+		t.Fatal("登出后原因或通道状态错误")
+	}
+	if _, err = tcp.Read(b[:]); err == nil {
+		t.Fatal("已建立的 TCP 连接仍能读取")
+	} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		t.Fatal("已有连接未被主动关闭")
+	}
+	if got, err := dialLocal127(t, tcpPort, "new"); err == nil {
+		t.Fatalf("仍能访问 TCP: %q", got)
+	}
+	// 重新绑定原 UDP 端口,验证客户端已撤销监听。
+	pc, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", udpPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc.Close()
+	if err = c.Login(ctx, "u1", h.userPW); err == nil {
+		t.Fatal("禁用后仍可登录")
+	}
+}
