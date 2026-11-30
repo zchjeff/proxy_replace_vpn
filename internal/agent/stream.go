@@ -36,9 +36,15 @@ type streamSess struct {
 }
 
 func (ss *streamSess) close(reason string) {
-	ss.closeOnce.Do(func() { close(ss.closed) })
-	ss.stream.Close()
-	ss.backend.Close()
+	ss.closeOnce.Do(func() {
+		close(ss.closed)
+		// QUIC Close 仅结束写方向,同时唤醒阻塞的读写。
+		now := time.Now()
+		_ = ss.stream.SetReadDeadline(now)
+		_ = ss.stream.SetWriteDeadline(now)
+		ss.backend.Close()
+		ss.stream.Close()
+	})
 }
 
 // channelView 是从配置包取出的通道快照。
@@ -91,10 +97,11 @@ func (a *Agent) serveData(ctx context.Context, tun *tunnel, s transport.Stream) 
 		return
 	}
 	// 并发上限(该通道的 TCP 流 + UDP 会话)
-	if n := a.channelSessionCount(ch.id); n >= ch.maxSess {
+	if !a.reserveSlot(ch.id, ch.maxSess) {
 		proto.WriteDataErr(s, proto.E2003, "")
 		return
 	}
+	defer a.releaseSlot(ch.id)
 	// 拨号前用当前 allowed 再校验(配置可能已轮转)
 	host, port, err := policy.ParseTarget(ch.target)
 	if err != nil || allowed == nil || allowed.CheckTarget(host, port) != nil {
@@ -211,26 +218,45 @@ func (a *Agent) handleTestTarget(tun *tunnel, s transport.Stream, env *proto.Env
 
 // splice 双向搬运,任一方向出错/空闲超时即结束。
 func splice(ss *streamSess) {
+	start := time.Now()
+	var last atomic.Int64
+	touch := func() { last.Store(int64(time.Since(start))) }
+	go func() {
+		timer := time.NewTimer(ss.idle)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ss.closed:
+				return
+			case <-timer.C:
+				remaining := ss.idle - (time.Since(start) - time.Duration(last.Load()))
+				if remaining <= 0 {
+					ss.close("idle")
+					return
+				}
+				timer.Reset(remaining)
+			}
+		}
+	}()
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		copyLoop(ss.backend, ss.stream, ss.idle, ss.bwKBps, &ss.rx)
+		copyLoop(ss.backend, ss.stream, touch, ss.bwKBps, &ss.rx)
 		ss.close("upstream done")
 	}()
 	go func() {
 		defer wg.Done()
-		copyLoop(ss.stream, ss.backend, ss.idle, ss.bwKBps, &ss.tx)
+		copyLoop(ss.stream, ss.backend, touch, ss.bwKBps, &ss.tx)
 		ss.close("downstream done")
 	}()
 	wg.Wait()
 }
 
 // copyLoop 双向搬运并可选限速:bwKBps>0 时按每会话 KB/s 节流。
-func copyLoop(r io.Reader, w io.Writer, idle time.Duration, bwKBps int, counter *atomic.Int64) {
+func copyLoop(r io.Reader, w io.Writer, touch func(), bwKBps int, counter *atomic.Int64) {
 	buf := make([]byte, 32*1024)
 	for {
-		_ = setReadDeadline(r, time.Now().Add(idle))
 		n, err := r.Read(buf)
 		if n > 0 {
 			start := time.Now()
@@ -238,6 +264,7 @@ func copyLoop(r io.Reader, w io.Writer, idle time.Duration, bwKBps int, counter 
 				return
 			}
 			counter.Add(int64(n))
+			touch()
 			if bwKBps > 0 {
 				// 本块允许耗时 = n / (KB/s * 1024);写入过快则补睡差额。
 				want := time.Duration(float64(n) / float64(bwKBps*1024) * float64(time.Second))
@@ -252,36 +279,24 @@ func copyLoop(r io.Reader, w io.Writer, idle time.Duration, bwKBps int, counter 
 	}
 }
 
-// setReadDeadline 对实现了 deadline 接口的 reader 设置读超时。
-func setReadDeadline(r io.Reader, t time.Time) error {
-	if d, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
-		return d.SetReadDeadline(t)
+// 拨号前预占名额,使建连中的 TCP/UDP 会话也计入通道上限。
+func (a *Agent) reserveSlot(id string, limit int) bool {
+	a.sessMu.Lock()
+	defer a.sessMu.Unlock()
+	if a.slots[id] >= limit {
+		return false
 	}
-	return nil
+	a.slots[id]++
+	return true
 }
 
-// channelSessionCount 统计某通道的并发会话数(TCP 流 + UDP 会话)。
-func (a *Agent) channelSessionCount(channelID string) int {
-	n := 0
+func (a *Agent) releaseSlot(id string) {
 	a.sessMu.Lock()
-	for ss := range a.streams {
-		if ss.channelID == channelID {
-			n++
-		}
+	defer a.sessMu.Unlock()
+	a.slots[id]--
+	if a.slots[id] == 0 {
+		delete(a.slots, id)
 	}
-	a.sessMu.Unlock()
-	a.tunMu.Lock()
-	for _, tun := range a.tunnels {
-		tun.udpMu.Lock()
-		for _, u := range tun.udp {
-			if u.channel == channelID {
-				n++
-			}
-		}
-		tun.udpMu.Unlock()
-	}
-	a.tunMu.Unlock()
-	return n
 }
 
 func isIPLiteral(host string) bool {

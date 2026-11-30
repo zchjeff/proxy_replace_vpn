@@ -41,6 +41,7 @@ type Agent struct {
 	lastRTTms  int64
 
 	sessMu  sync.Mutex
+	slots   map[string]int
 	streams map[*streamSess]struct{} // 存活 TCP 通道会话(通道停用断存量用)
 
 	backendAttempts atomic.Int64
@@ -80,6 +81,7 @@ func New(cfg *Policy, logger *slog.Logger) (*Agent, error) {
 		store:   config.NewStore(cfg.State.Dir),
 		logger:  logger,
 		startAt: time.Now(),
+		slots:   make(map[string]int),
 		streams: make(map[*streamSess]struct{}),
 		tunnels: make(map[string]*tunnel),
 	}, nil
@@ -274,7 +276,7 @@ func (a *Agent) handleControl(ctx context.Context, tun *tunnel, s transport.Stre
 	case proto.TypeUDPClose:
 		var req proto.UDPClose
 		_ = env.Decode(&req)
-		a.closeUDPSession(tun, req.SID)
+		a.closeUDPSession(tun, req.SID, nil)
 	case proto.TypeTestTarget:
 		var req proto.TestTargetReq
 		if err := env.Decode(&req); err != nil {

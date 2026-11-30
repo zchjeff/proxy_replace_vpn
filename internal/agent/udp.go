@@ -20,18 +20,18 @@ const udpIdleS = 60
 // udpSess 是一条 UDP 会话:sid 由 ZZ 分配,agent 侧按 (隧道, sid)
 // 唯一;业务报文经数据报帧收发。
 type udpSess struct {
-	sid        uint32
-	channel    string
-	target     string
-	backend    *net.UDPConn
-	lastActive atomic.Int64 // unix nano
-	closed     chan struct{}
-	closeOnce  sync.Once
+	sid         uint32
+	channel     string
+	target      string
+	backend     *net.UDPConn
+	lastActive  atomic.Int64 // unix nano
+	closed      chan struct{}
+	closeOnce   sync.Once
+	releaseSlot func(string)
 }
 
 func (u *udpSess) close() {
-	u.closeOnce.Do(func() { close(u.closed) })
-	u.backend.Close()
+	u.closeOnce.Do(func() { close(u.closed); u.backend.Close(); u.releaseSlot(u.channel) })
 }
 
 func (u *udpSess) touch() { u.lastActive.Store(time.Now().UnixNano()) }
@@ -73,10 +73,17 @@ func (a *Agent) handleUDPOpen(tun *tunnel, s transport.Stream, env *proto.Envelo
 		fail(proto.E2004, "")
 		return
 	}
-	if n := a.channelSessionCount(ch.id); n >= ch.maxSess {
+	if !a.reserveSlot(ch.id, ch.maxSess) {
 		fail(proto.E2003, "")
 		return
 	}
+	// 成功登记后由会话 close 释放,此前的失败路径在返回时释放。
+	registered := false
+	defer func() {
+		if !registered {
+			a.releaseSlot(ch.id)
+		}
+	}()
 	host, port, err := policy.ParseTarget(ch.target)
 	if err != nil || allowed == nil || allowed.CheckTarget(host, port) != nil {
 		fail(proto.E3002, "")
@@ -101,15 +108,22 @@ func (a *Agent) handleUDPOpen(tun *tunnel, s transport.Stream, env *proto.Envelo
 		return
 	}
 	sess := &udpSess{sid: req.SID, channel: ch.id, target: ch.target,
-		backend: backend.(*net.UDPConn), closed: make(chan struct{})}
+		backend: backend.(*net.UDPConn), closed: make(chan struct{}), releaseSlot: a.releaseSlot}
 	sess.touch()
 
 	// 同 sid 重复 open:先关旧会话再覆盖
 	tun.udpMu.Lock()
+	if tun.udp == nil {
+		tun.udpMu.Unlock()
+		backend.Close()
+		fail(proto.E3001, "")
+		return
+	}
 	if old, ok := tun.udp[req.SID]; ok {
 		old.close()
 	}
 	tun.udp[req.SID] = sess
+	registered = true
 	tun.udpMu.Unlock()
 
 	go a.udpReturnPump(tun, sess)
@@ -117,9 +131,9 @@ func (a *Agent) handleUDPOpen(tun *tunnel, s transport.Stream, env *proto.Envelo
 }
 
 // closeUDPSession 显式关闭(ZZ 侧 udp_close 或会话回收)。
-func (a *Agent) closeUDPSession(tun *tunnel, sid uint32) {
+func (a *Agent) closeUDPSession(tun *tunnel, sid uint32, expected *udpSess) {
 	tun.udpMu.Lock()
-	if u, ok := tun.udp[sid]; ok {
+	if u := tun.udp[sid]; u != nil && (expected == nil || expected == u) {
 		delete(tun.udp, sid)
 		u.close()
 	}
@@ -155,7 +169,7 @@ func (a *Agent) pumpDatagrams(ctx context.Context, tun *tunnel) {
 		}
 		u.touch()
 		if _, err := u.backend.Write(payload); err != nil {
-			a.closeUDPSession(tun, sid)
+			a.closeUDPSession(tun, sid, u)
 		}
 	}
 }
@@ -164,10 +178,9 @@ func (a *Agent) pumpDatagrams(ctx context.Context, tun *tunnel) {
 // 丢弃并计数——QUIC DATAGRAM 有 ~1350 字节预算,超限报文必须走 TCP
 // 通道,这是协议文档写明的物理限制。
 func (a *Agent) udpReturnPump(tun *tunnel, u *udpSess) {
-	defer a.closeUDPSession(tun, u.sid)
+	defer a.closeUDPSession(tun, u.sid, u)
 	buf := make([]byte, 65535)
 	for {
-		_ = u.backend.SetReadDeadline(time.Now().Add(udpIdleS * time.Second))
 		n, err := u.backend.Read(buf)
 		if n > 0 {
 			u.touch()
