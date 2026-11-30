@@ -95,7 +95,7 @@
         <div class="field"><label>接收人(留痕用)</label><input type="text" name="recipient" placeholder="如 ops-liu"></div>
         <button class="btn primary" type="submit">生成安装物料</button>
       </form>
-      <p class="footer">物料 = 解压即用的 compose 项目(证书 / policy / cap / compose.yaml),不含 install.sh。装机前置:目标机装 Docker + compose 插件;docker login 镜像仓库一次;安全组放行 443/tcp+udp。</p>
+      <p class="footer">物料 = 解压即用的 compose 项目(证书 / policy / cap / compose.yaml{{if .AgentBuild}} / Dockerfile / src{{end}}),不含 install.sh。装机前置:目标机装 Docker + compose 插件;{{if .AgentBuild}}源码自建首次构建需拉 golang/alpine 基础镜像;{{else}}docker login 镜像仓库一次;{{end}}安全组放行 443/tcp+udp。</p>
     </div>
   {{end}}
 
@@ -104,8 +104,12 @@
     <div class="card" id="package">
       <div class="card-h"><h2>安装物料</h2><span class="chip info">已生成</span></div>
       <div class="notice">
-        <b>一次性下载(24 小时有效,下载一次即失效)</b><br>
-        <a class="mono" href="{{.Pkg.Link}}">{{.Pkg.Link}}</a>
+        <b>一次性下载(24 小时有效,下载一次即失效)</b>
+        <div class="row" style="margin:8px 0 6px">
+          <a class="btn primary" href="{{.Pkg.Link}}" download>下载物料包</a>
+          <span class="hint">点击即开始下载;下载一次后链接立即失效</span>
+        </div>
+        <div class="mono" style="word-break:break-all">{{.Pkg.Link}}</div>
       </div>
       <div class="kv">
         <div class="k">agent_id</div><div class="mono">{{.Pkg.AgentID}}</div>
@@ -115,7 +119,7 @@
       <p class="hint">1) 传物料(管理机)</p>
       <div class="copyline"><code id="wcmd1">curl -fL {{.Pkg.Link}} -o zz-agent-{{.Cloud.ID}}.tgz && scp zz-agent-{{.Cloud.ID}}.tgz root@&lt;agent-host&gt;:/opt/</code><button class="btn sm" type="button" data-copy="wcmd1">复制</button></div>
       <p class="hint">2) 起容器(目标机)</p>
-      <div class="copyline"><code id="wcmd2">tar xzf /opt/zz-agent-{{.Cloud.ID}}.tgz -C /opt/ && cd /opt/zz-agent-{{.Cloud.ID}} && docker compose up -d</code><button class="btn sm" type="button" data-copy="wcmd2">复制</button></div>
+      <div class="copyline"><code id="wcmd2">tar xzf /opt/zz-agent-{{.Cloud.ID}}.tgz -C /opt/ && cd /opt/zz-agent-{{.Cloud.ID}} && docker compose up -d{{if .AgentBuild}} --build{{end}}</code><button class="btn sm" type="button" data-copy="wcmd2">复制</button></div>
       <p class="hint">3) 验证</p>
       <div class="copyline"><code id="wcmd3">docker compose ps && docker compose logs -f zz-agent</code><button class="btn sm" type="button" data-copy="wcmd3">复制</button></div>
     </div>
@@ -135,7 +139,7 @@
       <div class="card-h"><h2>等待上线</h2><span class="chip warn">轮询中</span></div>
       <div class="check ok"><span class="dot"></span><div><b>云已登记</b><div class="detail">标识 / cap / 白名单已落库</div></div></div>
       <div class="check ok"><span class="dot"></span><div><b>安装物料已生成</b><div class="detail">在目标机装机即可</div></div></div>
-      <div class="check no"><span class="dot"></span><div><b>装机上线</b><div class="detail">目标机 docker compose up -d 后,ZZ 下一轮拨号(≤15s)命中即自动上线;本页自动刷新</div></div></div>
+      <div class="check no"><span class="dot"></span><div><b>装机上线</b><div class="detail">目标机 docker compose up -d{{if .AgentBuild}} --build{{end}} 后,ZZ 下一轮拨号(≤15s)命中即自动上线;本页自动刷新</div></div></div>
       <p class="hint" style="margin-top:8px">不支持自动刷新时,装机后手动刷新本页。长时间未上线按右下排查清单检查。</p>
     </div>
     {{end}}
@@ -144,7 +148,7 @@
       <h2>未上线排查清单</h2>
       <div class="list">
         <div class="item">安全组放行 443 <b>tcp + udp</b>(ZZ 从服务端主动拨号,方向是 ZZ → agent)</div>
-        <div class="item">目标机已 <span class="mono">docker login</span> 镜像仓库(拉不动镜像看 <span class="mono">docker compose logs</span>)</div>
+        <div class="item">{{if .AgentBuild}}目标机首次 <span class="mono">docker compose up -d --build</span> 需能拉 golang/alpine 基础镜像(看 <span class="mono">docker compose logs</span>){{else}}目标机已 <span class="mono">docker login</span> 镜像仓库(拉不动镜像看 <span class="mono">docker compose logs</span>){{end}}</div>
         <div class="item">物料压缩包传到了<b>同一台目标机</b>且解压目录正确(<span class="mono">/opt/zz-agent-{{.Cloud.ID}}</span>)</div>
       </div>
       <p class="footer">也可到 云详情 → 概览 查看 agent 状态与握手拒绝告警。</p>
@@ -181,7 +185,7 @@
     <div class="card tight">
       <h3>镜像信息</h3>
       <div class="kv">
-        <div class="k">镜像仓库</div><div class="mono" style="word-break:break-all">{{.Image}}</div>
+        <div class="k">{{if .AgentBuild}}构建方式{{else}}镜像仓库{{end}}</div><div class="mono" style="word-break:break-all">{{if .AgentBuild}}源码自建(zz-agent:{{.Cloud.ID}}){{else}}{{.Image}}{{end}}</div>
         <div class="k">agent_id</div><div class="mono">{{.AgentID}}</div>
       </div>
     </div>

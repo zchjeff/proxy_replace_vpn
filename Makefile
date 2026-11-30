@@ -12,14 +12,20 @@ REGISTRY ?= registry.example
 ZZ_AGENT_BASE_IMAGE ?= alpine:3.20
 AGENT_IMAGE_CTX ?= .build/agent-image
 AGENT_IMAGE_REF ?= $(REGISTRY)/zz/zz-agent:$(VERSION)
+AGENT_SRC_ARCHIVE ?= dist/zz-agent-src.tgz
 
-.PHONY: build-server build-agent build-client build-gui test test-gui test-ui test-ui-console test-e2e lint fyne-tool clean \
+.PHONY: build-server build-agent build-client build-gui agent-src test test-gui test-ui test-ui-console test-e2e lint fyne-tool clean \
 	package-linux package-windows package-macos \
 	build-agent-image push-agent-image \
 	docker-build docker-up docker-down docker-test docker-logs docker-local-bin docker-build-local docker-test-local
 
+# agent 源码归档:只含 -tags agent 依赖的模块内包子集(无 signer/store/console),
+# 供「源码自建」安装物料与服务端镜像内置(/usr/share/zz/agent-src.tgz)。
+agent-src:
+	sh scripts/build-agent-src.sh $(AGENT_SRC_ARCHIVE)
+
 # ZZ 服务端全量产物(含签发私钥加载、控制台;部署在办公室 KVM)
-build-server:
+build-server: agent-src
 	CGO_ENABLED=0 GOOS=$(GOOS_SERVER) GOARCH=$(GOARCH) $(GO) build -trimpath -ldflags "$(LDFLAGS)" \
 		-o dist/zz-$(VERSION)-$(GOOS_SERVER)-$(GOARCH) ./cmd/zz
 	cd dist && shasum -a 256 zz-$(VERSION)-$(GOOS_SERVER)-$(GOARCH) > zz-$(VERSION)-$(GOOS_SERVER)-$(GOARCH).sha256
@@ -110,7 +116,7 @@ docker-test:
 test-e2e: docker-test
 
 # 本机交叉编译后塞进 alpine:不需要拉 golang 镜像(Docker Hub 不可达时用)。
-docker-local-bin:
+docker-local-bin: agent-src
 	mkdir -p dist/docker
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(DOCKER_GOARCH) $(GO) build -trimpath -ldflags "$(LDFLAGS)" \
 		-o dist/docker/zz ./cmd/zz

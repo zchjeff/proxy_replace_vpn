@@ -1326,7 +1326,7 @@ func (c *Console) renderCloudWizard(w http.ResponseWriter, r *http.Request, user
 		"User": user, "Cloud": cloud, "Agent": agent, "Agents": agentsOf,
 		"Stats": statsOf(agent), "Policy": pol, "Cap": caps, "Pkg": pkg,
 		"Step": step, "AgentID": agentID, "AgentVersion": buildinfo.Version,
-		"Image": image, "Errors": map[string]string{},
+		"Image": image, "Errors": map[string]string{}, "AgentBuild": c.agentBuild,
 	}
 	for k, v := range extra {
 		data[k] = v
@@ -1812,6 +1812,7 @@ func (c *Console) renderAgentPage(w http.ResponseWriter, r *http.Request, user, 
 		"TunnelPin": c.sg.TunnelPin().Colons(), "SignPub": c.sg.ConfigPubHex(),
 		"AgentID": cloudAgentID(cloudID), "AgentVersion": buildinfo.Version,
 		"Image":        c.agentImage,
+		"AgentBuild":   c.agentBuild,
 		"Tab":          tabOf(r, "overview"),
 		"ChChannels":  chRows,
 		"ConfirmEmpty": formValue(r, "confirm_empty") != "",

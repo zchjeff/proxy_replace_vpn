@@ -23,7 +23,8 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -tags agent -o /out/zz-agent ./cmd/zz \
  && CGO_ENABLED=0 go build -trimpath -o /out/zz ./cmd/zz \
  && CGO_ENABLED=0 go build -trimpath -o /out/zzselftest ./scripts/zzselftest \
- && CGO_ENABLED=0 go build -trimpath -o /out/zz-testbackend ./cmd/zz-testbackend
+ && CGO_ENABLED=0 go build -trimpath -o /out/zz-testbackend ./cmd/zz-testbackend \
+ && sh scripts/build-agent-src.sh /out/agent-src.tgz
 
 FROM alpine:3.20
 
@@ -44,6 +45,7 @@ COPY --from=build /out/zzselftest /usr/local/bin/zzselftest
 COPY --from=build /out/zz-testbackend /usr/local/bin/zz-testbackend
 COPY deploy/docker/bootstrap.sh /usr/local/bin/zz-bootstrap
 COPY docker/agent/docker-entrypoint.sh /usr/local/bin/zz-agent-entrypoint
+COPY --from=build /out/agent-src.tgz /usr/share/zz/agent-src.tgz
 RUN chmod 0755 /usr/local/bin/zz /usr/local/bin/zz-agent /usr/local/bin/zzselftest \
       /usr/local/bin/zz-testbackend /usr/local/bin/zz-bootstrap /usr/local/bin/zz-agent-entrypoint
 

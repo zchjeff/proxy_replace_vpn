@@ -69,6 +69,8 @@ console:
     listen: 127.0.0.1:7001     # 空 = 不启动控制台
     package_dir: /var/lib/zz/packages   # 建议显式填绝对路径
     agent_image: registry.example/zz/zz-agent  # agent 镜像仓库;写进物料 compose.yaml;空 = registry.example 占位
+    agent_build: false         # true = 出源码自建物料(Dockerfile + src/,无需镜像仓库)
+    agent_source: ""           # 源码归档路径;空 = /usr/share/zz/agent-src.tgz 或可执行文件同目录
 notify:
     webhook: ""                # 企业微信机器人 webhook（告警外推）
 ```
@@ -78,6 +80,7 @@ notify:
 - `init` 生成的 yaml **默认没有 `console` 段**，直接 `run` 控制台不会启动，必须手工补 `console.listen`；
 - `console.package_dir` 为空时安装物料曾写到**进程工作目录**（实测污染当前目录）——**已修复**：留空默认 `<data_dir>/packages`；仍建议显式配置；
 - `console.agent_image` 是 agent 镜像仓库地址（如 `registry.example/zz/zz-agent`），写进安装物料的 `compose.yaml` 与 agent 页展示；留空 = `registry.example` 占位。镜像先 `make build-agent-image VERSION=<tag> && make push-agent-image` 发布；
+- 私有 registry 不可达时开 `console.agent_build: true`：物料额外带 `Dockerfile`/`.dockerignore`/`src/`（`make agent-src` 生成的源码子集，`build-server` 已自动生成；容器镜像内置 `/usr/share/zz/agent-src.tgz`），目标机 `docker compose up -d --build` 现场构建。归档不在约定位置时用 `console.agent_source` 指定；首次构建需能拉 golang/alpine 基础镜像（`build.args` 可覆盖）；
 - `listen` 默认 `0.0.0.0:7000`，7000 端口在部分网络环境可能被占（无关紧要，但测试机上注意）。
 
 ## 5. docker compose 部署

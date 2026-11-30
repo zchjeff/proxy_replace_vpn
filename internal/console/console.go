@@ -87,17 +87,18 @@ type LiveSession struct {
 
 // Console 是控制台 HTTP 服务。
 type Console struct {
-	st       *store.Store
-	sg       *signer.Signer
-	hooks    Hooks
-	notify   *notify.Notifier
-	log      *slog.Logger
-	lim       *authn.Limiter
-	pkgDir    string
+	st         *store.Store
+	sg         *signer.Signer
+	hooks      Hooks
+	notify     *notify.Notifier
+	log        *slog.Logger
+	lim        *authn.Limiter
+	pkgDir     string
 	agentImage string // 镜像仓库地址(展示用;空 = registry.example 占位)
-	mu        sync.Mutex
-	sessions  map[string]*session
-	tpl       map[string]*template.Template
+	agentBuild bool   // 默认出源码自建物料(展示用)
+	mu         sync.Mutex
+	sessions   map[string]*session
+	tpl        map[string]*template.Template
 }
 
 type session struct {
@@ -107,8 +108,8 @@ type session struct {
 }
 
 // New 构造控制台并解析模板。agentImage 是镜像仓库地址(空 = registry.example
-// 占位),仅用于 agent 页展示物料引用。
-func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, pkgDir, agentImage string, logger *slog.Logger) (*Console, error) {
+// 占位),agentBuild 表示默认出源码自建物料;两者仅用于 agent 页展示。
+func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, pkgDir, agentImage string, agentBuild bool, logger *slog.Logger) (*Console, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -117,7 +118,7 @@ func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, p
 	}
 	c := &Console{
 		st: st, sg: sg, hooks: hooks, notify: nf, log: logger,
-		lim: authn.NewLimiter(), pkgDir: pkgDir, agentImage: agentImage,
+		lim: authn.NewLimiter(), pkgDir: pkgDir, agentImage: agentImage, agentBuild: agentBuild,
 		sessions: make(map[string]*session),
 		tpl:      make(map[string]*template.Template),
 	}

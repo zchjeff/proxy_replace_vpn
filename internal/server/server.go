@@ -58,6 +58,12 @@ type Config struct {
 	// AgentImage 是 agent 镜像仓库地址(如 registry.example/zz/zz-agent),
 	// 写进物料 compose.yaml 的完整镜像引用;空 = registry.example 占位。
 	AgentImage string
+
+	// AgentBuild 为真时出「源码自建」物料:包内带 Dockerfile 与 agent
+	// 源码子集,目标机 docker compose up -d --build 现场构建;此时
+	// AgentImage 不再使用。AgentSource 是源码归档路径(空 = 内置位置)。
+	AgentBuild  bool
+	AgentSource string
 }
 
 // ConsoleConfig 是控制台 SSR 配置。
@@ -186,7 +192,7 @@ func (srv *Server) Run(ctx context.Context) error {
 				}
 				return console.TestResult{OK: true, RTTms: rtt}, nil
 			},
-		}, srv.cfg.Notify, srv.cfg.Console.PackageDir, srv.cfg.AgentImage, srv.log)
+		}, srv.cfg.Notify, srv.cfg.Console.PackageDir, srv.cfg.AgentImage, srv.cfg.AgentBuild, srv.log)
 		if err != nil {
 			return err
 		}
@@ -311,7 +317,25 @@ func (srv *Server) BuildAgentPackage(cloudID, tag, endpoint string, cidrs []stri
 	}
 
 	outDir := filepath.Join(srv.cfg.Console.PackageDir, time.Now().Format("20060102-150405")+"-"+cloudID)
-	pkg, err := srv.cfg.Signer.BuildAgentPackage(outDir, cloudID, cloud.CapCIDRs, srv.cfg.AgentImage, tag)
+	var sourceTar []byte
+	if srv.cfg.AgentBuild {
+		var srcPath string
+		sourceTar, srcPath, err = signer.LoadAgentSource(srv.cfg.AgentSource)
+		if err != nil {
+			if errors.Is(err, signer.ErrNoAgentSource) {
+				return "", "", "", fmt.Errorf("源码自建物料缺少 agent 源码归档: 请把 zz-agent-src.tgz 放到 /usr/share/zz/(make agent-src 生成),或配置 console.agent_source")
+			}
+			return "", "", "", fmt.Errorf("加载 agent 源码归档(console.agent_source): %w", err)
+		}
+		srv.log.Info("agent package source", "path", srcPath, "bytes", len(sourceTar))
+	}
+	pkg, err := srv.cfg.Signer.BuildAgentPackage(outDir, signer.AgentPackageOptions{
+		CloudID:   cloudID,
+		CapCIDRs:  cloud.CapCIDRs,
+		Image:     srv.cfg.AgentImage,
+		Tag:       tag,
+		SourceTar: sourceTar,
+	})
 	if err != nil {
 		return "", "", "", err
 	}
@@ -341,19 +365,12 @@ func (srv *Server) BuildAgentPackage(cloudID, tag, endpoint string, cidrs []stri
 		srv.tunnels.Apply(ctx, store.Agent{ID: agentID, CloudID: cloudID, Name: name, Endpoint: endpoint, CertFP: string(pkg.AgentCertFP)})
 	}
 	// 审计只由调用方记,这里不重复写。
-	srv.cfg.Notify.Info("package", "为云 "+cloudID+" 生成了 agent 安装物料(镜像 "+pkgImage(srv.cfg.AgentImage, tag)+")")
+	modeText := "镜像 " + pkg.ImageRef
+	if pkg.Mode == "source" {
+		modeText = "源码自建(" + pkg.ImageRef + ")"
+	}
+	srv.cfg.Notify.Info("package", "为云 "+cloudID+" 生成了 agent 安装物料("+modeText+")")
 	return token, pkg.ArchivePath, pkg.ManifestSHA, nil
-}
-
-// pkgImage 返回物料使用的完整镜像引用(与 signer 的回退规则一致)。
-func pkgImage(image, tag string) string {
-	if image == "" {
-		image = "registry.example/zz/zz-agent"
-	}
-	if tag == "" {
-		tag = buildinfo.Version
-	}
-	return image + ":" + tag
 }
 
 // serveClient 处理一条客户端连接:数据流 + 控制流 + 数据报。

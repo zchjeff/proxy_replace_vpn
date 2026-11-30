@@ -431,13 +431,13 @@ zz server admin package a --tag <tag> --endpoint 47.100.12.8:443 \
 
 CLI 只用于批量或没有浏览器时；**它不提供任何页面上没有的能力**（否则会出现「命令行能改白名单、页面不能」的认知分裂）。
 
-物料内容（解压即 docker compose 项目，共 6 件；**不含二进制、不含 install.sh**——镜像分发）：
+物料内容（解压即 docker compose 项目；**不含二进制、不含 install.sh**）。默认是镜像分发形态，共 6 件：
 
 ```
 zz-agent-a.tar.gz
 └── zz-agent-a/              # 解压即 compose 项目（tar 顶层目录）
     ├── compose.yaml          # image 写死 <registry>/zz-agent:<tag>；host 网络 + ./etc/zz 挂载 + restart: unless-stopped
-    ├── manifest.json         # agent_id / cloud / 证书指纹 / zz_tunnel_sha256 / 镜像引用 / 版本
+    ├── manifest.json         # agent_id / cloud / 证书指纹 / zz_tunnel_sha256 / mode / 镜像引用 / 版本
     └── etc/zz/
         ├── certs/agent.crt
         ├── certs/agent.key   # 0600，一次性
@@ -446,6 +446,16 @@ zz-agent-a.tar.gz
 ```
 
 镜像 `zz-agent:<tag>` 只含二进制与容器入口（无任何敏感物，可公开拉），由 `make build-agent-image && make push-agent-image` 发布；compose.yaml 里写死的镜像引用即物料的「版本」。
+
+目标机拉不到私有镜像仓库时，可改出**源码自建**形态（`console.agent_build: true` 或 CLI `--build`）：在 6 件之外多出
+
+```
+    ├── Dockerfile            # 多阶段：golang 构建 -tags agent → alpine 运行层
+    ├── .dockerignore         # 排除 etc/、var/、manifest.json：私钥不进构建上下文
+    └── src/                  # agent 所需源码子集（go.mod/go.sum + cmd/zz + internal/{agent,buildinfo,config,policy,proto,transport} + docker/agent/docker-entrypoint.sh）
+```
+
+`src/` 由 `make agent-src`（脚本 `scripts/build-agent-src.sh`）从 `go list -deps -tags agent` 的模块内包生成，**天然不含 signer / store / console 源码**（build tag 剔除，服务端专用文件也不随包下发）；服务端镜像把它内置在 `/usr/share/zz/agent-src.tgz`。此时 compose.yaml 用 `build: {context: .}` 现场构建、`manifest.json: mode=source`，目标机 `docker compose up -d --build` 即装机，不需要镜像仓库；首次构建需拉 golang/alpine 基础镜像，内网可用 `--build-arg ZZ_AGENT_GO_IMAGE=...` 覆盖。
 
 方向没变（仍是 ZZ 连 agent），变的只是**谁持有什么**：
 
@@ -489,19 +499,21 @@ ZZ 的隧道表、客户端的云标签都由登记表驱动，**加云不改代
 以 A 为例，Ubuntu 22.04 / Alibaba Cloud Linux 3 均可，1C1G 起，需已装 Docker 与 compose 插件。装机**纯手动，无 install.sh**：物料解压即 compose 项目，目标机三条命令：
 
 ```bash
-# 0.（仅首次）登录镜像仓库；安全组放行 443/tcp+udp（源仅 ZZ 出口 IP）
+# 0.（仅镜像分发）登录镜像仓库；安全组放行 443/tcp+udp（源仅 ZZ 出口 IP）
 docker login <registry>
 
 # 1. 传物料（管理机；下载链接一次性，过期自毁）
 curl -fL <一次性链接> -o zz-agent-a.tar.gz
 scp zz-agent-a.tar.gz root@A_IP:/opt/
 
-# 2. 起容器（目标机）
+# 2. 起容器（目标机；源码自建形态把最后一步换成 up -d --build）
 ssh root@A_IP 'tar xzf /opt/zz-agent-a.tar.gz -C /opt/ && cd /opt/zz-agent-a && docker compose up -d'
 
 # 3. 验证（容器 running = selfcheck 全绿；ZZ ≤15s 拨号命中即自动上线）
 ssh root@A_IP 'cd /opt/zz-agent-a && docker compose ps && docker compose logs -f zz-agent'
 ```
+
+源码自建形态**不需要第 0 步**：镜像在目标机由包内 `Dockerfile + src/` 构建（`docker compose up -d --build`），适合私有 registry 不可达的云。首次构建需要能拉 `golang:1.27-alpine` / `alpine:3.20`（或改 `build.args` 指向内网镜像）。
 
 容器入口（镜像内 `/usr/local/bin/zz-agent-entrypoint`）依次完成：校验 `/etc/zz/{certs/agent.crt, certs/agent.key, policy.yaml, cap.yaml}` 齐套 → `selfcheck`（试绑 443，未全绿容器退出）→ 前台 `agent run`。装好后**无需回控制台点任何按钮**：ZZ 下一轮拨号（≤15s，平拍不退避）命中即自动上线并推配置。
 
@@ -524,24 +536,25 @@ log:
   file: /var/lib/zz/agent.log
 ```
 
-包内 compose 物料（就位 `/opt/zz-agent` 后 `docker compose up -d --build`）：
+包内 compose 物料（就位 `/opt/zz-agent` 后 `docker compose up -d`；源码自建形态另有 `--build`）：
 
 ```yaml
-# compose.yaml（节选）—— host 网络直接占用宿主 443（tcp+udp），证书挂载宿主 /etc/zz
+# compose.yaml（节选）—— host 网络直接占用宿主 443（tcp+udp），证书/配置挂载包内 ./etc/zz
 name: zz-agent
 services:
   zz-agent:
-    build: { context: . }
-    image: zz-agent:local
+    # 镜像分发：image: <registry>/zz/zz-agent:<tag>
+    # 源码自建：build: { context: ., args: { ZZ_VERSION: "<tag>" } } + image: zz-agent:<cloud>
+    image: <registry>/zz/zz-agent:<tag>
     restart: unless-stopped
     network_mode: host
     volumes:
-      - /etc/zz:/etc/zz
-      - /var/lib/zz-agent:/var/lib/zz-agent
-      - /var/log/zz-agent:/var/log/zz-agent
+      - ./etc/zz:/etc/zz
+      - ./var/lib/zz-agent:/var/lib/zz-agent
+      - ./var/log/zz-agent:/var/log/zz-agent
 ```
 
-镜像（`docker/agent/Dockerfile`，基础镜像可 `ZZ_AGENT_BASE_IMAGE` 覆盖）烧进 `zz-agent` 与容器入口 `/usr/local/bin/zz-agent-entrypoint`，不含任何敏感物。入口脚本校验 `/etc/zz` 齐套（证书/policy/cap 由物料 compose 挂载 `./etc/zz:/etc/zz` 注入），再 `zz-agent agent selfcheck --config /etc/zz/policy.yaml`（此时候旧容器已被 compose 替换、443 空闲），全绿才 `exec zz-agent agent run`。
+镜像（`docker/agent/Dockerfile`，基础镜像可 `ZZ_AGENT_BASE_IMAGE` 覆盖）烧进 `zz-agent` 与容器入口 `/usr/local/bin/zz-agent-entrypoint`，不含任何敏感物。源码自建形态则由包内 `Dockerfile` 从 `src/` 用 `-tags agent` 构建同样的运行层。入口脚本校验 `/etc/zz` 齐套（证书/policy/cap 由物料 compose 挂载 `./etc/zz:/etc/zz` 注入），再 `zz-agent agent selfcheck --config /etc/zz/policy.yaml`（此时候旧容器已被 compose 替换、443 空闲），全绿才 `exec zz-agent agent run`。
 
 ```bash
 # 3. 确认容器与隧道，剩下的交给 ZZ 自己发现
@@ -553,7 +566,7 @@ docker compose logs -f zz-agent               # 等到 control channel ready
 4. **ZZ 侧什么都不用做**：这条 agent 在出物料时就已经以 `pending` 登记在 S9；拨号命中后自动变「已连接」，并主动下发当前配置（`version` 可能已 > 1），agent 验签回 ACK
 5. **第一条通道验收**：S4 新建 `a-prod-mysql-ro` → 下发 → agent 日志出现 `hot reload` → 本机 `mysql -h 127.0.0.1 -P 13306` 连通
 
-B 侧只换物料：`zz server admin package b --endpoint B_IP:443`，装机命令一模一样。
+B 侧只换物料：`zz server admin package b --endpoint B_IP:443`（源码自建加 `--build`），装机命令一模一样。
 
 ### 上线发现与心跳
 
@@ -593,12 +606,13 @@ B 侧只换物料：`zz server admin package b --endpoint B_IP:443`，装机命�
 ### 升级与回滚
 
 ```bash
-# 1. 管理机：先发布新镜像（tag 用新版本号）
+# 1. 管理机：先发布新镜像（tag 用新版本号；源码自建形态跳过这一步）
 make build-agent-image VERSION=<新> && make push-agent-image
-# 2. 控制台：同一表单换 tag 出新物料 → scp 到目标机
+# 2. 控制台：同一表单换 tag/版本号出新物料 → scp 到目标机
 # 3. 目标机：覆盖解压 + 滚动替换（上机改过 cap 的先备份 etc/zz/cap.yaml）
 tar xzf /opt/zz-agent-a.tar.gz -C /opt/
 cd /opt/zz-agent-a && docker compose pull && docker compose up -d
+#   源码自建形态改为：docker compose up -d --build（覆盖解压后现场重建）
 # compose 滚动替换（先停旧容器再启新，期间通道短暂中断）
 ```
 

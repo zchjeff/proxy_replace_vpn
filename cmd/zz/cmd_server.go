@@ -37,9 +37,11 @@ type ServerConfig struct {
 		File  string `yaml:"file"`
 	} `yaml:"log"`
 	Console struct {
-		Listen     string `yaml:"listen"`      // 如 127.0.0.1:7001;空 = 不启控制台
-		PackageDir string `yaml:"package_dir"` // 安装物料生成目录
-		AgentImage string `yaml:"agent_image"` // agent 镜像仓库,如 registry.example/zz/zz-agent;空 = registry.example 占位
+		Listen      string `yaml:"listen"`       // 如 127.0.0.1:7001;空 = 不启控制台
+		PackageDir  string `yaml:"package_dir"`  // 安装物料生成目录
+		AgentImage  string `yaml:"agent_image"`  // agent 镜像仓库,如 registry.example/zz/zz-agent;空 = registry.example 占位
+		AgentBuild  bool   `yaml:"agent_build"`  // 出源码自建物料(包内带 Dockerfile 与源码子集,无需镜像仓库)
+		AgentSource string `yaml:"agent_source"` // 源码归档路径;空 = /usr/share/zz/agent-src.tgz 或可执行文件同目录
 	} `yaml:"console"`
 	Notify struct {
 		Webhook string `yaml:"webhook"` // 企业微信机器人 webhook;空 = 不告警
@@ -66,9 +68,10 @@ const serverUsage = `用法: zz server <子命令> [参数]
     grant <group> <channel_id>               组授权
     set-policy <cloud> --cidrs a,b --ports 1,2   云级 allowed 白名单
     rebuild <cloud>                          构建+保存签名配置(running server 会推)
-    package <cloud> [--endpoint 1.2.3.4:443] [--tag v] [--out DIR]
+    package <cloud> [--endpoint 1.2.3.4:443] [--tag v] [--out DIR] [--build]
                                              生成 agent 安装物料(一次性 token 只显示一次;
-                                             镜像 tag 空 = 当前 agent 版本)
+                                             镜像 tag 空 = 当前 agent 版本;--build 出源码
+                                             自建物料,目标机 up -d --build)
 `
 
 func cmdServer(args []string) error {
@@ -221,7 +224,9 @@ func serverRun(args []string) error {
 			Listen:     cfg.Console.Listen,
 			PackageDir: cfg.Console.PackageDir,
 		},
-		AgentImage: cfg.Console.AgentImage,
+		AgentImage:  cfg.Console.AgentImage,
+		AgentBuild:  cfg.Console.AgentBuild,
+		AgentSource: cfg.Console.AgentSource,
 	})
 	if err != nil {
 		return err
@@ -483,16 +488,19 @@ func serverAdmin(args []string) error {
 		tag := flagString(rest, "--tag", "")
 		out := flagString(rest, "--out", "")
 		endpoint := flagString(rest, "--endpoint", "")
+		build := flagBool(rest, "--build", cfg.Console.AgentBuild)
 		if out == "" {
 			out = cfg.DataDir + "/packages/" + time.Now().Format("20060102-150405") + "-" + cloud
 		}
-		// 镜像引用:仓库取配置(空 = 占位),tag 空 = 当前 agent 版本。
-		image := cfg.Console.AgentImage
-		if image == "" {
-			image = "registry.example/zz/zz-agent"
-		}
 		if tag == "" {
 			tag = buildinfo.Version
+		}
+		var sourceTar []byte
+		if build {
+			sourceTar, _, err = signer.LoadAgentSource(cfg.Console.AgentSource)
+			if err != nil {
+				return fmt.Errorf("源码自建物料需要 agent 源码归档(先 make agent-src): %w", err)
+			}
 		}
 		// cap 取自云登记表(ListClouds),预填进物料 cap.yaml
 		var capCIDRs []string
@@ -525,7 +533,13 @@ func serverAdmin(args []string) error {
 				_ = os.Remove(p)
 			}
 		}
-		pkg, err := sg.BuildAgentPackage(out, cloud, capCIDRs, image, tag)
+		pkg, err := sg.BuildAgentPackage(out, signer.AgentPackageOptions{
+			CloudID:   cloud,
+			CapCIDRs:  capCIDRs,
+			Image:     cfg.Console.AgentImage,
+			Tag:       tag,
+			SourceTar: sourceTar,
+		})
 		if err != nil {
 			return err
 		}
@@ -541,8 +555,12 @@ func serverAdmin(args []string) error {
 		if err := st.SavePackage(ctx, agentID, tokenHash, pkg.ArchivePath, pkg.ManifestSHA, time.Now().Add(24*time.Hour).Unix()); err != nil {
 			return err
 		}
-		fmt.Printf("安装物料: %s\n镜像: %s:%s\nagent_id: %s\nagent 证书指纹:\n  %s\n一次性下载 token(只显示一次,24h 内有效):\n  %s\n",
-			pkg.ArchivePath, image, tag, pkg.AgentID, pkg.AgentCertFP.Colons(), token)
+		modeText := "镜像 " + pkg.ImageRef
+		if pkg.Mode == "source" {
+			modeText = "源码自建(目标机 docker compose up -d --build;本地镜像 " + pkg.ImageRef + ")"
+		}
+		fmt.Printf("安装物料: %s\n形态: %s\nagent_id: %s\nagent 证书指纹:\n  %s\n一次性下载 token(只显示一次,24h 内有效):\n  %s\n",
+			pkg.ArchivePath, modeText, pkg.AgentID, pkg.AgentCertFP.Colons(), token)
 		fmt.Println("注意: 运行中的 server 不会自动加载本命令修改的 endpoint/指纹;请重启 server,或改用控制台出物料。")
 	default:
 		fmt.Fprintf(os.Stderr, "zz server admin: 未知子命令 %q\n\n", cmd)
@@ -573,6 +591,23 @@ func flagString(args []string, name, def string) string {
 		}
 		if strings.HasPrefix(a, name+"=") {
 			return strings.TrimPrefix(a, name+"=")
+		}
+	}
+	return def
+}
+
+func flagBool(args []string, name string, def bool) bool {
+	for i, a := range args {
+		if a == name {
+			// --build=false 形式
+			if i+1 < len(args) && (args[i+1] == "false" || args[i+1] == "0") {
+				return false
+			}
+			return true
+		}
+		if strings.HasPrefix(a, name+"=") {
+			v := strings.TrimPrefix(a, name+"=")
+			return v != "false" && v != "0"
 		}
 	}
 	return def

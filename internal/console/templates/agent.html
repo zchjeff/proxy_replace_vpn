@@ -194,13 +194,13 @@
 <div class="grid side">
   <div>
     <div class="card" id="package">
-      <div class="card-h"><h2>安装与升级</h2><span class="chip info">镜像分发</span></div>
+      <div class="card-h"><h2>安装与升级</h2>{{if .AgentBuild}}<span class="chip warning">源码自建</span>{{else}}<span class="chip info">镜像分发</span>{{end}}</div>
       <div class="kv" style="margin-bottom:12px">
         <div class="k">agent_id</div><div class="mono">{{.AgentID}}(系统派生)</div>
-        <div class="k">镜像仓库</div><div class="mono" style="word-break:break-all">{{.Image}}</div>
+        <div class="k">镜像</div>{{if .AgentBuild}}<div class="mono">zz-agent:{{.Cloud.ID}}(目标机 src/ 现场构建,无需镜像仓库)</div>{{else}}<div class="mono" style="word-break:break-all">{{.Image}}</div>{{end}}
       </div>
       <form method="post" action="/agent/{{.Cloud.ID}}/package">
-        <div class="field"><label>镜像 tag(默认 = 当前 agent 版本;升级填新 tag)</label><input type="text" name="tag" value="{{.AgentVersion}}" placeholder="{{.AgentVersion}}"></div>
+        {{if .AgentBuild}}<div class="field"><label>版本号(写入二进制;升级填新版本)</label><input type="text" name="tag" value="{{.AgentVersion}}" placeholder="{{.AgentVersion}}"></div>{{else}}<div class="field"><label>镜像 tag(默认 = 当前 agent 版本;升级填新 tag)</label><input type="text" name="tag" value="{{.AgentVersion}}" placeholder="{{.AgentVersion}}"></div>{{end}}
         <div class="field"><label>endpoint(ZZ 拨号用公网 IP:port)</label>
           <div class="row"><input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443" required style="flex:1"><button class="btn" type="submit" formaction="/agent/{{.Cloud.ID}}/probe">探测可达</button></div>
         </div>
@@ -209,12 +209,16 @@
         <div class="field"><label>接收人(留痕用)</label><input type="text" name="recipient" placeholder="如 ops-liu"></div>
         <button class="btn primary" type="submit">生成安装物料</button>
       </form>
-      <p class="footer">装机前置(仅首次):目标机已装 Docker + compose 插件;<span class="mono">docker login</span> 镜像仓库一次;安全组放行 443/tcp+udp。</p>
+      <p class="footer">装机前置(仅首次):目标机已装 Docker + compose 插件;{{if .AgentBuild}}首次构建需拉 golang/alpine 基础镜像(内网可用 <span class="mono">--build-arg ZZ_AGENT_GO_IMAGE=...</span> 指定);{{else}}<span class="mono">docker login</span> 镜像仓库一次;{{end}}安全组放行 443/tcp+udp。</p>
 
       {{if .Pkg}}
       <div class="notice">
-        <b>一次性下载(24 小时有效,下载一次即失效)</b><br>
-        <a class="mono" href="{{.Pkg.Link}}">{{.Pkg.Link}}</a>
+        <b>一次性下载(24 小时有效,下载一次即失效)</b>
+        <div class="row" style="margin:8px 0 6px">
+          <a class="btn primary" href="{{.Pkg.Link}}" download>下载物料包</a>
+          <span class="hint">点击即开始下载;下载一次后链接立即失效</span>
+        </div>
+        <div class="mono" style="word-break:break-all">{{.Pkg.Link}}</div>
       </div>
       <div class="kv">
         <div class="k">agent_id</div><div class="mono">{{.Pkg.AgentID}}</div>
@@ -226,19 +230,24 @@
       <p class="hint">1) 传物料(管理机)</p>
       <div class="copyline"><code id="cmd1">curl -fL {{.Pkg.Link}} -o zz-agent-{{.Cloud.ID}}.tgz && scp zz-agent-{{.Cloud.ID}}.tgz root@&lt;agent-host&gt;:/opt/</code><button class="btn sm" type="button" data-copy="cmd1">复制</button></div>
       <p class="hint">2) 起容器(目标机)</p>
-      <div class="copyline"><code id="cmd2">tar xzf /opt/zz-agent-{{.Cloud.ID}}.tgz -C /opt/ && cd /opt/zz-agent-{{.Cloud.ID}} && docker compose up -d</code><button class="btn sm" type="button" data-copy="cmd2">复制</button></div>
+      <div class="copyline"><code id="cmd2">tar xzf /opt/zz-agent-{{.Cloud.ID}}.tgz -C /opt/ && cd /opt/zz-agent-{{.Cloud.ID}} && docker compose up -d{{if .AgentBuild}} --build{{end}}</code><button class="btn sm" type="button" data-copy="cmd2">复制</button></div>
       <p class="hint">3) 验证(容器 running = selfcheck 全绿)</p>
       <div class="copyline"><code id="cmd3">docker compose ps && docker compose logs -f zz-agent</code><button class="btn sm" type="button" data-copy="cmd3">复制</button></div>
-      <p class="footer">装好后无需回控制台点任何按钮:ZZ 下一轮拨号(≤15s)命中即自动上线并推配置。物料解压即 compose 项目(证书 / policy / cap / compose.yaml);私钥打包后即毁,归档下载一次即删。</p>
+      <p class="footer">装好后无需回控制台点任何按钮:ZZ 下一轮拨号(≤15s)命中即自动上线并推配置。物料解压即 compose 项目(证书 / policy / cap / compose.yaml{{if .AgentBuild}} / Dockerfile / src 源码子集{{end}});私钥打包后即毁,归档下载一次即删。</p>
       {{end}}
 
       <h3>升级 / 重装</h3>
-      <pre style="white-space:pre-wrap;word-break:break-all"># 管理机:先发布新镜像
+      {{if .AgentBuild}}<pre style="white-space:pre-wrap;word-break:break-all"># 源码自建:无需发布镜像(基础镜像与依赖按 src/ 现场构建)
+# 控制台:本表单换版本号 → 生成新物料 → scp
+# 目标机:覆盖解压 + 重建替换
+tar xzf /opt/zz-agent-{{.Cloud.ID}}.tgz -C /opt/
+cd /opt/zz-agent-{{.Cloud.ID}} && docker compose up -d --build</pre>
+      {{else}}<pre style="white-space:pre-wrap;word-break:break-all"># 管理机:先发布新镜像
 make build-agent-image VERSION=&lt;新&gt; && make push-agent-image
 # 控制台:本表单换 tag → 生成新物料 → scp
 # 目标机:覆盖解压 + 滚动替换
 tar xzf /opt/zz-agent-{{.Cloud.ID}}.tgz -C /opt/
-cd /opt/zz-agent-{{.Cloud.ID}} && docker compose pull && docker compose up -d</pre>
+cd /opt/zz-agent-{{.Cloud.ID}} && docker compose pull && docker compose up -d</pre>{{end}}
       <p class="footer">上机改过 cap 的,覆盖解压前先备份 <span class="mono">etc/zz/cap.yaml</span>;compose 滚动替换,通道短暂中断,建议低峰。</p>
     </div>
   </div>

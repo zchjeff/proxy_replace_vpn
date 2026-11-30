@@ -185,27 +185,57 @@ type AgentPackage struct {
 	ManifestSHA  string // manifest.json 的 sha256(交付校验)
 	Token        string // 一次性下载 token(只在此处可见)
 	AgentID      string // zz-<cloud>-01
+	Mode         string // "image"(镜像分发) 或 "source"(目标机源码自建)
+	ImageRef     string // 镜像模式为完整镜像引用;源码模式为本地镜像名 zz-agent:<cloud>
 	AgentCertFP  transport.Pin
 	CertNotAfter time.Time // agent 证书到期时间(S9 展示/轮换)
 }
 
-// BuildAgentPackage 为云上 agent 生成一次性安装物料(镜像分发模型):
+// AgentPackageOptions 是生成安装物料的入参。
+type AgentPackageOptions struct {
+	CloudID  string
+	CapCIDRs []string
+	Image    string // 镜像仓库;SourceTar 为空时使用(空则 registry.example 占位)
+	Tag      string // 镜像 tag / 源码构建写入的版本;空则当前版本
+	// SourceTar 非空表示源码自建物料:归档解到包内 src/,并额外写
+	// Dockerfile 与 .dockerignore,compose.yaml 用 build: 现场构建镜像。
+	SourceTar []byte
+}
+
+// BuildAgentPackage 为云上 agent 生成一次性安装物料:
 // 物料解压即 docker compose 项目 zz-agent-<cloud>/{compose.yaml,
 // manifest.json, etc/zz/{certs/{agent.crt,agent.key},policy.yaml,
-// cap.yaml}},不含二进制与安装脚本——镜像 <image>:<tag> 由
-// make build-agent-image / push-agent-image 预先发布,目标机
-// docker compose up -d 即装机。agent 证书对只在物料内出现,ZZ 侧
-// 打包后即删私钥文件。capCIDRs 来自云登记表,预填进物料 cap.yaml
-// (装机后只能上机改)。listen 恒为 0.0.0.0:443(host 网络)。
-func (s *Signer) BuildAgentPackage(outDir, cloudID string, capCIDRs []string, image, tag string) (*AgentPackage, error) {
-	if image == "" {
-		// 未配置镜像仓库时的占位(部署方应在 server.yaml 配置真实地址)。
-		image = "registry.example/zz/zz-agent"
-	}
+// cap.yaml}},不含二进制与安装脚本。
+//
+// 两种形态:
+//   - 镜像分发(SourceTar 为空):compose.yaml 写死 <image>:<tag>,由
+//     make build-agent-image / push-agent-image 预先发布,目标机
+//     docker compose up -d 即装机;
+//   - 源码自建(SourceTar 非空):包内另有 Dockerfile/.dockerignore/src/
+//     (仅 agent 所需源码子集,不含 signer/store/console),目标机
+//     docker compose up -d --build 现场构建,无需镜像仓库。
+//
+// agent 证书对只在物料内出现,ZZ 侧打包后即删私钥文件。capCIDRs 来自
+// 云登记表,预填进物料 cap.yaml(装机后只能上机改)。
+// listen 恒为 0.0.0.0:443(host 网络)。
+func (s *Signer) BuildAgentPackage(outDir string, opt AgentPackageOptions) (*AgentPackage, error) {
+	cloudID := opt.CloudID
+	tag := opt.Tag
 	if tag == "" {
 		tag = buildinfo.Version
 	}
-	imageRef := image + ":" + tag
+	sourceMode := len(opt.SourceTar) > 0
+	imageRef := "zz-agent:" + cloudID // 源码模式的本地镜像名
+	mode := "source"
+	if !sourceMode {
+		mode = "image"
+		image := opt.Image
+		if image == "" {
+			// 未配置镜像仓库时的占位(部署方应在 server.yaml 配置真实地址)。
+			image = "registry.example/zz/zz-agent"
+		}
+		imageRef = image + ":" + tag
+	}
 	root := filepath.Join(outDir, "zz-agent-"+cloudID)
 	if err := os.MkdirAll(filepath.Join(root, "etc", "zz", "certs"), 0o700); err != nil {
 		return nil, err
@@ -246,17 +276,30 @@ cap: /etc/zz/cap.yaml
 	capYAML.WriteString("# 本云 VPC 网段 cap(来自 ZZ 云登记表,装机后只能上机改)\n")
 	capYAML.WriteString("# 调整: 编辑本文件,或 docker compose exec zz-agent zz-agent agent cap set 10.0.0.0/8,172.16.0.0/12\n")
 	capYAML.WriteString("cap_cidrs:\n")
-	for _, cidr := range capCIDRs {
+	for _, cidr := range opt.CapCIDRs {
 		capYAML.WriteString("  - " + cidr + "\n")
 	}
-	if len(capCIDRs) == 0 {
+	if len(opt.CapCIDRs) == 0 {
 		capYAML.WriteString("  - 10.0.0.0/8\n")
 	}
 	if err := writeFileStr(filepath.Join(root, "etc/zz/cap.yaml"), capYAML.String(), 0o600); err != nil {
 		return nil, err
 	}
-	// compose.yaml:镜像写死完整引用(解压即 compose 项目)
-	if err := writeFileStr(filepath.Join(root, "compose.yaml"), agentCompose(cloudID, imageRef), 0o644); err != nil {
+	// compose.yaml + 源码形态的构建文件
+	compose := agentCompose(cloudID, imageRef)
+	if sourceMode {
+		if err := writeSourceTree(root, opt.SourceTar); err != nil {
+			return nil, fmt.Errorf("signer: 展开源码归档: %w", err)
+		}
+		if err := writeFileStr(filepath.Join(root, "Dockerfile"), agentBuildDockerfile, 0o644); err != nil {
+			return nil, err
+		}
+		if err := writeFileStr(filepath.Join(root, ".dockerignore"), agentDockerignore, 0o644); err != nil {
+			return nil, err
+		}
+		compose = agentComposeBuild(cloudID, tag)
+	}
+	if err := writeFileStr(filepath.Join(root, "compose.yaml"), compose, 0o644); err != nil {
 		return nil, err
 	}
 
@@ -266,9 +309,13 @@ cap: /etc/zz/cap.yaml
 		"agent_id":         agentID,
 		"cert_fp":          transport.Fingerprint(der).String(),
 		"zz_tunnel_sha256": s.TunnelPin().String(),
+		"mode":             mode,
 		"image":            imageRef,
-		"version":          buildinfo.Version,
+		"version":          tag,
 		"created_at":       time.Now().UTC().Format(time.RFC3339),
+	}
+	if sourceMode {
+		manifest["source_sha256"] = config.SumHex(opt.SourceTar)
 	}
 	manifestJSON, _ := json.MarshalIndent(manifest, "", "  ")
 	if err := os.WriteFile(filepath.Join(root, "manifest.json"), manifestJSON, 0o644); err != nil {
@@ -290,6 +337,8 @@ cap: /etc/zz/cap.yaml
 		ArchivePath:  archive,
 		ManifestSHA:  config.SumHex(manifestJSON),
 		AgentID:      agentID,
+		Mode:         mode,
+		ImageRef:     imageRef,
 		AgentCertFP:  transport.Fingerprint(cert.Certificate[0]),
 		CertNotAfter: cert.Leaf.NotAfter,
 	}, nil

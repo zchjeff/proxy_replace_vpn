@@ -43,7 +43,9 @@
 #
 # 端口:
 #   7000/tcp + 7000/udp  客户端接入网关(QUIC 走 UDP,TCP 回退,必须两条都映射)
-#   7001/tcp             控制台;此处只绑宿主 127.0.0.1,配合 SSH 隧道或内网反向代理使用
+#   7001/tcp             控制台;默认只绑宿主 127.0.0.1(SSH 隧道/反代访问)。
+#                        局域网直连:ZZ_CONSOLE_BIND=0.0.0.0(或该机内网 IP)启动,
+#                        并确保 server.yaml 的 console.listen 是 0.0.0.0:7001。
 #
 # 若部署机是 Linux 且希望免端口映射,可改用 network_mode: host(参见
 # deploy/compose.server.yaml),此时把下面 ports: 整段删掉,console.listen 用 127.0.0.1:7001。
@@ -74,8 +76,10 @@ services:
       # 客户端接入网关:UDP(QUIC)+ TCP 同端口双栈
       - "0.0.0.0:7000:7000/tcp"
       - "0.0.0.0:7000:7000/udp"
-      # 控制台:仅宿主回环,避免直接暴露公网
-      - "127.0.0.1:7001:7001/tcp"
+      # 控制台:默认仅宿主回环(安全)。要让局域网其它机器访问,用 ZZ_CONSOLE_BIND 覆盖:
+      #   ZZ_CONSOLE_BIND=0.0.0.0           或      ZZ_CONSOLE_BIND=192.168.5.40
+      # 同时 server.yaml 的 console.listen 必须为 0.0.0.0:7001(不能是 127.0.0.1)。
+      - "${ZZ_CONSOLE_BIND:-127.0.0.1}:7001:7001/tcp"
     volumes:
       # 配置外挂:server.yaml 与 keys/ 落宿主,重建容器不丢签名密钥
       - ${ZZ_HOME:-./data}/etc:/etc/zz

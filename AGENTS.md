@@ -59,5 +59,5 @@ make docker-up / docker-logs / docker-down
 ## 部署与 CLI gotcha
 
 - 服务端部署用 `deploy/compose.server.yaml`(host 网络);`zz server init` 输出的 TunnelPin / ConfigPubHex 只打印一次;**init 生成的 yaml 没有 console 段**,须手工补 `console.listen`。
-- agent 装机是**镜像分发**：镜像 `docker/agent/{Dockerfile,docker-entrypoint.sh}` + `make build-agent-image / push-agent-image` 发布；安装物料 = 解压即 compose 项目（`etc/zz` + `compose.yaml` + `manifest.json`），无 install.sh；控制台不提供 SSH 到目标机的装机能力。
+- agent 装机优先**镜像分发**：镜像 `docker/agent/{Dockerfile,docker-entrypoint.sh}` + `make build-agent-image / push-agent-image` 发布；安装物料 = 解压即 compose 项目（`etc/zz` + `compose.yaml` + `manifest.json`），无 install.sh；控制台不提供 SSH 到目标机的装机能力。私有 registry 不可达时可开 `console.agent_build: true`（或 CLI `--build`）出**源码自建**物料：额外带 `Dockerfile`/`.dockerignore`/`src/`（仅 `-tags agent` 依赖的源码子集，不含 signer/store/console），目标机 `docker compose up -d --build` 现场构建。
 - CLI `zz server admin` 的 flag 必须放在子命令**前面**;没有 del-* 删除命令,误建只能走控制台——能走控制台就别走 CLI。
