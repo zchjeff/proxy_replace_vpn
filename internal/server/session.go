@@ -48,9 +48,10 @@ type clientSession struct {
 	id   uint64
 	conn transport.Conn
 
-	mu   sync.Mutex
-	user *store.User
-	udp  map[uint32]*udpRoute
+	mu      sync.Mutex
+	user    *store.User
+	revoked bool
+	udp     map[uint32]*udpRoute
 
 	ctrlMu    sync.Mutex
 	ctrl      transport.Stream
@@ -169,6 +170,9 @@ func (sess *clientSession) dropUDP() {
 func (sess *clientSession) currentUser() *store.User {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
+	if sess.revoked {
+		return nil
+	}
 	return sess.user
 }
 
@@ -222,7 +226,11 @@ func (sess *clientSession) isListening(channelID string) (known, listening bool)
 
 // channelViews 组装该用户的通道卡视图(只暴露本地端口语义需要的信息)。
 func (sess *clientSession) channelViews(ctx context.Context) []proto.ChannelView {
-	chs, err := sess.srv.st.ListChannelsForUser(ctx, sess.currentUser().ID)
+	u := sess.currentUser()
+	if u == nil {
+		return nil
+	}
+	chs, err := sess.srv.st.ListChannelsForUser(ctx, u.ID)
 	if err != nil {
 		return nil
 	}
@@ -308,6 +316,18 @@ func (sess *clientSession) handleControl(ctx context.Context, s transport.Stream
 	}
 }
 
+// 在会话锁内再次读取状态,与管理员禁用后扫描在线连接互斥。
+func (sess *clientSession) bindActiveUser(ctx context.Context, u *store.User) bool {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	current, err := sess.srv.st.UserByID(ctx, u.ID)
+	if sess.revoked || err != nil || current == nil || current.Status != "active" {
+		return false
+	}
+	sess.user = current
+	return true
+}
+
 func (sess *clientSession) handleAuthPassword(ctx context.Context, s transport.Stream, env *proto.Envelope) {
 	var req proto.AuthPasswordReq
 	if err := env.Decode(&req); err != nil {
@@ -338,9 +358,10 @@ func (sess *clientSession) handleAuthPassword(ctx context.Context, s transport.S
 	_ = sess.srv.st.SaveToken(ctx, u.ID, "refresh", refreshHash, now.Add(tokenRefreshTTL).Unix())
 	_ = sess.srv.st.Log(ctx, u.Name, "login", "password", sess.conn.RemoteAddr().String())
 
-	sess.mu.Lock()
-	sess.user = u
-	sess.mu.Unlock()
+	if !sess.bindActiveUser(ctx, u) {
+		sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{Code: proto.E1003})
+		return
+	}
 	certCount, _ := sess.srv.st.CountClientCerts(ctx, u.ID)
 
 	sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{
@@ -372,9 +393,10 @@ func (sess *clientSession) handleAuthToken(ctx context.Context, s transport.Stre
 		sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{OK: false, Code: proto.E1003})
 		return
 	}
-	sess.mu.Lock()
-	sess.user = u
-	sess.mu.Unlock()
+	if !sess.bindActiveUser(ctx, u) {
+		sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{Code: proto.E1003})
+		return
+	}
 	certCount, _ := sess.srv.st.CountClientCerts(ctx, u.ID)
 	sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{
 		OK:         true,
@@ -640,8 +662,9 @@ func (sess *clientSession) pumpDatagrams(ctx context.Context) {
 		}
 		sess.mu.Lock()
 		r := sess.udp[sid]
+		revoked := sess.revoked
 		sess.mu.Unlock()
-		if r == nil {
+		if r == nil || revoked {
 			continue
 		}
 		if frame := proto.EncodeDatagram(nil, r.agentSid, payload); frame != nil {

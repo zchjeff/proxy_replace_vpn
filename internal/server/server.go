@@ -369,12 +369,14 @@ func (srv *Server) serveClient(ctx context.Context, conn transport.Conn) {
 	srv.sessions[sess.id] = sess
 	srv.sessMu.Unlock()
 
+	var handlers sync.WaitGroup
 	defer func() {
+		conn.Close()
+		handlers.Wait()
 		srv.sessMu.Lock()
 		delete(srv.sessions, sess.id)
 		srv.sessMu.Unlock()
 		sess.dropUDP()
-		conn.Close()
 	}()
 
 	go sess.pumpDatagrams(ctx)
@@ -389,7 +391,7 @@ func (srv *Server) serveClient(ctx context.Context, conn transport.Conn) {
 		}
 		switch role {
 		case proto.RoleControl:
-			go sess.serveControl(ctx, s)
+			handlers.Go(func() { sess.serveControl(ctx, s) })
 		case proto.RoleData:
 			go sess.serveData(ctx, s)
 		default:
@@ -498,6 +500,22 @@ func (srv *Server) KickUserChannel(userID int64, channelID, reason string) int {
 
 // KickUser 断开某用户的全部会话(禁用账号/吊销设备)。
 func (srv *Server) KickUser(userID int64, reason string) int {
+	srv.sessMu.Lock()
+	var sessions []*clientSession
+	for _, sess := range srv.sessions {
+		sess.mu.Lock()
+		if sess.user != nil && sess.user.ID == userID && !sess.revoked {
+			sess.revoked = true
+			sessions = append(sessions, sess)
+		}
+		sess.mu.Unlock()
+	}
+	srv.sessMu.Unlock()
+	for _, sess := range sessions {
+		// 给控制帧留出送达时间。即使客户端忽略通知,服务端也会结束传输。
+		time.AfterFunc(time.Second, func() { sess.conn.Close() })
+		go sess.pushControl(proto.TypeForceLogout, proto.ForceLogout{Msg: reason})
+	}
 	return srv.kickWhere(reason, func(ls *liveSession) bool { return ls.userID == userID })
 }
 
