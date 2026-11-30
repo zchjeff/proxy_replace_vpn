@@ -4,6 +4,17 @@
 # 服务端与 agent 都是 CGO_ENABLED=0 的静态 Go 程序,运行层只留 Alpine。
 FROM golang:1.27-alpine AS build
 
+# 国内网络:go mod download 默认走 proxy.golang.org 会被墙。默认改用国内镜像源;
+# 海外/可直连官方源时用 build-arg 覆盖:
+#   docker compose build --build-arg GOPROXY=https://proxy.golang.org,direct \
+#                        --build-arg GOSUMDB=sum.golang.org
+# GOTOOLCHAIN=local 防止 go 再联网下载 toolchain(go.mod 要求 1.27.4,基础镜像已满足)。
+ARG GOPROXY=https://goproxy.cn,direct
+ARG GOSUMDB=sum.golang.google.cn
+ENV GOPROXY=${GOPROXY} \
+    GOSUMDB=${GOSUMDB} \
+    GOTOOLCHAIN=local
+
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -16,7 +27,13 @@ RUN CGO_ENABLED=0 go build -trimpath -tags agent -o /out/zz-agent ./cmd/zz \
 
 FROM alpine:3.20
 
-RUN apk add --no-cache ca-certificates tzdata sqlite \
+# 国内网络:apk 默认源 dl-cdn.alpinelinux.org 慢,换成阿里云镜像。
+# 传 --build-arg APK_MIRROR= 可关闭(留空则不改源)。
+ARG APK_MIRROR=mirrors.aliyun.com
+RUN if [ -n "$APK_MIRROR" ]; then \
+      sed -i "s#dl-cdn.alpinelinux.org#${APK_MIRROR}#g" /etc/apk/repositories; \
+    fi \
+ && apk add --no-cache ca-certificates tzdata sqlite \
  && addgroup -S zz 2>/dev/null || true \
  && adduser -S -G zz zz 2>/dev/null || true
 

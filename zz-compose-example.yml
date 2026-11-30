@@ -10,6 +10,14 @@
 #   ${ZZ_HOME}/lib  -> /var/lib/zz 数据库: zz.db(及自动备份 backup-*.db、packages/)
 #   ${ZZ_HOME}/log  -> /var/log/zz 日志(server.yaml 里 log.file 指向此处;留空则走 stdout)
 #
+# ── 构建镜像(本地 build,非拉仓库镜像;文件内 build: context=. 指向本仓库) ──
+#   # 在线机(能拉 golang/alpine 基础镜像):直接构建,tag = zz-server:local
+#   docker compose -f zz-compose-example.yml build
+#   # 离线机(Docker Hub 不可达):先在开发机交叉编译,再用 Dockerfile.local 构建
+#   make docker-local-bin DOCKER_GOARCH=amd64
+#   ZZ_DOCKERFILE=Dockerfile.local docker compose -f zz-compose-example.yml build
+#   # 说明:下面的 run / up 若发现镜像不存在也会自动 build;up -d --build 可强制重建。
+#
 # ── 首次初始化(一次性,输出的 TunnelPin / ConfigPubHex 只打印一次,立即抄存) ──
 #   mkdir -p data/etc data/lib data/log
 #   docker compose -f zz-compose-example.yml run --rm zz-server \
@@ -50,6 +58,11 @@ x-zz-server: &zz-server
   build:
     context: .
     dockerfile: ${ZZ_DOCKERFILE:-Dockerfile}
+    # 国内网络:默认走 goproxy.cn,避免 go mod download 卡在 proxy.golang.org。
+    # 海外或能直连官方源时用 GOPROXY=https://proxy.golang.org,direct 覆盖。
+    args:
+      GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
+      GOSUMDB: ${GOSUMDB:-sum.golang.google.cn}
 
 services:
   zz-server:
