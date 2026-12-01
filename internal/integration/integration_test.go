@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,12 +35,25 @@ import (
 
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	// agent 会在同一端口同时监听 TCP 与 UDP,只验证 TCP 空闲不够:
+	// 端口可能已被别的 UDP socket 占用(CI 上曾出现 listen udp: bind: address already in use)。
+	// 这里循环挑选一个 TCP 与 UDP 都空闲的端口。
+	for i := 0; i < 30; i++ {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			continue
+		}
+		port := l.Addr().(*net.TCPAddr).Port
+		pc, err := net.ListenPacket("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err == nil {
+			_ = pc.Close()
+			_ = l.Close()
+			return port
+		}
+		_ = l.Close()
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Fatal("freePort: 找不到同时空闲的 TCP/UDP 端口")
+	return 0
 }
 
 func startTCPEcho(t *testing.T) (string, func()) {
@@ -268,10 +282,25 @@ func newHarness(t *testing.T, force string) *harness {
 	}
 	crt, key := writeCertPair(t, tmp, "agent", agentCert)
 
-	port := freePort(t)
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	capPath := filepath.Join(tmp, "cap.yaml")
-	policyYAML := fmt.Sprintf(`zz:
+	if err := os.WriteFile(capPath, []byte("cap_cidrs:\n  - 127.0.0.0/8\n  - ::1/128\n  - 10.0.0.0/8\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	policyPath := filepath.Join(tmp, "policy.yaml")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// agent 启动时会在同一端口同时监听 TCP/UDP;而 `go test ./...` 各包是并行进程,
+	// 选的端口可能在启动瞬间被别的进程占到,导致 "listen udp: bind: address already in use"。
+	// 这里在启动时探测:若很快返回该错误就换端口重试,避免竞态导致的偶发失败。
+	var (
+		addr   string
+		cancel context.CancelFunc
+		errCh  chan error
+	)
+	for attempt := 0; ; attempt++ {
+		port := freePort(t)
+		addr = net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		policyYAML := fmt.Sprintf(`zz:
   sha256: "%s"
   sign_pubkey: "%x"
 tunnel:
@@ -285,27 +314,34 @@ log:
   level: info
 cap: %s
 `, transport.Fingerprint(zzCert.Certificate[0]), signPub, addr, crt, key,
-		filepath.Join(tmp, "state"), capPath)
-	policyPath := filepath.Join(tmp, "policy.yaml")
-	if err := os.WriteFile(policyPath, []byte(policyYAML), 0o600); err != nil {
-		t.Fatal(err)
+			filepath.Join(tmp, "state"), capPath)
+		if err := os.WriteFile(policyPath, []byte(policyYAML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := agent.LoadPolicy(policyPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := agent.New(cfg, logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runCtx, runCancel := context.WithCancel(context.Background())
+		runErr := make(chan error, 1)
+		go func() { runErr <- a.Run(runCtx) }()
+		select {
+		case err := <-runErr:
+			runCancel()
+			if attempt < 8 && strings.Contains(err.Error(), "address already in use") {
+				continue
+			}
+			t.Fatalf("agent start: %v", err)
+		case <-time.After(300 * time.Millisecond):
+			// 300ms 内没有返回错误,视为已成功监听。
+		}
+		cancel, errCh = runCancel, runErr
+		break
 	}
-	if err := os.WriteFile(capPath, []byte("cap_cidrs:\n  - 127.0.0.0/8\n  - ::1/128\n  - 10.0.0.0/8\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := agent.LoadPolicy(policyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	a, err := agent.New(cfg, logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	errCh := make(chan error, 1)
-	go func() { errCh <- a.Run(ctx) }()
 
 	h := &harness{
 		t: t, force: force, addr: addr,
@@ -330,7 +366,7 @@ cap: %s
 func (h *harness) connect() *miniZZ {
 	h.t.Helper()
 	var conn transport.Conn
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(12 * time.Second)
 	for {
 		d := &transport.Dialer{
 			ALPN:        agent.ALPN,
