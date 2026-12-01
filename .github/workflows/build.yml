@@ -2,15 +2,12 @@ name: build
 
 # 只负责「员工端」zz-gui 的打包与版本发布。
 # zz 服务端与云侧 agent 不在本流水线内构建/发布。
-#   - push 到 main / PR：仅构建各平台安装包（不发布），供验证。
+#   - 手动 workflow_dispatch：构建 macOS/Windows 安装包（研发版号，不发布），供验证。
 #   - 在 GitHub「Create a new release」发布 v* 标签的 Release（release: published）：
 #     构建 macOS 与 Windows 安装包，并把产物与 SHA256SUMS 附加到该 Release。
 #     注意：本流水线用 GITHUB_TOKEN 上传，其创建的 release 不会再触发本流水线（防递归）；
 #     而人在页面上的操作属于真实用户事件，会正常触发。
 on:
-  push:
-    branches: [main]
-  pull_request:
   release:
     types: [published]
   workflow_dispatch:
