@@ -32,9 +32,20 @@ jobs:
       - run: CGO_ENABLED=0 go test ./... -count=1
       - run: CGO_ENABLED=0 go vet ./...
 
-  # macOS 员工端：.app 打包成 DMG + PKG（Fyne 依赖 OpenGL，不做交叉编译）
+  # macOS 员工端：.app 打包成 DMG + PKG（Fyne 依赖 OpenGL，不做交叉编译）。
+  # 分别在 Apple Silicon(macos-14/arm64) 与 Intel(macos-15-intel/amd64) 原生构建，
+  # 产物文件名带架构，latest.json 用精确平台键 darwin/arm64、darwin/amd64，
+  # 避免 Intel 机器拿到 arm64 包。（旧 macos-13 已于 2025-12 退役。）
   gui-macos:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14        # Apple Silicon
+            arch: arm64
+          - runner: macos-15-intel  # Intel(x86_64)
+            arch: amd64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -52,6 +63,12 @@ jobs:
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "版本: $v"
+      - name: 校验 runner 架构与目标一致
+        shell: bash
+        run: |
+          got="$(go env GOARCH)"
+          echo "runner GOARCH=$got，目标=${{ matrix.arch }}"
+          [ "$got" = "${{ matrix.arch }}" ] || { echo "runner 架构与矩阵不符" >&2; exit 1; }
       - name: GUI 自动化 UI 测试(Fyne test driver)
         run: go test ./internal/gui -race -count=1
       - name: 打包 macOS .app + DMG + PKG
@@ -59,13 +76,15 @@ jobs:
           VERSION: ${{ steps.ver.outputs.version }}
           BUILD_NUMBER: ${{ github.run_number }}
           ZZ_DEFAULT_UPDATE_URL: ${{ vars.ZZ_UPDATE_URL }}
+          ZZ_DEFAULT_UPDATE_GITHUB_REPO: ${{ vars.ZZ_UPDATE_GITHUB_REPO }}
         run: |
-          make build-gui GUI_OS=darwin GUI_VERSION="$VERSION" VERSION="$VERSION" BUILD_NUMBER="$BUILD_NUMBER" ZZ_DEFAULT_UPDATE_URL="$ZZ_DEFAULT_UPDATE_URL"
-          sh scripts/packaging/macos/build-dmg.sh "$VERSION"
+          make build-gui GUI_OS=darwin GUI_VERSION="$VERSION" VERSION="$VERSION" BUILD_NUMBER="$BUILD_NUMBER" \
+            ZZ_DEFAULT_UPDATE_URL="$ZZ_DEFAULT_UPDATE_URL" ZZ_DEFAULT_UPDATE_GITHUB_REPO="$ZZ_DEFAULT_UPDATE_GITHUB_REPO"
+          sh scripts/packaging/macos/build-dmg.sh "$VERSION" "${{ matrix.arch }}"
           ./dist/zz.app/Contents/MacOS/zz-gui --version
       - uses: actions/upload-artifact@v4
         with:
-          name: zz-gui-macos
+          name: zz-gui-macos-${{ matrix.arch }}
           path: |
             dist/zz-*.dmg
             dist/zz-*.pkg
@@ -202,8 +221,11 @@ jobs:
           def platform(n):
               n = n.lower()
               if n.endswith(".dmg") or n.endswith(".pkg"):
-                  arch = "arm64" if ("arm64" in n or "aarch64" in n) else "any"
-                  return "darwin/" + arch
+                  if "arm64" in n or "aarch64" in n:
+                      return "darwin/arm64"
+                  if "amd64" in n or "x86_64" in n or "x64" in n:
+                      return "darwin/amd64"
+                  return "darwin/any"
               if n.endswith(".exe") or n.endswith(".msi"):
                   arch = "arm64" if "arm64" in n else "amd64"
                   return "windows/" + arch
@@ -211,6 +233,14 @@ jobs:
                   arch = "arm64" if ("arm64" in n or "aarch64" in n) else "amd64"
                   return "linux/" + arch
               return "any/any"
+          # 同一平台可能同时有 dmg/pkg：按扩展名优先级挑一个（dmg/msi > pkg/exe > appimage > deb/rpm）。
+          def weight(n):
+              order = [".dmg", ".msi", ".appimage", ".pkg", ".exe", ".deb", ".rpm"]
+              low = n.lower()
+              for i, ext in enumerate(order):
+                  if low.endswith(ext):
+                      return len(order) - i
+              return 0
           picks = {}
           for f in sorted(os.listdir(".")):
               if not os.path.isfile(f):
@@ -220,16 +250,9 @@ jobs:
                   continue
               if low == "zz-gui.exe":
                   continue  # 裸主程序不作为更新包
-              picks[platform(f)] = f  # 同平台多个包时保留排序靠后的(dmg 先于 pkg 字母序? 显式优先 dmg)
-          # 明确优先 dmg(若同平台同时有 dmg/pkg)
-          for plat, f in list(picks.items()):
-              if plat.startswith("darwin/"):
-                  dmgs = [x for x in os.listdir(".") if x.lower().endswith(".dmg")]
-                  pkgs = [x for x in os.listdir(".") if x.lower().endswith(".pkg")]
-                  if dmgs:
-                      picks[plat] = sorted(dmgs)[0]
-                  elif pkgs:
-                      picks[plat] = sorted(pkgs)[0]
+              p = platform(f)
+              if p not in picks or weight(f) > weight(picks[p]):
+                  picks[p] = f
           platforms = {p: {"name": f, "sha256": sha(f), "size": os.path.getsize(f), "kind": kind(f)} for p, f in picks.items()}
           manifest = {"version": ver, "notes": notes, "released_at": "", "platforms": platforms}
           with open("latest.json", "w", encoding="utf-8") as fp:

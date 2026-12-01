@@ -1048,6 +1048,46 @@ func TestUITrayIconFollowsState(t *testing.T) {
 	}
 }
 
+// fakeDesktopApp 只用于验证托盘安装路径:嵌入 fyne.App 占位(其余方法不会被调用),
+// 覆盖 desktop.App 的三个方法并记录写入,避免依赖真实操作系统的状态栏。
+type fakeDesktopApp struct {
+	fyne.App
+	menu         *fyne.Menu
+	icon         fyne.Resource
+	setMenuCalls int
+}
+
+func (f *fakeDesktopApp) SetSystemTrayMenu(m *fyne.Menu)    { f.menu = m; f.setMenuCalls++ }
+func (f *fakeDesktopApp) SetSystemTrayIcon(r fyne.Resource) { f.icon = r }
+func (f *fakeDesktopApp) SetSystemTrayWindow(fyne.Window)   {}
+
+// TestUIApplyLoggedOutTrayInstallsTray 覆盖启动时在 app.Run() 之前安装未登录托盘这一修复:
+// must 在首次调用时同步写入菜单与灰色图标,否则 Fyne 错过 trayStart,状态栏永远无图标。
+func TestUIApplyLoggedOutTrayInstallsTray(t *testing.T) {
+	fa := &fakeDesktopApp{}
+	g := &gui{app: fa}
+	g.applyLoggedOutTray()
+
+	if fa.setMenuCalls != 1 {
+		t.Fatalf("启动应同步安装 1 次托盘菜单,实际 %d", fa.setMenuCalls)
+	}
+	if fa.icon != trayOff {
+		t.Fatal("未登录态应使用灰色离线图标")
+	}
+	if fa.menu == nil {
+		t.Fatal("未写入托盘菜单")
+	}
+	labels := map[string]bool{}
+	for _, it := range fa.menu.Items {
+		labels[it.Label] = true
+	}
+	for _, want := range []string{"打开登录窗口", "退出 ZZ"} {
+		if !labels[want] {
+			t.Fatalf("未登录托盘缺少菜单项 %q,实际 %v", want, labels)
+		}
+	}
+}
+
 func TestUIHelpers(t *testing.T) {
 	g := &gui{}
 	cases := map[clientcore.State]string{

@@ -127,6 +127,12 @@ func Run() error {
 		cardViews: map[string]*cardView{}, cloudBox: map[string]*fyne.Container{},
 		enabled: map[string]bool{}, freq: map[string]int{},
 	}
+	// 托盘必须在 app.Run() 之前第一次安装:Fyne 只在事件循环启动时(runGL 开头)
+	// 调用一次 trayStart;若等到登录后才 SetSystemTrayMenu,那次检查早已过去,
+	// 原生状态栏(nativeStart)永远不会启动,表现为「系统状态栏一直没有 ZZ 图标」。
+	// 这里同步直调、不经 fyne.Do:启动前就在主 goroutine(=主线程)上,延迟入队会再次错过检查点。
+	// 未登录灰图标也是 C5 要求的初始态。
+	g.applyLoggedOutTray()
 	g.showLogin()
 	g.app.Run()
 	if g.client != nil {
@@ -1156,13 +1162,9 @@ func maxInt(a, b int) int {
 	return b
 }
 
-// installLoggedOutTray 退出登录后把托盘切成未登录态:不再显示通道/监听信息,
+// loggedOutTrayMenu 构造未登录态托盘菜单:不再显示通道/监听信息,
 // 只留「打开登录窗口 / 退出 ZZ」,避免托盘还挂着已失效的旧通道。
-func (g *gui) installLoggedOutTray() {
-	desk, ok := g.app.(desktop.App)
-	if !ok {
-		return
-	}
+func (g *gui) loggedOutTrayMenu() *fyne.Menu {
 	head := fyne.NewMenuItem("ZZ 通道 · 未登录", nil)
 	head.Disabled = true
 	open := fyne.NewMenuItem("打开登录窗口", func() {
@@ -1172,10 +1174,28 @@ func (g *gui) installLoggedOutTray() {
 		}
 	})
 	quit := fyne.NewMenuItem("退出 ZZ", g.confirmQuit)
-	fyne.Do(func() {
-		desk.SetSystemTrayMenu(fyne.NewMenu("ZZ", head, fyne.NewMenuItemSeparator(), open, quit))
-		desk.SetSystemTrayIcon(trayOff)
-	})
+	return fyne.NewMenu("ZZ", head, fyne.NewMenuItemSeparator(), open, quit)
+}
+
+// applyLoggedOutTray 在当前 goroutine 直接安装未登录托盘(不延迟)。
+// 启动时必须在 app.Run() 之前、主线程上调用:这是让 Fyne 在事件循环启动时
+// 触发 trayStart、真正创建状态栏图标的关键;若包进 fyne.Do 延后执行会错过检查点。
+func (g *gui) applyLoggedOutTray() {
+	desk, ok := g.app.(desktop.App)
+	if !ok {
+		return
+	}
+	desk.SetSystemTrayMenu(g.loggedOutTrayMenu())
+	desk.SetSystemTrayIcon(trayOff)
+}
+
+// installLoggedOutTray 运行时(退出登录后)把托盘切成未登录态。
+// 此时事件循环已运行、托盘已启动,只需刷新菜单/图标,故用 fyne.Do 回主线程。
+func (g *gui) installLoggedOutTray() {
+	if _, ok := g.app.(desktop.App); !ok {
+		return
+	}
+	fyne.Do(g.applyLoggedOutTray)
 }
 
 func (g *gui) installTray(chans []*clientcore.ChannelStatus) {

@@ -135,9 +135,15 @@ docker compose -f deploy/compose.server.yaml logs -f zz-server
 - 发布流水线（`.github/workflows/build.yml` 的 release job）在 Release 里除安装包外还生成
   `latest.json`：含 `version`、`notes`、以及 `platforms` 下每个 `goos/goarch` 的
   `{name,sha256,size,kind}`。
+  macOS 现按架构分别构建：Apple Silicon 与 Intel 各出一个包（文件名带 `-arm64` / `-amd64`），
+  清单用精确平台键 `darwin/arm64`、`darwin/amd64`，避免 Intel 机器拿到 arm64 包。
 - 服务端把 `<client_release_dir>`（默认 `DataDir/client-releases`，可配 `client_release_dir`）
   作为公开只读目录对外提供：`GET /updates/latest.json`、`GET /updates/file/<name>`（无需登录）。
 - 部署时把 Release 里的安装包与 `latest.json` 一起放到该目录；员工端按清单里的 sha256 校验后
   再调用系统安装器。
 - 在 GitHub 仓库变量 `ZZ_UPDATE_URL` 填控制台对外基址，构建安装包时经 `-X` 编入
   `defaultUpdateURL`，员工端开箱即用；否则用户需在设置里手填 `update_url`。
+- 也可直接让客户端从 GitHub Release 取更新：在 `client.yaml` 配 `update_github_repo: <owner>/<repo>`
+  （公开仓库），或打包时用 `-X zz/internal/gui.defaultUpdateGitHubRepo=<owner>/<repo>` 预置
+  （`make build-gui ZZ_DEFAULT_UPDATE_GITHUB_REPO=<owner>/<repo>`）。它优先于 `update_url`，
+  仅取最新正式版；要求该 Release 已含 `latest.json` 与各平台安装包。

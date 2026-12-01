@@ -18,3 +18,8 @@ var defaultServerPin string
 // defaultUpdateURL 是安装包内置的自更新服务基址(如 https://console.example.com:7001),
 // 由发布流程用 -ldflags -X zz/internal/gui.defaultUpdateURL=... 注入;为空表示未预置。
 var defaultUpdateURL string
+
+// defaultUpdateGitHubRepo 是安装包内置的 GitHub 更新源(owner/repo),
+// 由发布流程用 -ldflags -X zz/internal/gui.defaultUpdateGitHubRepo=... 注入;为空表示未预置。
+// 非空时优先于 defaultUpdateURL。
+var defaultUpdateGitHubRepo string

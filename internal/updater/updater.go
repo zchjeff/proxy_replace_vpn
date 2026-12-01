@@ -1,9 +1,10 @@
-// Package updater 实现员工端「经 ZZ 服务端分发」的自更新内核:
+// Package updater 实现员工端的自更新内核:
 // 检查版本清单、下载安装包、校验 SHA-256、启动安装。
+// 更新源二选一:经 ZZ 服务端分发,或直接读公开 GitHub Release 的最新正式版。
 //
 // 设计约束:
 //   - 纯 Go、不依赖 GUI/cgo,便于单元测试与三端复用;
-//   - 只信任服务端下发的清单里的 sha256;下载后必须逐字节校验才允许安装;
+//   - 只信任清单(控制台或 GitHub Release)里的 sha256;下载后必须逐字节校验才允许安装;
 //   - 不做静默提权:macOS 交给系统 installer / Windows 交给 setup.exe / Linux xdg-open,
 //     具体安装确认由系统弹窗完成(当前安装包未签名,不能也不应静默)。
 package updater
@@ -33,6 +34,9 @@ const maxManifest = 1 << 20 // 1 MiB
 
 // maxPackage 限制单个安装包体积(2 GiB),防止写满磁盘。
 const maxPackage = int64(2 << 30)
+
+// userAgent 是请求 GitHub 时必填的 User-Agent。
+const userAgent = "zz-updater"
 
 // File 是某平台的一份安装包描述。
 type File struct {
@@ -66,6 +70,46 @@ func (m *Manifest) FileFor(goos, goarch string) (File, bool) {
 		return f, true
 	}
 	return File{}, false
+}
+
+// GitHubRepo 指向一个公开 GitHub 仓库作为更新源,只取最新正式版
+// (releases/latest 天然排除 draft/prerelease)。
+type GitHubRepo struct {
+	Owner string
+	Repo  string
+	// WebBase 覆盖站点基址,默认 https://github.com;仅供测试注入。
+	WebBase string
+}
+
+func (r *GitHubRepo) validate() error {
+	if r == nil || strings.TrimSpace(r.Owner) == "" || strings.TrimSpace(r.Repo) == "" {
+		return errors.New("updater: GitHub 仓库配置不完整(需 owner/repo)")
+	}
+	return nil
+}
+
+func (r *GitHubRepo) webBase() string {
+	b := strings.TrimSpace(r.WebBase)
+	if b == "" {
+		b = "https://github.com"
+	}
+	return strings.TrimRight(b, "/")
+}
+
+// manifestURL 指向最新正式版的 latest.json 资产(稳定重定向,不占 API 配额)。
+func (r *GitHubRepo) manifestURL() string {
+	return r.webBase() + "/" + r.Owner + "/" + r.Repo + "/releases/latest/download/latest.json"
+}
+
+// fileURL 指向最新正式版里的同名资产。
+func (r *GitHubRepo) fileURL(name string) string {
+	return r.webBase() + "/" + r.Owner + "/" + r.Repo + "/releases/latest/download/" + url.PathEscape(name)
+}
+
+// Source 是更新源:GitHub 非空时优先走 GitHub Release,否则用 BaseURL 指向的控制台。
+type Source struct {
+	BaseURL string
+	GitHub  *GitHubRepo
 }
 
 // Result 是一次检查的结论。
@@ -169,9 +213,21 @@ func joinBase(base, p string) string {
 	return base + "/" + strings.TrimPrefix(p, "/")
 }
 
-// Check 从 baseURL 拉取 latest.json 并判断当前平台是否有新版本。
+// Check 从 baseURL(控制台基址)拉取 latest.json 并判断当前平台是否有新版本。
 // channel 为空时按 "stable"。
 func Check(ctx context.Context, hc *http.Client, baseURL, channel, current, goos, goarch string) (*Result, error) {
+	return CheckSource(ctx, hc, Source{BaseURL: baseURL}, channel, current, goos, goarch)
+}
+
+// CheckSource 按 Source 选择更新源(GitHub 优先,否则控制台)检查新版本。
+func CheckSource(ctx context.Context, hc *http.Client, src Source, channel, current, goos, goarch string) (*Result, error) {
+	if src.GitHub != nil {
+		return checkGitHub(ctx, hc, src.GitHub, current, goos, goarch)
+	}
+	return checkConsole(ctx, hc, src.BaseURL, channel, current, goos, goarch)
+}
+
+func checkConsole(ctx context.Context, hc *http.Client, baseURL, channel, current, goos, goarch string) (*Result, error) {
 	baseURL = strings.TrimSpace(baseURL)
 	if baseURL == "" {
 		return nil, errors.New("updater: 未配置更新服务地址")
@@ -213,27 +269,84 @@ func Check(ctx context.Context, hc *http.Client, baseURL, channel, current, goos
 	if err != nil {
 		return nil, err
 	}
+	return buildResult(current, m, goos, goarch), nil
+}
+
+// checkGitHub 从 GitHub Release 的稳定地址取 latest.json。仅支持最新正式版,忽略 channel。
+func checkGitHub(ctx context.Context, hc *http.Client, repo *GitHubRepo, current, goos, goarch string) (*Result, error) {
+	if err := repo.validate(); err != nil {
+		return nil, err
+	}
+	if hc == nil {
+		hc = &http.Client{Timeout: 15 * time.Second}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, repo.manifestURL(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("updater: 获取 GitHub 版本清单失败: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errors.New("updater: GitHub 仓库尚无正式发行版(或仓库不可访问)")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("updater: 获取 GitHub 版本清单失败: HTTP %d", resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxManifest))
+	if err != nil {
+		return nil, fmt.Errorf("updater: 读取清单失败: %w", err)
+	}
+	m, err := ParseManifest(b)
+	if err != nil {
+		return nil, err
+	}
+	return buildResult(current, m, goos, goarch), nil
+}
+
+func buildResult(current string, m *Manifest, goos, goarch string) *Result {
 	res := &Result{Current: current, Latest: m.Version, Notes: m.Notes, Manifest: m}
 	if f, ok := m.FileFor(goos, goarch); ok {
 		res.File = f
 	}
 	res.Available = IsNewer(current, m.Version) && res.File.Name != ""
-	return res, nil
+	return res
 }
 
-// Download 把 File 下载到 destDir,校验大小与 sha256,成功返回完整路径。
-// 校验失败会删除临时文件并报错。
+// Download 从控制台基址下载安装包。
 func Download(ctx context.Context, hc *http.Client, baseURL string, f File, destDir string) (string, error) {
+	return DownloadSource(ctx, hc, Source{BaseURL: baseURL}, f, destDir)
+}
+
+// DownloadSource 按 Source 选择下载地址并下载、校验安装包。
+// 校验失败会删除临时文件并报错。
+func DownloadSource(ctx context.Context, hc *http.Client, src Source, f File, destDir string) (string, error) {
 	if strings.TrimSpace(f.Name) == "" {
 		return "", errors.New("updater: 安装包文件名为空")
 	}
 	if strings.TrimSpace(f.SHA256) == "" {
 		return "", errors.New("updater: 清单缺少 sha256,拒绝下载")
 	}
+	var u string
+	if src.GitHub != nil {
+		if err := src.GitHub.validate(); err != nil {
+			return "", err
+		}
+		u = src.GitHub.fileURL(f.Name)
+	} else {
+		u = joinBase(src.BaseURL, path.Join("updates/file", url.PathEscape(f.Name)))
+	}
+	return downloadURL(ctx, hc, u, f, destDir)
+}
+
+func downloadURL(ctx context.Context, hc *http.Client, u string, f File, destDir string) (string, error) {
 	if destDir == "" {
 		destDir = os.TempDir()
 	}
-	u := joinBase(baseURL, path.Join("updates/file", url.PathEscape(f.Name)))
 	if hc == nil {
 		hc = &http.Client{Timeout: 30 * time.Minute}
 	}
@@ -241,6 +354,7 @@ func Download(ctx context.Context, hc *http.Client, baseURL string, f File, dest
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("User-Agent", userAgent)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("updater: 下载安装包失败: %w", err)

@@ -20,7 +20,8 @@ LDFLAGS := -s -w -X zz/internal/buildinfo.Version=$(VERSION)
 ZZ_DEFAULT_SERVER ?=
 ZZ_DEFAULT_PIN ?=
 ZZ_DEFAULT_UPDATE_URL ?=
-GUI_LDFLAGS := $(LDFLAGS) -X zz/internal/gui.defaultServerAddr=$(ZZ_DEFAULT_SERVER) -X zz/internal/gui.defaultServerPin=$(ZZ_DEFAULT_PIN) -X zz/internal/gui.defaultUpdateURL=$(ZZ_DEFAULT_UPDATE_URL)
+ZZ_DEFAULT_UPDATE_GITHUB_REPO ?=
+GUI_LDFLAGS := $(LDFLAGS) -X zz/internal/gui.defaultServerAddr=$(ZZ_DEFAULT_SERVER) -X zz/internal/gui.defaultServerPin=$(ZZ_DEFAULT_PIN) -X zz/internal/gui.defaultUpdateURL=$(ZZ_DEFAULT_UPDATE_URL) -X zz/internal/gui.defaultUpdateGitHubRepo=$(ZZ_DEFAULT_UPDATE_GITHUB_REPO)
 REGISTRY ?= registry.example
 ZZ_AGENT_BASE_IMAGE ?= alpine:3.20
 AGENT_IMAGE_CTX ?= .build/agent-image
@@ -107,7 +108,7 @@ package-windows:
 package-macos:
 	@case "$$(uname -s)" in Darwin) ;; *) echo "package-macos 需在 macOS 上运行" >&2; exit 1;; esac
 	$(MAKE) build-gui GUI_OS=darwin
-	sh scripts/packaging/macos/build-dmg.sh "$(GUI_VERSION)"
+	sh scripts/packaging/macos/build-dmg.sh "$(GUI_VERSION)" "$$(uname -m)"
 
 test:
 	CGO_ENABLED=0 $(GO) test ./...

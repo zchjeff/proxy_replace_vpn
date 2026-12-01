@@ -27,6 +27,9 @@ type ClientConfig struct {
 	// UpdateURL 是员工端自更新的服务基址(如 https://console.example.com:7001)。
 	// 空则回落到安装包内置的 defaultUpdateURL;再空视为未配置更新。
 	UpdateURL string `yaml:"update_url"`
+	// UpdateGitHubRepo 是 GitHub 仓库(owner/repo)。非空时优先直接从 GitHub Release
+	// 最新正式版取更新(覆盖 UpdateURL);为空则走 UpdateURL 指向的控制台。
+	UpdateGitHubRepo string `yaml:"update_github_repo"`
 	// EnabledChannels 记住上次启用的通道(通道 ID),下次启动据此恢复本地监听;
 	// 不在其中的通道(含新接入通道)默认不启用。
 	EnabledChannels []string `yaml:"enabled_channels"`
@@ -49,6 +52,9 @@ func defaultConfig() ClientConfig {
 	}
 	if defaultUpdateURL != "" {
 		c.UpdateURL = defaultUpdateURL
+	}
+	if defaultUpdateGitHubRepo != "" {
+		c.UpdateGitHubRepo = defaultUpdateGitHubRepo
 	}
 	return c
 }
@@ -115,6 +121,9 @@ func loadClientConfig() ClientConfig {
 	}
 	if strings.TrimSpace(c.UpdateURL) == "" && defaultUpdateURL != "" {
 		c.UpdateURL = defaultUpdateURL
+	}
+	if strings.TrimSpace(c.UpdateGitHubRepo) == "" && defaultUpdateGitHubRepo != "" {
+		c.UpdateGitHubRepo = defaultUpdateGitHubRepo
 	}
 	// 老配置没有这些字段,给默认值兜底。
 	if c.RefreshSecs < 5 {

@@ -64,6 +64,11 @@ Windows 的 GUI job 里各跑一次;无头 Linux 上 Fyne 原生构建依赖 X11
 
 - 更新地址来自配置 `update_url`(见 `ClientConfig.UpdateURL`);为空时回落安装包内置的
   `defaultUpdateURL`。打包时用 `make build-gui ZZ_DEFAULT_UPDATE_URL=<控制台对外基址>` 预置。
+- 也可配置 `update_github_repo: <owner>/<repo>`(见 `ClientConfig.UpdateGitHubRepo`),直接从
+  该公开 GitHub 仓库的**最新正式版**取更新:清单取
+  `https://github.com/<owner>/<repo>/releases/latest/download/latest.json`,安装包取
+  `.../releases/latest/download/<名字>`。非空时优先于 `update_url`,且只支持正式版(忽略 beta 通道)。
+  要求该 Release 里已上传 `latest.json` 与各平台安装包(发布流水线已生成)。
 - 「设置 → 软件更新」:选择稳定版/测试版,点「检查更新」。客户端向
   `<update_url>/updates/latest.json?channel=stable|beta` 取清单,按当前 `GOOS/GOARCH` 选包,
   版本比当前新才提示。

@@ -215,14 +215,14 @@ make build-gui                 # 当前平台
 
 make package-linux             # 仅 Linux：deb + rpm + tar.gz
 make package-windows           # 仅 Windows：dist/zz-setup-<ver>.exe（Inno Setup 6）
-make package-macos             # 仅 macOS：dist/zz-<ver>.dmg + dist/zz-<ver>.pkg
+make package-macos             # 仅 macOS：dist/zz-<ver>-<arch>.dmg + dist/zz-<ver>-<arch>.pkg（arch=arm64/amd64）
 ```
 
 Linux 安装包内容：`/usr/bin/zz-gui`、`/usr/share/applications/io.zz.desktop.desktop`、`/usr/share/icons/hicolor/512x512/apps/io.zz.desktop.png`；deb 依赖 `libc6 libgl1 libx11-6 libxrandr2 libxinerama1 libxcursor1 libxi6 libxkbcommon0 libxxf86vm1 libxkbcommon-x11-0`。构建脚本：`scripts/packaging/linux/build-deb.sh`、`build-rpm.sh`。
 
 Windows 安装包由 `scripts/packaging/windows/build.ps1` 调用 Inno Setup 6 生成，安装 `zz-gui.exe`、开始菜单/可选桌面快捷方式，卸载项带应用图标。构建脚本：`scripts/packaging/windows/zz-gui.iss`。注意 fyne 打包 Windows 时会自己重新 `go build`（把图标/清单编进 `fyne.syso`，产物写回源码目录），所以脚本把 `-X` 版本注入放在 `GOFLAGS` 里传递，而不是 `--executable`；仓库根按 `$PSScriptRoot/../../..` 识别，`.iss` 里的相对路径同理。CI 在有 `WINDOWS_CERT_PFX_BASE64` / `WINDOWS_CERT_PASSWORD` secrets 时对 exe 和 setup 做 Authenticode 签名。
 
-macOS 由 `scripts/packaging/macos/build-dmg.sh` 生成 DMG（含 Applications 快捷方式）与 PKG（安装到 `/Applications`）；尚未接入 Developer ID 签名与公证。
+macOS 由 `scripts/packaging/macos/build-dmg.sh <版本> <架构>` 生成 DMG（含 Applications 快捷方式）与 PKG（安装到 `/Applications`），文件名带架构（`-arm64`/`-amd64`）；尚未接入 Developer ID 签名与公证。
 
 产物边界：
 
@@ -235,7 +235,7 @@ macOS 由 `scripts/packaging/macos/build-dmg.sh` 生成 DMG（含 Applications �
 ## 6. CI 接入
 
 - `test` job：`CGO_ENABLED=0 go test ./...` + `go vet`（只测无 GUI 内核，不产出 zz/agent 二进制）。
-- `gui-macos`：`go test ./internal/gui -race`；`make build-gui GUI_OS=darwin` + `build-dmg.sh`；上传 `.dmg`/`.pkg`。
+- `gui-macos`：矩阵 job，Apple Silicon（`macos-14`/arm64）与 Intel（`macos-15-intel`/amd64）各原生构建一次；每次 `go test ./internal/gui -race`；`make build-gui GUI_OS=darwin` + `build-dmg.sh <版本> <架构>`；按 `zz-gui-macos-<arch>` 上传 `.dmg`/`.pkg`。
 - ~~`gui-linux`~~：已移除（Linux 打包在 GitHub runner 上不稳定）。如确需 Linux 包，用 `make package-linux` 在 Linux 原生环境自行构建。
 - `gui-windows`：运行 GUI 测试；安装 MinGW 与 Inno Setup 6；用 `pwsh` 执行 `build.ps1` 产出 setup/exe（脚本以 UTF-8 BOM 保存，避免 Windows PowerShell 5.1 按 GBK 读取中文导致语法错乱）；有签名 secrets 时执行 Authenticode；静默安装两次（覆盖）→ `--version` → 静默卸载并检查残留；上传两者。
 - **版本与发布**：版本唯一来源是 git 标签 `vX.Y.Z`。push/PR 不触发本流水线；在 GitHub「Create a new release」发布该标签的 Release（`release: published`）或手动 `workflow_dispatch` 时触发。发布 Release 后 `release` job 汇总 macOS/Windows 产物并生成 `SHA256SUMS` 附加到该 Release（发布入口是 Release 页面，而非 `git push` 标签）；手动构建用 `0.0.<run_number>` 占位、不发布。zz 服务端与 agent 不在本流水线构建/发布。

@@ -87,7 +87,12 @@ func showSettingsDialog(g *gui) {
 		if channelSel.Selected == "测试版" {
 			ch = "beta"
 		}
-		startUpdateCheck(g, strings.TrimSpace(cfg.UpdateURL), ch, updateChip, update)
+		src, err := parseUpdateSource(cfg)
+		if err != nil {
+			dialog.ShowError(err, g.win)
+			return
+		}
+		startUpdateCheck(g, src, ch, updateChip, update)
 	})
 
 	reissue := widget.NewButton("重新签发", func() {
@@ -178,7 +183,7 @@ func showSettingsDialog(g *gui) {
 			widget.NewFormItem("更新通道", channelSel),
 			widget.NewFormItem("", autoUpdate),
 			widget.NewFormItem("检查更新", update),
-			widget.NewFormItem("", muted("更新从 ZZ 服务端获取并校验;有通道正在使用时,更新后会提示先断开再安装。")),
+			widget.NewFormItem("", muted("更新从 ZZ 服务端或 GitHub Release 获取并校验;有通道正在使用时,更新后会提示先断开再安装。")),
 		)},
 		{"关于", mkSection("关于",
 			widget.NewFormItem("日志目录", widget.NewLabel(stateDir()+" (保留 7 天)")),
@@ -261,8 +266,9 @@ func showSettingsDialog(g *gui) {
 			ServerAddr: addr, ServerPin: p, User: strings.TrimSpace(user.Text),
 			RememberUser: remember.Checked, AutoStart: autoStart.Checked, AutoEnable: autoEnable.Checked,
 			RefreshSecs: int(refresh.Value), PortMin: pmin, PortMax: pmax, AltServer: strings.TrimSpace(alt.Text),
-			UpdateURL:       cfg.UpdateURL,
-			EnabledChannels: cfg.EnabledChannels, // 保留已记住的启用集合,不被设置保存覆盖
+			UpdateURL:        cfg.UpdateURL,
+			UpdateGitHubRepo: cfg.UpdateGitHubRepo, // 保留更新源(设置界面不编辑,避免被保存清空)
+			EnabledChannels:  cfg.EnabledChannels,  // 保留已记住的启用集合,不被设置保存覆盖
 		}
 		if err := saveClientConfig(next); err != nil {
 			dialog.ShowError(err, g.win)
@@ -438,17 +444,30 @@ func certExpiryWarning() string {
 	}
 }
 
+// parseUpdateSource 依据配置决定更新源:update_github_repo 非空优先走 GitHub,否则用 update_url。
+func parseUpdateSource(cfg ClientConfig) (updater.Source, error) {
+	if repo := strings.TrimSpace(cfg.UpdateGitHubRepo); repo != "" {
+		owner, name, ok := strings.Cut(repo, "/")
+		owner, name = strings.TrimSpace(owner), strings.TrimSpace(name)
+		if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+			return updater.Source{}, fmt.Errorf("更新仓库格式应为 owner/repo: %q", repo)
+		}
+		return updater.Source{GitHub: &updater.GitHubRepo{Owner: owner, Repo: name}}, nil
+	}
+	return updater.Source{BaseURL: strings.TrimSpace(cfg.UpdateURL)}, nil
+}
+
 // startUpdateCheck 在后台拉取更新清单并更新状态胶囊;结果用对话框呈现。
-func startUpdateCheck(g *gui, baseURL, channel string, chip *canvas.Text, btn *widget.Button) {
-	if strings.TrimSpace(baseURL) == "" {
-		dialog.ShowInformation("软件更新", "未配置更新地址(update_url),请联系管理员重新下发安装包。", g.win)
+func startUpdateCheck(g *gui, src updater.Source, channel string, chip *canvas.Text, btn *widget.Button) {
+	if src.GitHub == nil && strings.TrimSpace(src.BaseURL) == "" {
+		dialog.ShowInformation("软件更新", "未配置更新地址(update_url / update_github_repo),请联系管理员重新下发安装包。", g.win)
 		return
 	}
 	btn.Disable()
 	btn.SetText("检查中…")
 	go func() {
 		hc := &http.Client{Timeout: 20 * time.Second}
-		res, err := updater.Check(context.Background(), hc, baseURL, channel, buildinfo.Version, runtime.GOOS, runtime.GOARCH)
+		res, err := updater.CheckSource(context.Background(), hc, src, channel, buildinfo.Version, runtime.GOOS, runtime.GOARCH)
 		fyne.Do(func() {
 			btn.Enable()
 			btn.SetText("检查更新")
@@ -466,13 +485,13 @@ func startUpdateCheck(g *gui, baseURL, channel string, chip *canvas.Text, btn *w
 			chip.Text = "可更新 " + res.Latest
 			chip.Color = colWarning
 			chip.Refresh()
-			showUpdateAvailable(g, baseURL, res)
+			showUpdateAvailable(g, src, res)
 		})
 	}()
 }
 
 // showUpdateAvailable 展示新版本说明与「立即更新 / 稍后」。
-func showUpdateAvailable(g *gui, baseURL string, res *updater.Result) {
+func showUpdateAvailable(g *gui, src updater.Source, res *updater.Result) {
 	notes := strings.TrimSpace(res.Notes)
 	if notes == "" {
 		notes = "(无更新说明)"
@@ -491,12 +510,12 @@ func showUpdateAvailable(g *gui, baseURL string, res *updater.Result) {
 				fmt.Sprintf("当前有 %d 条通道在使用。更新会关闭程序,建议先全部停止再安装。仍要继续?", n),
 				func(ok bool) {
 					if ok {
-						downloadAndInstall(g, baseURL, res)
+						downloadAndInstall(g, src, res)
 					}
 				}, g.win)
 			return
 		}
-		downloadAndInstall(g, baseURL, res)
+		downloadAndInstall(g, src, res)
 	})
 	install.Importance = widget.HighImportance
 	d.SetButtons([]fyne.CanvasObject{widget.NewButton("稍后", func() { d.Hide() }), install})
@@ -519,7 +538,7 @@ func activeChannels(g *gui) int {
 }
 
 // downloadAndInstall 下载安装包到临时目录,校验后用系统安装器打开。
-func downloadAndInstall(g *gui, baseURL string, res *updater.Result) {
+func downloadAndInstall(g *gui, src updater.Source, res *updater.Result) {
 	dir, err := os.MkdirTemp("", "zz-update-*")
 	if err != nil {
 		dialog.ShowError(err, g.win)
@@ -529,7 +548,7 @@ func downloadAndInstall(g *gui, baseURL string, res *updater.Result) {
 	prog.Show()
 	go func() {
 		hc := &http.Client{Timeout: 30 * time.Minute}
-		path, err := updater.Download(context.Background(), hc, baseURL, res.File, dir)
+		path, err := updater.DownloadSource(context.Background(), hc, src, res.File, dir)
 		fyne.Do(func() {
 			prog.Hide()
 			if err != nil {

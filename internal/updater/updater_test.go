@@ -131,3 +131,51 @@ func TestCheckNotAvailable(t *testing.T) {
 		t.Fatal("同版本不应提示可更新")
 	}
 }
+
+func TestCheckAndDownloadGitHub(t *testing.T) {
+	payload := []byte("gh-installer-bytes")
+	sum := sha256.Sum256(payload)
+	hexSum := hex.EncodeToString(sum[:])
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/o/r/releases/latest/download/latest.json", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("User-Agent") == "" {
+			t.Error("请求缺少 User-Agent")
+		}
+		fmt.Fprintf(w, `{"version":"2.0.0","notes":"gh","platforms":{"darwin/arm64":{"name":"zz.pkg","sha256":"%s","size":%d,"kind":"pkg"}}}`, hexSum, len(payload))
+	})
+	mux.HandleFunc("/o/r/releases/latest/download/zz.pkg", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(payload)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	src := Source{GitHub: &GitHubRepo{Owner: "o", Repo: "r", WebBase: srv.URL}}
+	res, err := CheckSource(context.Background(), srv.Client(), src, "stable", "1.9.0", "darwin", "arm64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Available || res.Latest != "2.0.0" || res.File.Name != "zz.pkg" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+
+	dir := t.TempDir()
+	got, err := DownloadSource(context.Background(), srv.Client(), src, res.File, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(got)
+	if string(b) != string(payload) {
+		t.Fatalf("downloaded bytes mismatch")
+	}
+	if filepath.Base(got) != "zz.pkg" {
+		t.Fatalf("dest=%s", got)
+	}
+}
+
+func TestGitHubRepoInvalid(t *testing.T) {
+	_, err := CheckSource(context.Background(), nil, Source{GitHub: &GitHubRepo{}}, "stable", "1.0.0", "darwin", "arm64")
+	if err == nil {
+		t.Fatal("空 owner/repo 应报错")
+	}
+}
