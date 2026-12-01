@@ -900,8 +900,16 @@ func (g *gui) installTray(chans []*clientcore.ChannelStatus) {
 		fyne.NewMenuItem("退出登录", func() { g.loggingOut = true; g.client.Logout() }),
 		fyne.NewMenuItem("退出 ZZ", g.confirmQuit),
 	)
-	desk.SetSystemTrayMenu(fyne.NewMenu("ZZ", items...))
-	desk.SetSystemTrayIcon(g.trayIcon())
+	menu := fyne.NewMenu("ZZ", items...)
+	// Fyne 2.8 的 SetSystemTrayMenu 首次调用会在调用方 goroutine 上同步创建隐藏的
+	// SystrayMonitor 窗口;installTray 经刷新链路多由登录/事件/定时器 goroutine 触发,
+	// 直接调用会触发 macOS AppKit "NSWindow should only be instantiated on the main
+	// thread" 异常而崩溃整个进程。Fyne 的窗口类兼容层不覆盖此路径,故统一用 fyne.Do
+	// 调度到主线程执行(从主线程调用只是入队,从 goroutine 调用会正确排队)。
+	fyne.Do(func() {
+		desk.SetSystemTrayMenu(menu)
+		desk.SetSystemTrayIcon(g.trayIcon())
+	})
 }
 
 // confirmQuit 退出整个客户端(与退出登录不同):先确认会停掉多少本地监听。

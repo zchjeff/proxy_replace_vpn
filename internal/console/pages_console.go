@@ -56,13 +56,12 @@ func (c *Console) pageDashboard(w http.ResponseWriter, r *http.Request, user str
 		agentByCloud[agents[i].CloudID] = &agents[i]
 	}
 	live := c.liveSessions()
+	online := c.onlineUsers()
 	kick := c.hooks.KickSession
 	_ = kick
 	byChannel := map[string]int{}
-	onlineUsers := map[string]bool{}
 	for _, ls := range live {
 		byChannel[ls.ChannelID]++
-		onlineUsers[ls.User] = true
 	}
 	channels, _ := c.st.ListChannels(ctx)
 	enabled, capSessions := 0, 0
@@ -109,7 +108,7 @@ func (c *Console) pageDashboard(w http.ResponseWriter, r *http.Request, user str
 	}
 
 	kpis := []kpi{
-		{Label: "在线客户端", Value: fmt.Sprintf("%d / %d", len(onlineUsers), activeUsers), Sub: "当前有活跃会话 / 启用账号", Tone: "info", Href: "#live"},
+		{Label: "在线客户端", Value: fmt.Sprintf("%d / %d", len(online), activeUsers), Sub: "已登录长连接 / 启用账号", Tone: "info", Href: "#live"},
 		{Label: "活跃会话", Value: fmt.Sprintf("%d", len(live)), Sub: fmt.Sprintf("并发上限合计 %d", capSessions), Tone: "success", Href: "#live"},
 		{Label: "通道", Value: fmt.Sprintf("%d / %d", enabled, len(channels)), Sub: "启用 / 全部", Tone: "neutral", Href: "/channels"},
 		{Label: "今日告警", Value: fmt.Sprintf("%d", alertsToday), Sub: fmt.Sprintf("未处理 %d", len(openAlerts)), Tone: alertTone(len(openAlerts)), Href: "/conns?tab=alerts"},
@@ -159,6 +158,13 @@ func (c *Console) liveSessions() []LiveSession {
 		return nil
 	}
 	return c.hooks.LiveSessions()
+}
+
+func (c *Console) onlineUsers() map[string]int {
+	if c.hooks.OnlineUsers == nil {
+		return nil
+	}
+	return c.hooks.OnlineUsers()
 }
 
 // ---- S3 通道列表 ----

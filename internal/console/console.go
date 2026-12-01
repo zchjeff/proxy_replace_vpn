@@ -50,6 +50,9 @@ type Hooks struct {
 	AgentStop func(cloudID string)
 	// LiveSessions 返回当前正在中继的会话(可为 nil)。
 	LiveSessions func() []LiveSession
+	// OnlineUsers 返回当前已认证在线的客户端连接(用户名 → 连接数;可为 nil)。
+	// 用于 S7 在线列与 S2 在线客户端 KPI,口径为长连接在线(含无通道流量的空闲连接)。
+	OnlineUsers func() map[string]int
 	// KickSession 断开一条会话(可为 nil)。
 	KickSession func(id uint64) bool
 	// KickChannel 断开某通道的全部会话(可为 nil)。

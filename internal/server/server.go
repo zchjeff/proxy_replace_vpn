@@ -161,6 +161,7 @@ func (srv *Server) Run(ctx context.Context) error {
 			},
 			AgentStop:            srv.tunnels.Stop, // S11 清理云时停该云隧道与探测循环
 			LiveSessions:         srv.LiveSessions,
+			OnlineUsers:          srv.OnlineUsers,
 			KickSession:          srv.KickSession,
 			KickChannel:          srv.KickChannel,
 			KickUserChannel:      srv.KickUserChannel,
@@ -451,6 +452,25 @@ func (srv *Server) RebuildConfig(ctx context.Context, cloudID, actor string) (ui
 
 // Tunnels 暴露隧道管理器(测试/控制台用)。
 func (srv *Server) Tunnels() *TunnelMgr { return srv.tunnels }
+
+// OnlineUsers 返回当前已认证在线的客户端连接:用户名 → 连接数。
+// 与 LiveSessions(正在中继数据流的会话)不同,这里统计"长连接在线"的客户端,
+// 客户端登录后即便没有通道流量也计入。用于 S7 用户页在线列与 S2 在线客户端 KPI。
+func (srv *Server) OnlineUsers() map[string]int {
+	srv.sessMu.Lock()
+	sessions := make([]*clientSession, 0, len(srv.sessions))
+	for _, s := range srv.sessions {
+		sessions = append(sessions, s)
+	}
+	srv.sessMu.Unlock()
+	out := map[string]int{}
+	for _, sess := range sessions {
+		if u := sess.currentUser(); u != nil {
+			out[u.Name]++
+		}
+	}
+	return out
+}
 
 // LiveSessions 返回当前正在中继的会话快照(控制台 S5/S8 实时会话)。
 func (srv *Server) LiveSessions() []console.LiveSession {

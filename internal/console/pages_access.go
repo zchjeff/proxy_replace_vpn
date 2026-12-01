@@ -108,10 +108,7 @@ func (c *Console) pageUsers(w http.ResponseWriter, r *http.Request, user string)
 		tab = "users"
 	}
 	users, _ := c.st.ListUsers(ctx)
-	online := map[string]bool{}
-	for _, ls := range c.liveSessions() {
-		online[ls.User] = true
-	}
+	online := c.onlineUsers()
 	type userRow struct {
 		U      store.User
 		Groups []string
@@ -122,7 +119,7 @@ func (c *Console) pageUsers(w http.ResponseWriter, r *http.Request, user string)
 	for _, u := range users {
 		groups, _ := c.st.UserGroupNames(ctx, u.ID)
 		certs, _ := c.st.CountClientCerts(ctx, u.ID)
-		rows = append(rows, userRow{U: u, Groups: groups, Online: online[u.Name], Certs: certs})
+		rows = append(rows, userRow{U: u, Groups: groups, Online: online[u.Name] > 0, Certs: certs})
 	}
 	data := map[string]any{"User": user, "Tab": tab, "Rows": rows}
 	switch tab {

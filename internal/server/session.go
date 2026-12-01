@@ -341,6 +341,7 @@ func (sess *clientSession) handleAuthPassword(ctx context.Context, s transport.S
 	sess.mu.Lock()
 	sess.user = u
 	sess.mu.Unlock()
+	_ = sess.srv.st.SetUserLastLogin(ctx, u.ID) // 客户端登录也刷新 S7「最近登录」列
 	certCount, _ := sess.srv.st.CountClientCerts(ctx, u.ID)
 
 	sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{
@@ -375,6 +376,7 @@ func (sess *clientSession) handleAuthToken(ctx context.Context, s transport.Stre
 	sess.mu.Lock()
 	sess.user = u
 	sess.mu.Unlock()
+	_ = sess.srv.st.SetUserLastLogin(ctx, u.ID) // 客户端登录也刷新 S7「最近登录」列
 	certCount, _ := sess.srv.st.CountClientCerts(ctx, u.ID)
 	sess.reply(s, env, proto.TypeAuthResp, proto.AuthResp{
 		OK:         true,
