@@ -1,10 +1,17 @@
+# ---- 版本管理:Git 标签 vX.Y.Z 是唯一来源 ----
+# VERSION:完整 git describe,注入二进制 -X buildinfo.Version(本地可见 -dirty / -N-g<hash>)。
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+# GUI_VERSION:安装包/Fyne 版本,取最近 vX.Y.Z 标签并去掉前缀 v;无标签回退 0.0.0(仅本地开发,不代表发布)。
+RELEASE_TAG ?= $(shell git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo v0.0.0)
+GUI_VERSION ?= $(patsubst v%,%,$(RELEASE_TAG))
+# BUILD_NUMBER:Fyne/安装包 build 号,随提交单调递增(CI 中由 workflow 传入 run_number 覆盖)。
+BUILD_NUMBER ?= $(shell git rev-list --count HEAD 2>/dev/null || echo 1)
+
 GO ?= go
 FYNE ?= $(shell if command -v fyne >/dev/null 2>&1; then echo fyne; else echo "$(GO) run fyne.io/tools/cmd/fyne@latest"; fi)
 GOOS_SERVER ?= linux
 GOARCH ?= amd64
 GUI_OS ?= $(shell $(GO) env GOOS)
-GUI_VERSION ?= 0.1.0
 DOCKER_COMPOSE ?= docker compose
 DOCKER_GOARCH ?= $(or $(shell docker info --format '{{.Architecture}}' 2>/dev/null | sed 's/aarch64/arm64/;s/x86_64/amd64/'),arm64)
 LDFLAGS := -s -w -X zz/internal/buildinfo.Version=$(VERSION)
@@ -19,7 +26,7 @@ AGENT_IMAGE_CTX ?= .build/agent-image
 AGENT_IMAGE_REF ?= $(REGISTRY)/zz/zz-agent:$(VERSION)
 AGENT_SRC_ARCHIVE ?= dist/zz-agent-src.tgz
 
-.PHONY: build-server build-agent build-client build-gui agent-src test test-gui test-ui test-ui-console test-e2e lint fyne-tool clean \
+.PHONY: build-server build-agent build-client build-gui version agent-src test test-gui test-ui test-ui-console test-e2e lint fyne-tool clean \
 	package-linux package-windows package-macos \
 	build-agent-image push-agent-image \
 	docker-build docker-up docker-down docker-test docker-logs docker-local-bin docker-build-local docker-test-local
@@ -64,10 +71,16 @@ build-client:
 build-gui:
 	mkdir -p dist
 	CGO_ENABLED=1 $(GO) build -trimpath -ldflags "$(GUI_LDFLAGS)" -o $(CURDIR)/dist/zz-gui ./cmd/zz-gui
-	cd dist && $(FYNE) package --executable $(CURDIR)/dist/zz-gui -src $(CURDIR)/cmd/zz-gui -name zz -appVersion $(GUI_VERSION) -os $(GUI_OS)
+	cd dist && $(FYNE) package --executable $(CURDIR)/dist/zz-gui -src $(CURDIR)/cmd/zz-gui -name zz -appVersion $(GUI_VERSION) -appBuild $(BUILD_NUMBER) -os $(GUI_OS)
 
 fyne-tool:
 	$(GO) install fyne.io/tools/cmd/fyne@latest
+
+# 打印当前版本口径,便于本地核对(发布以 git tag 为准)。
+version:
+	@echo "VERSION      = $(VERSION)"
+	@echo "GUI_VERSION  = $(GUI_VERSION)"
+	@echo "BUILD_NUMBER = $(BUILD_NUMBER)"
 
 # Linux 安装包：需在 Linux 上原生构建（Fyne/cgo 不能从 macOS 交叉编译）。
 package-linux:

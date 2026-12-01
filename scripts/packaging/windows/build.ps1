@@ -1,11 +1,19 @@
 param(
-    [string]$Version = "0.1.0"
+    [string]$Version = "",
+    [int]$Build = 0
 )
 
 $ErrorActionPreference = "Stop"
 
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    throw "必须传入 -Version(来自 git tag,如 1.2.3)"
+}
 if ($Version -notmatch '^\d+\.\d+\.\d+([.-][0-9A-Za-z.-]+)?$') {
-    throw "Version 必须是语义化版本（如 0.1.0），当前: $Version"
+    throw "Version 必须是语义化版本（如 1.2.3），当前: $Version"
+}
+if ($Build -le 0) {
+    try { $Build = [int](git rev-list --count HEAD 2>$null) } catch { $Build = 0 }
+    if ($Build -le 0) { $Build = 1 }
 }
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
@@ -27,6 +35,7 @@ try {
         -src (Join-Path $Root "cmd\zz-gui") `
         -name zz-gui `
         -appVersion $Version `
+        -appBuild $Build `
         -os windows
     if ($LASTEXITCODE -ne 0) { throw "fyne package 失败" }
 } finally {

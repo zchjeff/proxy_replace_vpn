@@ -83,16 +83,37 @@ func (g *gui) diagExport() string {
 	return b.String()
 }
 
+// showDiagnosticsDialog 展示 C7:左侧时间线,右侧错误码对照;底部复制 / 导出诊断包。
 func showDiagnosticsDialog(g *gui) {
+	muted := func(s string) *widget.Label {
+		l := widget.NewLabel(s)
+		l.Importance = widget.LowImportance
+		return l
+	}
+
 	body := widget.NewMultiLineEntry()
 	body.Wrapping = fyne.TextWrapWord
 	body.SetText(g.diag.text())
 	body.Disable()
-	body.Resize(fyne.NewSize(560, 320))
 
 	legend := widget.NewLabel(errLegend)
 	legend.Wrapping = fyne.TextWrapWord
 	legend.Importance = widget.LowImportance
+	legendCard := container.NewPadded(container.NewVBox(
+		widget.NewLabelWithStyle("错误码对照", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+		legend,
+	))
+
+	head := container.NewBorder(nil, nil,
+		newChip("ZZ", colWhite, colBrand), nil,
+		container.NewVBox(
+			widget.NewLabelWithStyle("本地诊断", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+			container.NewHBox(
+				newChip(fmt.Sprintf("共 %d 条", len(g.diag.snapshot())), colTextMuted, colGrayTint),
+				muted("最近 500 条事件,按时间倒序展示"),
+			),
+		),
+	)
 
 	copyBtn := widget.NewButton("复制", func() {
 		g.win.Clipboard().SetContent(g.diag.text())
@@ -106,8 +127,18 @@ func showDiagnosticsDialog(g *gui) {
 		g.diag.add(fmt.Sprintf("导出诊断: %s", path))
 		dialog.ShowInformation("已导出", path, g.win)
 	})
-	content := container.NewBorder(nil, container.NewVBox(legend, container.NewHBox(copyBtn, exportBtn)), nil, nil, body)
+	exportBtn.Importance = widget.HighImportance
+
+	split := container.NewHSplit(container.NewPadded(body), legendCard)
+	split.Offset = 0.6
+	footer := container.NewBorder(nil, nil, nil, container.NewHBox(copyBtn, exportBtn), nil)
+	content := container.NewBorder(
+		container.NewPadded(head),
+		container.NewPadded(footer),
+		nil, nil,
+		split,
+	)
 	d := dialog.NewCustom("本地诊断", "关闭", content, g.win)
-	d.Resize(fyne.NewSize(600, 560))
+	d.Resize(fyne.NewSize(680, 560))
 	d.Show()
 }

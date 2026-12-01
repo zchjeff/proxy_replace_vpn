@@ -5,7 +5,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
-VERSION=${1:-0.1.0}
+VERSION=${1:?用法: $0 <版本号(from git tag)>}
 APP="$ROOT/dist/zz.app"
 
 [ -d "$APP" ] || { echo "缺少 $APP，请先运行 make build-gui GUI_OS=darwin" >&2; exit 1; }

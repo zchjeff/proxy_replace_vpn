@@ -19,6 +19,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"zz/internal/clientcore"
@@ -61,12 +62,16 @@ type gui struct {
 
 	statusLabel *widget.Label
 	statusDot   *canvas.Text
+	statusBg    *canvas.Rectangle
 	userLabel   *widget.Label
 	countLabel  *widget.Label
 	searchEntry *widget.Entry
 	cardsBox    *fyne.Container
 	banner      *widget.Label
 	bannerWrap  *fyne.Container
+	retryBtn    *widget.Button
+	notice      *widget.Label
+	noticeWrap  *fyne.Container
 
 	mu          sync.Mutex
 	cardViews   map[string]*cardView
@@ -74,6 +79,7 @@ type gui struct {
 	orderKey    string
 	enabled     map[string]bool
 	freq        map[string]int
+	knownViews  map[string]proto.ChannelView
 	forceMsg    string
 	loggingOut  bool
 	lastRefresh time.Time
@@ -90,7 +96,8 @@ type cardView struct {
 	title           *widget.Label
 	sub             *widget.Label
 	status          *widget.Label
-	btn             *widget.Button
+	toggle          *switchToggle
+	dot             *canvas.Text
 	lastIn, lastOut int64
 	lastAt          time.Time
 }
@@ -131,7 +138,7 @@ func (g *gui) buildClient(opts clientcore.Options) (clientAPI, error) {
 
 func (g *gui) showLogin() {
 	g.win = g.app.NewWindow("ZZ 客户端")
-	g.win.Resize(fyne.NewSize(420, 400))
+	g.win.Resize(fyne.NewSize(440, 470))
 	g.win.CenterOnScreen()
 
 	server := widget.NewEntry()
@@ -170,6 +177,14 @@ func (g *gui) showLogin() {
 	hint := widget.NewLabel(hintText)
 	hint.Wrapping = fyne.TextWrapWord
 	hint.Importance = widget.LowImportance
+	// 没有提示文字时不占位,避免登录表单中间出现大块空白。
+	if hintText == "" {
+		hint.Hide()
+	}
+	// 无强制登出等原因时同样不占位。
+	if g.forceMsg == "" {
+		msg.Hide()
+	}
 
 	// busy 防重复点击;登录期间禁用按钮并内联提示,替代模态"登录中"弹窗。
 	var busy bool
@@ -214,6 +229,7 @@ func (g *gui) showLogin() {
 		g.client = cl
 		busy = true
 		loginBtn.Disable()
+		msg.Show()
 		msg.Importance = widget.LowImportance
 		msg.SetText("正在连接 ZZ 服务器…")
 		go func() {
@@ -253,14 +269,29 @@ func (g *gui) showLogin() {
 		pin.Refresh()
 		editPin.Hide()
 		hint.SetText("请向管理员索取最新指纹后手动填写;填写后将不再使用安装包预置值。")
+		hint.Show()
 	})
 	if !pinPreset {
 		editPin.Hide()
 	}
 
+	loginBtn.Importance = widget.HighImportance
+
+	// C1:品牌头(固定方形标志 + 标题/副标题),把"这是公司的内网通道客户端"说清楚。
+	title := canvas.NewText("登录内网通道", colTextPrimary)
+	title.TextSize = 20
+	title.TextStyle = fyne.TextStyle{Bold: true}
+	subtitle := widget.NewLabelWithStyle("用公司账号登录,自动拉取你有权限的通道", fyne.TextAlignLeading, fyne.TextStyle{})
+	subtitle.Importance = widget.LowImportance
+	headText := container.NewVBox(title, subtitle)
+	header := container.NewBorder(nil, nil,
+		container.NewPadded(brandBadge(40)), nil,
+		headText,
+	)
+
 	form := container.NewVBox(
-		widget.NewLabelWithStyle("ZZ 客户端", fyne.TextAlignCenter, fyne.TextStyle{Bold: true}),
-		widget.NewLabel("账号密码登录;首次登录自动签发设备证书(每账号最多 2 台)。"),
+		header,
+		widget.NewSeparator(),
 		widget.NewForm(
 			widget.NewFormItem("服务器", server),
 			widget.NewFormItem("指纹", pin),
@@ -272,7 +303,7 @@ func (g *gui) showLogin() {
 		remember,
 		msg,
 		loginBtn,
-		widget.NewLabel("登录失败 5 次锁定 10 分钟;忘记密码请联系管理员。"),
+		widget.NewLabel("首次登录自动签发设备证书(每账号最多 2 台);登录失败 5 次锁定 10 分钟。"),
 	)
 	g.win.SetContent(container.NewPadded(form))
 	g.win.Show()
@@ -291,60 +322,88 @@ func (g *gui) showMain() {
 	g.win.Resize(fyne.NewSize(560, 720))
 	g.win.CenterOnScreen()
 
+	// 应用头:品牌角标 + 标题 + 账户胶囊 + 溢出菜单。
+	logoBg := canvas.NewRectangle(colBrand)
+	logoBg.CornerRadius = 8
+	logoText := canvas.NewText("ZZ", colWhite)
+	logoText.TextSize = 14
+	logoText.TextStyle = fyne.TextStyle{Bold: true}
+	logo := container.NewStack(logoBg, container.NewCenter(logoText))
+	titleText := canvas.NewText("ZZ 通道", colTextPrimary)
+	titleText.TextSize = 16
+	titleText.TextStyle = fyne.TextStyle{Bold: true}
+	subText := canvas.NewText("内网服务接入", colTextMuted)
+	subText.TextSize = 11
+	titleBox := container.NewVBox(titleText, subText)
+	userLabel := widget.NewLabel("")
+	overflow := widget.NewButton("⋯", g.showOverflow)
+	header := container.NewPadded(container.NewBorder(nil, nil,
+		container.NewHBox(logo, titleBox), container.NewHBox(userLabel, overflow), nil))
+
+	// 状态色带:一条色带说清全局(在线/重连/离线各一色)。
 	status := widget.NewLabel("连接中…")
-	status.Importance = widget.LowImportance
 	statusDot := canvas.NewText("●", stateDotColor(clientcore.StateConnecting))
-	statusDot.TextSize = 14
+	statusDot.TextSize = 12
+	statusBg := canvas.NewRectangle(statusTint(clientcore.StateConnecting))
+	statusBg.CornerRadius = 0
 	count := widget.NewLabel("")
+	stripInner := container.NewBorder(nil, nil, container.NewHBox(statusDot, status), count, nil)
+	statusStrip := container.NewStack(statusBg, container.NewPadded(stripInner))
+
 	search := widget.NewEntry()
 	search.SetPlaceHolder("搜索通道 / 云 / channel_id")
 	search.OnChanged = func(string) { g.rebuildCards() }
+	refreshBtn := widget.NewButtonWithIcon("", theme.ViewRefreshIcon(), func() { g.refresh(true) })
+	searchRow := container.NewPadded(container.NewBorder(nil, nil, nil, refreshBtn, search))
 
 	banner := widget.NewLabel("")
 	banner.Wrapping = fyne.TextWrapWord
 	banner.Importance = widget.WarningImportance
 	banner.Hide()
-	bannerWrap := container.NewVBox(banner)
+	retryBtn := widget.NewButton("立即重试", func() {
+		if g.client != nil {
+			g.client.RetryNow()
+		}
+	})
+	retryBtn.Importance = widget.HighImportance
+	retryBtn.Hide()
+	bannerWrap := container.NewVBox(container.NewBorder(nil, nil, banner, retryBtn, nil))
 
-	userLabel := widget.NewLabel("")
-	header := container.NewVBox(
-		container.NewBorder(nil, nil, container.NewHBox(statusDot, status), container.NewHBox(count, userLabel), nil),
-		bannerWrap,
-		search,
-	)
-	toolbar := container.NewVBox(
-		container.NewHBox(
-			widget.NewButton("刷新", func() { g.refresh(true) }),
-			widget.NewButton("设置", g.showSettings),
-			widget.NewButton("诊断", g.showDiagnostics),
-			widget.NewButton("退出登录", func() {
-				g.loggingOut = true
-				g.client.Logout()
-			}),
-		),
-		container.NewHBox(
-			widget.NewButton("全部启用", func() { g.enableAll() }),
-			widget.NewButton("全部停止", func() { g.stopAll() }),
-			widget.NewButton("立即重试", func() { g.client.RetryNow() }),
-		),
-	)
+	notice := widget.NewLabel("")
+	notice.Wrapping = fyne.TextWrapWord
+	notice.Importance = widget.DangerImportance
+	notice.Hide()
+	noticeWrap := container.NewVBox(notice)
+
+	top := container.NewVBox(header, statusStrip, noticeWrap, bannerWrap, searchRow)
+
+	enableBtn := widget.NewButton("全部启用常用", func() { g.enableAll() })
+	stopBtn := widget.NewButton("全部停止", func() { g.stopAll() })
+	diagBtn := widget.NewButton("诊断", g.showDiagnostics)
+	footer := container.NewPadded(container.NewBorder(nil, nil,
+		container.NewHBox(enableBtn, stopBtn), diagBtn, nil))
 
 	g.mu.Lock()
 	g.cardViews = map[string]*cardView{}
 	g.cloudBox = map[string]*fyne.Container{}
+	g.knownViews = map[string]proto.ChannelView{}
 	g.orderKey = ""
 	g.mu.Unlock()
 	cards := container.NewVBox()
 	scroll := container.NewScroll(cards)
 	g.statusLabel = status
 	g.statusDot = statusDot
+	g.statusBg = statusBg
 	g.banner = banner
 	g.bannerWrap = bannerWrap
+	g.retryBtn = retryBtn
+	g.notice = notice
+	g.noticeWrap = noticeWrap
 	g.userLabel = userLabel
 	g.countLabel = count
 	g.searchEntry = search
 	g.cardsBox = cards
-	g.win.SetContent(container.NewBorder(container.NewVBox(header, toolbar), nil, nil, nil, scroll))
+	g.win.SetContent(container.NewBorder(top, footer, nil, nil, scroll))
 
 	// 关闭窗口 = 隐藏到托盘,不退出。
 	g.win.SetCloseIntercept(func() { g.win.Hide() })
@@ -479,18 +538,33 @@ func (g *gui) refresh(force bool) {
 		g.statusDot.Color = stateDotColor(state)
 		g.statusDot.Refresh()
 	}
+	if g.statusBg != nil {
+		g.statusBg.FillColor = statusTint(state)
+		g.statusBg.Refresh()
+	}
 	if g.banner != nil && g.bannerWrap != nil {
 		if state == clientcore.StateReconnecting {
-			att, _, _ := c.ReconnectInfo()
-			g.banner.SetText(fmt.Sprintf("⚠ 链路已断开,正在重连(第 %d 次)。本地端口仍在监听,新连接会被立即重置(RST);请稍后重试,或点「立即重试」。", att))
+			att, next, _ := c.ReconnectInfo()
+			wait := int(time.Until(next).Seconds())
+			if wait < 0 {
+				wait = 0
+			}
+			g.banner.SetText(fmt.Sprintf("链路已断开，正在重连（第 %d 次）——约 %d 秒后重试（退避间隔 1→2→4→8→16→30s）。本地端口仍监听，新连接会被立即重置（RST）。", att, wait))
 			g.banner.Show()
+			if g.retryBtn != nil {
+				g.retryBtn.Show()
+			}
 		} else {
 			g.banner.Hide()
+			if g.retryBtn != nil {
+				g.retryBtn.Hide()
+			}
 		}
 		g.bannerWrap.Refresh()
 	}
-	g.userLabel.SetText(" · " + c.User())
+	g.userLabel.SetText(c.User())
 	g.countLabel.SetText(fmt.Sprintf("可用 %d 条(监听 %d 条)", len(chans), listening))
+	g.detectRevoked(chans)
 	g.rebuildCards()
 	for _, ch := range chans {
 		if v := g.cardViews[ch.View.ChannelID]; v != nil {
@@ -498,6 +572,36 @@ func (g *gui) refresh(force bool) {
 		}
 	}
 	g.installTray(chans)
+}
+
+// detectRevoked 对比前后两次的通道集合：服务端下发的通道消失即视为权限被撤销，
+// 从列表移除并弹出撤销提示（C8）。首次刷新只建立基线，不误报。
+func (g *gui) detectRevoked(chans []*clientcore.ChannelStatus) {
+	cur := make(map[string]proto.ChannelView, len(chans))
+	for _, ch := range chans {
+		cur[ch.View.ChannelID] = ch.View
+	}
+	var gone []string
+	for id, v := range g.knownViews {
+		if _, ok := cur[id]; !ok {
+			gone = append(gone, v.Name)
+			delete(g.cardViews, id)
+			delete(g.enabled, id)
+		}
+	}
+	g.knownViews = cur
+	if len(gone) == 0 {
+		return
+	}
+	names := strings.Join(gone, "、")
+	g.diag.add("权限撤销: " + names)
+	if g.notice != nil {
+		g.notice.SetText("权限已撤销：" + names + " · 已从列表移除")
+		g.notice.Show()
+		if g.noticeWrap != nil {
+			g.noticeWrap.Refresh()
+		}
+	}
 }
 
 func (g *gui) rebuildCards() {
@@ -537,9 +641,18 @@ func (g *gui) rebuildCards() {
 	g.cardsBox.RemoveAll()
 	g.cloudBox = map[string]*fyne.Container{}
 
+	counts := map[string]int{}
+	for _, ch := range list {
+		cloud := ch.View.CloudDisplay
+		if cloud == "" {
+			cloud = ch.View.Cloud
+		}
+		counts[cloud]++
+	}
+
 	var cur string
 	var box *fyne.Container
-	for i, ch := range list {
+	for _, ch := range list {
 		cloud := ch.View.CloudDisplay
 		if cloud == "" {
 			cloud = ch.View.Cloud
@@ -548,7 +661,10 @@ func (g *gui) rebuildCards() {
 			cur = cloud
 			box = container.NewVBox()
 			g.cloudBox[cloud] = box
-			g.cardsBox.Add(widget.NewLabelWithStyle(cloud, fyne.TextAlignLeading, fyne.TextStyle{Bold: true}))
+			head := container.NewBorder(nil, nil,
+				widget.NewLabelWithStyle(cloud, fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+				widget.NewLabel(fmt.Sprintf("%d 条", counts[cloud])), nil)
+			g.cardsBox.Add(head)
 			g.cardsBox.Add(box)
 		}
 		cv, ok := g.cardViews[ch.View.ChannelID]
@@ -557,7 +673,6 @@ func (g *gui) rebuildCards() {
 			g.cardViews[ch.View.ChannelID] = cv
 		}
 		box.Add(cv.card)
-		_ = i
 	}
 }
 
@@ -569,31 +684,34 @@ func (g *gui) searchText() string {
 }
 
 func (g *gui) newCard(v proto.ChannelView) *cardView {
+	dot := canvas.NewText("●", dotColor(false, false))
+	dot.TextSize = 10
 	title := widget.NewLabelWithStyle(v.Name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	protoName := "TCP"
 	if v.Proto == "udp" {
 		protoName = "UDP"
 	}
-	protoChip := widget.NewLabelWithStyle(" "+protoName+" ", fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
-	chips := container.NewHBox(protoChip)
+	chips := container.NewHBox(newChip(protoName, colBrand, colBlueTint))
 	if g.isHighRisk(v) {
-		risk := widget.NewLabelWithStyle(" 高危 ", fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
-		risk.Importance = widget.DangerImportance
-		chips.Add(risk)
+		chips.Add(newChip("高危·默认关", colError, colRedTint))
 	}
-	top := container.NewBorder(nil, nil, title, chips, nil)
+	// 标题行:状态点 + 名称 + 协议胶囊,右侧放主操作开关。
+	topLeft := container.NewHBox(dot, title, chips)
+	sw := newSwitchToggle(false, func(on bool) { g.onToggle(v.ChannelID, on) })
+	top := container.NewBorder(nil, nil, topLeft, sw, nil)
 
 	sub := widget.NewLabel("127.0.0.1:—")
 	sub.Wrapping = fyne.TextWrapWord
+	sub.Importance = widget.LowImportance
 	status := widget.NewLabel("未连接")
 	status.Importance = widget.LowImportance
-	btn := widget.NewButton("连接", func() { g.toggle(v.ChannelID) })
 	open := widget.NewButton("连接串", func() { g.showConnString(v.ChannelID) })
-	copyBtn := widget.NewButton("复制端口", func() { g.copyPort(v.ChannelID) })
-	body := container.NewVBox(top, sub, container.NewHBox(status, btn, open, copyBtn))
+	copyBtn := widget.NewButton("复制地址", func() { g.copyPort(v.ChannelID) })
+	footer := container.NewBorder(nil, nil, status, container.NewHBox(copyBtn, open), nil)
+	body := container.NewVBox(top, sub, widget.NewSeparator(), footer)
 	card := widget.NewCard("", "", body)
-	card.Resize(fyne.NewSize(520, 160))
-	return &cardView{card: card, title: title, sub: sub, status: status, btn: btn}
+	card.Resize(fyne.NewSize(520, 150))
+	return &cardView{card: card, title: title, sub: sub, status: status, toggle: sw, dot: dot}
 }
 
 func (g *gui) updateCard(cv *cardView, ch *clientcore.ChannelStatus) {
@@ -631,39 +749,46 @@ func (g *gui) updateCard(cv *cardView, ch *clientcore.ChannelStatus) {
 			cv.status.SetText("暂不可用")
 			cv.status.Importance = widget.WarningImportance
 		}
-		cv.btn.SetText("断开")
 	} else {
 		cv.sub.SetText(fmt.Sprintf("127.0.0.1:%s · %s · 已停止%s", port, protoName, rate))
 		cv.status.SetText("已停止")
 		cv.status.Importance = widget.LowImportance
-		cv.btn.SetText("连接")
 	}
 	if ch.Error != "" {
 		cv.status.SetText(short(ch.Error, 40))
 		cv.status.Importance = widget.DangerImportance
 	}
+	if cv.toggle != nil {
+		cv.toggle.SetOn(ch.Listening)
+	}
+	if cv.dot != nil {
+		cv.dot.Color = dotColor(ch.Listening, online)
+		cv.dot.Refresh()
+	}
 	cv.card.Refresh()
 }
 
-func (g *gui) toggle(channelID string) {
+// onToggle 处理通道行开关:开=连接,关=断开;高危通道开启需二次确认。
+func (g *gui) onToggle(channelID string, on bool) {
 	c := g.client
 	if c == nil {
 		return
 	}
-	ch := findChannel(c.Channels(), channelID)
-	if ch != nil && ch.Listening {
+	if !on {
 		c.DisconnectChannel(channelID)
 		g.diag.add("停止监听: " + channelID)
 		g.refresh(true)
 		return
 	}
-	// 高危通道单条开启需二次确认(批量启用/自动启用则直接跳过)。
+	ch := findChannel(c.Channels(), channelID)
 	if ch != nil && g.isHighRisk(ch.View) {
 		dialog.ShowConfirm("确认开启高危通道",
 			"该通道疑似 SSH/跳板等高风险访问("+ch.View.Name+"),确认在本机开启本地端口?",
 			func(ok bool) {
 				if ok {
 					g.connectChannel(channelID)
+				} else if v := g.cardViews[channelID]; v != nil {
+					v.toggle.SetOn(false)
 				}
 			}, g.win)
 		return
@@ -680,6 +805,9 @@ func (g *gui) connectChannel(channelID string) {
 	g.enabled[channelID] = true
 	if _, err := c.ConnectChannel(channelID); err != nil {
 		g.diag.add("连接失败 " + channelID + ": " + err.Error())
+		if v := g.cardViews[channelID]; v != nil {
+			v.toggle.SetOn(false)
+		}
 		dialog.ShowError(errors.New(humanErr(err)), g.win)
 		return
 	}
@@ -733,6 +861,7 @@ func (g *gui) onEvent(ev clientcore.Event) {
 		g.mu.Lock()
 		g.cardViews = map[string]*cardView{}
 		g.cloudBox = map[string]*fyne.Container{}
+		g.knownViews = map[string]proto.ChannelView{}
 		g.orderKey = ""
 		g.epoch++
 		g.mu.Unlock()
@@ -897,7 +1026,7 @@ func (g *gui) installTray(chans []*clientcore.ChannelStatus) {
 	items = append(items,
 		auto,
 		fyne.NewMenuItemSeparator(),
-		fyne.NewMenuItem("退出登录", func() { g.loggingOut = true; g.client.Logout() }),
+		fyne.NewMenuItem("退出登录", g.doLogout),
 		fyne.NewMenuItem("退出 ZZ", g.confirmQuit),
 	)
 	menu := fyne.NewMenu("ZZ", items...)
@@ -934,6 +1063,31 @@ func (g *gui) confirmQuit() {
 		g.diag.add("退出 ZZ:已停止全部监听")
 		g.app.Quit()
 	}, g.win)
+}
+
+// doLogout 主动退出登录(与退出 ZZ 不同):只回登录页,不停掉托盘进程。
+func (g *gui) doLogout() {
+	if g.client == nil {
+		return
+	}
+	g.loggingOut = true
+	g.client.Logout()
+}
+
+// showOverflow 打开应用头「⋯」溢出菜单:设置 / 诊断 / 退出登录。
+func (g *gui) showOverflow() {
+	if g.win == nil {
+		return
+	}
+	menu := fyne.NewMenu("",
+		fyne.NewMenuItem("设置", g.showSettings),
+		fyne.NewMenuItem("诊断", g.showDiagnostics),
+		fyne.NewMenuItemSeparator(),
+		fyne.NewMenuItem("退出登录", g.doLogout),
+	)
+	pop := widget.NewPopUpMenu(menu, g.win.Canvas())
+	sz := g.win.Canvas().Size()
+	pop.ShowAtPosition(fyne.NewPos(sz.Width-180, 60))
 }
 
 func (g *gui) showSettings() {

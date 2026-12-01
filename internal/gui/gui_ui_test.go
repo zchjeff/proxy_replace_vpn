@@ -549,8 +549,8 @@ func TestUIMainCardsSearchAndToggle(t *testing.T) {
 		!strings.Contains(got, "TCP") || !strings.Contains(got, "监听中") || !strings.Contains(got, "2 会话") {
 		t.Fatalf("TCP 卡片 = %q", got)
 	}
-	if got := tcpView.status.Text; got != "监听中" || tcpView.btn.Text != "断开" {
-		t.Fatalf("TCP 卡片状态 = %q / %q", got, tcpView.btn.Text)
+	if got := tcpView.status.Text; got != "监听中" || !tcpView.toggle.On {
+		t.Fatalf("TCP 卡片状态 = %q / 开关 = %v", got, tcpView.toggle.On)
 	}
 	if got := g.cardViews["ch-b-01"].sub.Text; !strings.Contains(got, "UDP") || !strings.Contains(got, "已停止") {
 		t.Fatalf("UDP 卡片 = %q", got)
@@ -574,22 +574,22 @@ func TestUIMainCardsSearchAndToggle(t *testing.T) {
 	fc.mu.Lock()
 	fc.mutateOnConnect = true
 	fc.mu.Unlock()
-	test.Tap(g.cardViews["ch-b-01"].btn)
+	test.Tap(g.cardViews["ch-b-01"].toggle)
 	if len(fc.connectCalls) != 1 || fc.connectCalls[0] != "ch-b-01" {
 		t.Fatalf("连接调用 = %v", fc.connectCalls)
 	}
 	if got := g.cardViews["ch-b-01"].status.Text; got != "监听中" {
 		t.Fatalf("连接后状态 = %q", got)
 	}
-	if got := g.cardViews["ch-b-01"].btn.Text; got != "断开" {
-		t.Fatalf("连接后按钮 = %q", got)
+	if !g.cardViews["ch-b-01"].toggle.On {
+		t.Fatal("连接后开关应为开")
 	}
 	if got := g.countLabel.Text; !strings.Contains(got, "监听 2 条") {
 		t.Fatalf("连接后计数 = %q", got)
 	}
 
 	// 再点「断开」→ 停止监听
-	test.Tap(g.cardViews["ch-b-01"].btn)
+	test.Tap(g.cardViews["ch-b-01"].toggle)
 	if len(fc.disconnectCalls) != 1 || fc.disconnectCalls[0] != "ch-b-01" {
 		t.Fatalf("断开调用 = %v", fc.disconnectCalls)
 	}
@@ -889,13 +889,9 @@ func TestUIUserLogoutNoForcedReason(t *testing.T) {
 	g := newTestGUI(t, fc)
 	g.showMain()
 
-	btn := findButton(g.win.Content(), "退出登录")
-	if btn == nil {
-		t.Fatal("主窗口缺少退出登录按钮")
-	}
-	test.Tap(btn)
+	g.doLogout()
 	if !fc.logoutDone {
-		t.Fatal("点击退出登录没有调用内核 Logout")
+		t.Fatal("退出登录没有调用内核 Logout")
 	}
 	g.onEvent(clientcore.Event{Type: clientcore.EventLogout})
 	if g.forceMsg != "" {

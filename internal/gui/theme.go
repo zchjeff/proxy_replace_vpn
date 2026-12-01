@@ -54,7 +54,7 @@ func (zzTheme) Icon(n fyne.ThemeIconName) fyne.Resource { return theme.DefaultTh
 func (zzTheme) Size(n fyne.ThemeSizeName) float32 {
 	switch n {
 	case theme.SizeNamePadding:
-		return 6
+		return 8
 	case theme.SizeNameText:
 		return 14
 	case theme.SizeNameScrollBar:
@@ -62,11 +62,11 @@ func (zzTheme) Size(n fyne.ThemeSizeName) float32 {
 	case theme.SizeNameSeparatorThickness:
 		return 1
 	case theme.SizeNameInputRadius:
-		return 6
+		return 8
 	case theme.SizeNameButtonRadius:
-		return 6
+		return 8
 	case theme.SizeNameCardRadius:
-		return 10
+		return 14
 	}
 	return theme.DefaultTheme().Size(n)
 }
@@ -80,5 +80,17 @@ func stateDotColor(s clientcore.State) color.Color {
 		return color.NRGBA{R: 217, G: 119, B: 6, A: 255}
 	default:
 		return color.NRGBA{R: 148, G: 163, B: 184, A: 255}
+	}
+}
+
+// statusTint 返回整条状态色带的底色:在线浅绿、连接/重连浅琥珀、离线浅灰。
+func statusTint(s clientcore.State) color.Color {
+	switch s {
+	case clientcore.StateConnected:
+		return colGreenTint
+	case clientcore.StateConnecting, clientcore.StateReconnecting:
+		return colAmberTint
+	default:
+		return colGrayTint
 	}
 }

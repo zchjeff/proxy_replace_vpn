@@ -51,6 +51,15 @@ func showConnStringDialog(g *gui, channelID string) {
 		return widget.NewButton("复制", func() { g.win.Clipboard().SetContent(text) })
 	}
 
+	muted := func(s string) *widget.Label {
+		l := widget.NewLabel(s)
+		l.Importance = widget.LowImportance
+		return l
+	}
+	sectionLabel := func(s string) *widget.Label {
+		return widget.NewLabelWithStyle(s, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	}
+
 	testBtn := widget.NewButton("测试本地端口", func() {
 		if !listening {
 			dialog.ShowInformation("未监听", "该通道当前没有本地监听端口,请先启用。", g.win)
@@ -90,36 +99,59 @@ func showConnStringDialog(g *gui, channelID string) {
 		g.refresh(false)
 	})
 
-	rows := []fyne.CanvasObject{
+	// 页头:名称 + 协议 / 云 / 状态胶囊。
+	protoColor := colBrand
+	if isUDP {
+		protoColor = colSuccess
+	}
+	statusChip := newChip("监听中", colSuccess, colGreenTint)
+	if !listening {
+		statusChip = newChip("已停止", colTextMuted, colGrayTint)
+	}
+	header := container.NewVBox(
 		widget.NewLabelWithStyle(ch.View.Name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-		widget.NewLabel(fmt.Sprintf("%s · %s · %d 条会话", ch.View.CloudDisplay, protoLabel(ch), ch.Sessions.Load())),
+		container.NewHBox(
+			newChip(protoLabel(ch), colWhite, protoColor),
+			newChip(ch.View.CloudDisplay, colTextMuted, colGrayTint),
+			statusChip,
+			muted(fmt.Sprintf("会话 %d 条", ch.Sessions.Load())),
+		),
+	)
+
+	rows := []fyne.CanvasObject{
+		header,
 		widget.NewSeparator(),
-		widget.NewLabel("本地地址"),
+		sectionLabel("本地地址"),
 		container.NewBorder(nil, nil, nil, copyBtn(host), addrEntry),
+		muted("连接串只指向 127.0.0.1;真实 target 与 agent 地址不会下发到客户端。"),
+		widget.NewSeparator(),
 	}
 	if isUDP {
 		rows = append(rows,
-			widget.NewLabel("Dig 测试"),
+			sectionLabel("Dig 测试"),
 			container.NewBorder(nil, nil, nil, copyBtn(dig), digEntry),
-			widget.NewLabel("UDP 通道无「连接串」概念,可用 dig / nc -u 等 UDP 客户端访问本地端口。"),
+			muted("UDP 通道无「连接串」概念,可用 dig / nc -u 等 UDP 客户端访问本地端口。"),
 		)
 	} else {
 		rows = append(rows,
-			widget.NewLabel("MySQL"),
+			sectionLabel("MySQL"),
 			container.NewBorder(nil, nil, nil, copyBtn(mysql), mysqlEntry),
-			widget.NewLabel("JDBC"),
+			sectionLabel("JDBC"),
 			container.NewBorder(nil, nil, nil, copyBtn(jdbc), jdbcEntry),
 		)
 	}
 	rows = append(rows,
-		widget.NewLabel("连接串只指向 127.0.0.1;真实 target 与 agent 地址不会下发到客户端。"),
 		widget.NewSeparator(),
 		container.NewGridWithColumns(2, testBtn, switchPort),
 		disconnect,
 	)
 	body := container.NewVBox(rows...)
-	d := dialog.NewCustom("连接串 · "+ch.View.ChannelID, "关闭", body, g.win)
-	d.Resize(fyne.NewSize(560, 460))
+	title := "连接详情 · " + ch.View.ChannelID
+	if isUDP {
+		title = "连接详情 · " + ch.View.ChannelID + " (UDP)"
+	}
+	d := dialog.NewCustom(title, "关闭", container.NewPadded(body), g.win)
+	d.Resize(fyne.NewSize(580, 500))
 	d.Show()
 }
 

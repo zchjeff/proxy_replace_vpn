@@ -23,6 +23,8 @@ import (
 	"zz/internal/transport"
 )
 
+// showSettingsDialog 展示 C6:连接 / 行为 / 本地端口 / 设备证书 / 关于。
+// 顶部分区标题 + 统一页头,底部「取消 / 保存」。表单标签与按键文案保持不变以兼容测试。
 func showSettingsDialog(g *gui) {
 	g.mu.Lock()
 	cfg := g.cfg
@@ -46,6 +48,7 @@ func showSettingsDialog(g *gui) {
 	refresh.Step = 5
 	refresh.SetValue(float64(maxInt(cfg.RefreshSecs, 5)))
 	refreshLabel := widget.NewLabel(fmt.Sprintf("界面刷新: %ds", maxInt(cfg.RefreshSecs, 5)))
+	refreshLabel.Importance = widget.LowImportance
 	refresh.OnChanged = func(v float64) {
 		refreshLabel.SetText(fmt.Sprintf("界面刷新: %ds", int(v)))
 	}
@@ -57,6 +60,7 @@ func showSettingsDialog(g *gui) {
 	fpText := deviceFingerprint()
 	fpLabel := widget.NewLabel(fpText)
 	fpLabel.Wrapping = fyne.TextWrapBreak
+	fpLabel.Importance = widget.LowImportance
 	copyFP := widget.NewButton("复制", func() {
 		g.win.Clipboard().SetContent(fpText)
 		g.diag.add("已复制设备指纹")
@@ -94,12 +98,20 @@ func showSettingsDialog(g *gui) {
 		d.Show()
 	})
 
-	// 分节标题:让 16 行设置分块,避免信息层级塌陷。用空 label 的 FormItem,
-	// 不影响按 label 取值(测试按"主服务器""本地端口起"等精确匹配)。
-	section := func(title string) *widget.FormItem {
-		l := widget.NewLabelWithStyle(title, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-		return widget.NewFormItem("", l)
+	muted := func(s string) *widget.Label {
+		l := widget.NewLabel(s)
+		l.Importance = widget.LowImportance
+		return l
 	}
+	// 分节:左侧一枚品牌色圆点 + 加粗标题,强化层级(不改表单标签,兼容测试)。
+	section := func(title string) *widget.FormItem {
+		head := container.NewHBox(
+			newChip(" ", colBrand, colBrand),
+			widget.NewLabelWithStyle(title, fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+		)
+		return widget.NewFormItem("", head)
+	}
+
 	items := []*widget.FormItem{
 		section("连接"),
 		widget.NewFormItem("主服务器", server),
@@ -115,35 +127,35 @@ func showSettingsDialog(g *gui) {
 		section("本地端口"),
 		widget.NewFormItem("本地端口起", portMin),
 		widget.NewFormItem("本地端口止", portMax),
+		widget.NewFormItem("", muted("客户端只监听 127.0.0.1;端口占用会自动顺延。")),
 		section("设备证书"),
 		widget.NewFormItem("设备证书", widget.NewLabel(certSummary(g))),
 		widget.NewFormItem("", reissue),
 		widget.NewFormItem("设备指纹", container.NewBorder(nil, nil, nil, copyFP, fpLabel)),
 		section("关于"),
 		widget.NewFormItem("版本", container.NewHBox(widget.NewLabel(buildinfo.Version), update)),
-		widget.NewFormItem("日志目录", widget.NewLabel(stateDir()+"(保留 7 天)")),
-		widget.NewFormItem("提示", widget.NewLabel("改服务器/账号后需重新登录生效;换机需管理员吊销旧证书。")),
+		widget.NewFormItem("日志目录", widget.NewLabel(stateDir()+" (保留 7 天)")),
+		widget.NewFormItem("提示", muted("改服务器/账号后需重新登录生效;换机需管理员吊销旧证书。")),
 	}
+	form := widget.NewForm(items...)
 
-	d := dialog.NewForm("设置", "保存", "取消", items, func(ok bool) {
-		if !ok {
-			return
-		}
+	// save 校验并落盘;返回 (ok, changedServer)。changedServer 由调用方在关闭对话框后再提示。
+	save := func() (bool, bool) {
 		addr := strings.TrimSpace(server.Text)
 		p := strings.TrimSpace(pin.Text)
 		if addr == "" {
 			dialog.ShowInformation("设置", "服务器地址不能为空。", g.win)
-			return
+			return false, false
 		}
 		if _, err := transport.ParsePin(p); err != nil {
 			dialog.ShowInformation("设置", "服务器指纹格式不对: "+err.Error(), g.win)
-			return
+			return false, false
 		}
 		pmin, err1 := strconv.Atoi(strings.TrimSpace(portMin.Text))
 		pmax, err2 := strconv.Atoi(strings.TrimSpace(portMax.Text))
 		if err1 != nil || err2 != nil || pmin <= 0 || pmax < pmin || pmax > 65535 {
 			dialog.ShowInformation("设置", "端口范围不合法(应为 1..65535 且起 ≤ 止)。", g.win)
-			return
+			return false, false
 		}
 		next := ClientConfig{
 			ServerAddr: addr, ServerPin: p, User: strings.TrimSpace(user.Text),
@@ -152,7 +164,7 @@ func showSettingsDialog(g *gui) {
 		}
 		if err := saveClientConfig(next); err != nil {
 			dialog.ShowError(err, g.win)
-			return
+			return false, false
 		}
 		if err := autoStartFn(next.AutoStart); err != nil {
 			dialog.ShowInformation("开机自启", "设置失败: "+err.Error(), g.win)
@@ -166,11 +178,46 @@ func showSettingsDialog(g *gui) {
 			g.client.SetServers(addr, next.AltServer)
 		}
 		g.diag.add(fmt.Sprintf("设置已保存:刷新 %ds,端口 %d-%d", next.RefreshSecs, pmin, pmax))
+		return true, changedServer
+	}
+
+	var d *dialog.CustomDialog
+	cancel := widget.NewButton("取消", func() {
+		if d != nil {
+			d.Hide()
+		}
+	})
+	saveBtn := widget.NewButton("保存", func() {
+		ok, changedServer := save()
+		if !ok {
+			return // 校验失败:保留设置页,顶部提示错误
+		}
+		if d != nil {
+			d.Hide()
+		}
 		if changedServer {
 			dialog.ShowInformation("设置", "服务器/账号已保存,请退出登录后重新登录生效。", g.win)
 		}
-	}, g.win)
-	d.Resize(fyne.NewSize(620, 620))
+	})
+	saveBtn.Importance = widget.HighImportance
+
+	header := container.NewBorder(nil, nil,
+		newChip("ZZ", colWhite, colBrand), nil,
+		container.NewVBox(
+			widget.NewLabelWithStyle("设置", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+			muted("常规 · 设备证书 · 关于"),
+		),
+	)
+	footer := container.NewBorder(nil, nil, nil, container.NewHBox(cancel, saveBtn), nil)
+	content := container.NewBorder(
+		container.NewPadded(header),
+		container.NewPadded(footer),
+		nil, nil,
+		container.NewPadded(form),
+	)
+
+	d = dialog.NewCustomWithoutButtons("设置", content, g.win)
+	d.Resize(fyne.NewSize(660, 700))
 	d.Show()
 }
 

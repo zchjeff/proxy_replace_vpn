@@ -1,9 +1,9 @@
 ; ZZ Windows 安装包（Inno Setup 6）
 ; 由 scripts/packaging/windows/build.ps1 调用：
-;   ISCC.exe /DAppVersion=0.1.0 zz-gui.iss
+;   ISCC.exe /DAppVersion=1.2.3 zz-gui.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.0.0"
 #endif
 
 #define AppName "ZZ 客户端"

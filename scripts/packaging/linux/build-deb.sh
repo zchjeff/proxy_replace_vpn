@@ -5,7 +5,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
-VERSION=${1:-0.1.0}
+VERSION=${1:?用法: $0 <版本号(from git tag)> [架构]}
 ARCH=${2:-$(dpkg --print-architecture)}
 
 case "$VERSION" in
