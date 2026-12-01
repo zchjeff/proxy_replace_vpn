@@ -40,6 +40,12 @@
     <form class="inline" method="post" action="/users/unlock"><input type="hidden" name="name" value="{{.U.Name}}"><button class="btn">解除登录锁定</button></form>
     <a class="btn" href="/users">返回列表</a>
   </div>
+  <form method="post" action="/users/password" style="margin-top:16px;border-top:1px solid var(--border);padding-top:14px">
+    <input type="hidden" name="name" value="{{.U.Name}}">
+    <div class="field"><label>重置密码(留空自动生成一次性密码)</label><input type="password" name="password" autocomplete="new-password"></div>
+    <p class="footer">至少 8 位且含字母和数字;留空则生成一次性密码并只显示一次。改密后该账号需重新登录。</p>
+    <button class="btn" type="submit">重置密码</button>
+  </form>
 </div>
 
 <div class="card">

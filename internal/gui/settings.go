@@ -20,6 +20,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"zz/internal/buildinfo"
+	"zz/internal/passpolicy"
 	"zz/internal/transport"
 )
 
@@ -42,7 +43,7 @@ func showSettingsDialog(g *gui) {
 	remember.SetChecked(cfg.RememberUser)
 	autoStart := widget.NewCheck("开机自启(写入登录项)", nil)
 	autoStart.SetChecked(cfg.AutoStart)
-	autoEnable := widget.NewCheck("登录后自动启用常用通道(高危默认关)", nil)
+	autoEnable := widget.NewCheck("启动时恢复上次启用的通道(新通道默认不启用)", nil)
 	autoEnable.SetChecked(cfg.AutoEnable)
 	refresh := widget.NewSlider(5, 300)
 	refresh.Step = 5
@@ -98,6 +99,10 @@ func showSettingsDialog(g *gui) {
 		d.Show()
 	})
 
+	changePass := widget.NewButton("修改密码", func() {
+		showChangePasswordDialog(g)
+	})
+
 	muted := func(s string) *widget.Label {
 		l := widget.NewLabel(s)
 		l.Importance = widget.LowImportance
@@ -128,6 +133,9 @@ func showSettingsDialog(g *gui) {
 		widget.NewFormItem("本地端口起", portMin),
 		widget.NewFormItem("本地端口止", portMax),
 		widget.NewFormItem("", muted("客户端只监听 127.0.0.1;端口占用会自动顺延。")),
+		section("账号安全"),
+		widget.NewFormItem("", changePass),
+		widget.NewFormItem("", muted("修改后当前连接继续可用;下次登录及断线重连需使用新密码。")),
 		section("设备证书"),
 		widget.NewFormItem("设备证书", widget.NewLabel(certSummary(g))),
 		widget.NewFormItem("", reissue),
@@ -161,6 +169,7 @@ func showSettingsDialog(g *gui) {
 			ServerAddr: addr, ServerPin: p, User: strings.TrimSpace(user.Text),
 			RememberUser: remember.Checked, AutoStart: autoStart.Checked, AutoEnable: autoEnable.Checked,
 			RefreshSecs: int(refresh.Value), PortMin: pmin, PortMax: pmax, AltServer: strings.TrimSpace(alt.Text),
+			EnabledChannels: cfg.EnabledChannels, // 保留已记住的启用集合,不被设置保存覆盖
 		}
 		if err := saveClientConfig(next); err != nil {
 			dialog.ShowError(err, g.win)
@@ -218,6 +227,52 @@ func showSettingsDialog(g *gui) {
 
 	d = dialog.NewCustomWithoutButtons("设置", content, g.win)
 	d.Resize(fyne.NewSize(660, 700))
+	d.Show()
+}
+
+// showChangePasswordDialog 弹出改密对话框:当前密码 / 新密码 / 确认新密码,
+// 前端校验一致性与强度后调内核自助改密。改密不中断当前连接。
+func showChangePasswordDialog(g *gui) {
+	if g.client == nil {
+		dialog.ShowInformation("修改密码", "请先登录。", g.win)
+		return
+	}
+	oldPass := widget.NewPasswordEntry()
+	newPass := widget.NewPasswordEntry()
+	confirm := widget.NewPasswordEntry()
+	d := dialog.NewForm("修改密码", "确定", "取消", []*widget.FormItem{
+		widget.NewFormItem("当前密码", oldPass),
+		widget.NewFormItem("新密码", newPass),
+		widget.NewFormItem("确认新密码", confirm),
+		widget.NewFormItem("", widget.NewLabel("至少 8 位且含字母和数字。改密后下次登录使用新密码。")),
+	}, func(ok bool) {
+		if !ok {
+			return
+		}
+		if strings.TrimSpace(oldPass.Text) == "" {
+			dialog.ShowInformation("修改密码", "请输入当前密码。", g.win)
+			return
+		}
+		if newPass.Text != confirm.Text {
+			dialog.ShowInformation("修改密码", "两次输入的新密码不一致。", g.win)
+			return
+		}
+		if err := passpolicy.Validate(newPass.Text); err != nil {
+			dialog.ShowInformation("修改密码", err.Error(), g.win)
+			return
+		}
+		if newPass.Text == oldPass.Text {
+			dialog.ShowInformation("修改密码", "新密码不能与当前密码相同。", g.win)
+			return
+		}
+		if err := g.client.ChangePassword(oldPass.Text, newPass.Text); err != nil {
+			dialog.ShowError(err, g.win)
+			return
+		}
+		g.diag.add("密码已修改,需重新登录")
+		dialog.ShowInformation("修改密码", "密码已修改。当前连接继续可用;下次登录请使用新密码。", g.win)
+	}, g.win)
+	d.Resize(fyne.NewSize(520, 300))
 	d.Show()
 }
 

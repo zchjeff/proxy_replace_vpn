@@ -293,7 +293,7 @@ func importStats(rows []importRow) (ok, add, upd, same, bad int) {
 
 func (c *Console) pageChannelImport(w http.ResponseWriter, r *http.Request, user string) {
 	c.render(w, r, "channelimport", map[string]any{
-		"User": user,
+		"User":   user,
 		"Sample": "channels:\n  - name: a-prod-mysql\n    cloud: a\n    target: 192.168.11.10:3306\n    groups: [dba, dev]\n    max_sessions: 10\n    idle_timeout: 30m\n",
 	})
 }
@@ -396,6 +396,7 @@ func (c *Console) doChannelImportApply(w http.ResponseWriter, r *http.Request, u
 	if len(msgs) == 0 {
 		msgs = append(msgs, "没有需要写入的变更")
 	}
+	c.notifyChannelsChanged()
 	c.flashOK(w, fmt.Sprintf("YAML 导入完成:新增 %d、更新 %d、无变化 %d\n%s", add, upd, same, strings.Join(msgs, "\n")))
 	http.Redirect(w, r, "/channels", http.StatusSeeOther)
 }

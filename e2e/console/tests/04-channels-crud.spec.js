@@ -130,19 +130,21 @@ test('编辑通道:target 超出云 cap 留在表单,给出上机扩 cap 指引'
 });
 
 test('详情页停用/启用:独立确认页,显示影响面', async ({ page }) => {
+  // 新通道默认停用,先走启用分支,再走停用分支
   await goto(page, '/channel/ch-cloud1-01?tab=config', 'cloud1-app');
   await page.click('a[href="/channel/ch-cloud1-01/toggle"]');
   await expect(page).toHaveURL(/\/channel\/ch-cloud1-01\/toggle$/);
+  await expect(page.locator('h1')).toContainText('启用通道');
+  await expect(page.locator('body')).toContainText('启用影响');
+  await page.locator('form[action="/channels/toggle"] button:has-text("确认启用")').click();
+  await expectFlash(page, /已启用/);
+
+  await goto(page, '/channel/ch-cloud1-01?tab=config', 'cloud1-app');
+  await page.click('a[href="/channel/ch-cloud1-01/toggle"]');
   await expect(page.locator('h1')).toContainText('停用通道');
   await expect(page.locator('body')).toContainText('停用影响');
   await page.locator('form[action="/channels/toggle"] button:has-text("确认停用")').click();
   await expectFlash(page, /已停用/);
-
-  await goto(page, '/channel/ch-cloud1-01?tab=config', 'cloud1-app');
-  await page.click('a[href="/channel/ch-cloud1-01/toggle"]');
-  await expect(page.locator('h1')).toContainText('启用通道');
-  await page.locator('form[action="/channels/toggle"] button:has-text("确认启用")').click();
-  await expectFlash(page, /已启用/);
   await shot(page, 'S5-channel-detail');
 });
 

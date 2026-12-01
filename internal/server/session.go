@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"zz/internal/authn"
+	"zz/internal/passpolicy"
 	"zz/internal/proto"
 	"zz/internal/store"
 	"zz/internal/transport"
@@ -270,6 +271,8 @@ func (sess *clientSession) handleControl(ctx context.Context, s transport.Stream
 		sess.handleAuthToken(ctx, s, env)
 	case proto.TypeCertEnroll:
 		sess.handleCertEnroll(ctx, s, env)
+	case proto.TypeChangePassword:
+		sess.handleChangePassword(ctx, s, env)
 	case proto.TypePing:
 		var ping proto.Ping
 		_ = env.Decode(&ping)
@@ -385,6 +388,46 @@ func (sess *clientSession) handleAuthToken(ctx context.Context, s transport.Stre
 		CertCount:  certCount,
 		CertQuota:  2,
 	})
+}
+
+// handleChangePassword 处理客户端自助改密:校验旧密码 → 校验强度 → 存新哈希 →
+// 吊销该账号全部登录 token → 留痕。当前在线会话不受影响,断线/重连需重登。
+func (sess *clientSession) handleChangePassword(ctx context.Context, s transport.Stream, env *proto.Envelope) {
+	u := sess.currentUser()
+	if u == nil {
+		sess.reply(s, env, proto.TypeChangePasswordResp, proto.ChangePasswordResp{OK: false, Code: proto.E1003})
+		return
+	}
+	var req proto.ChangePasswordReq
+	if err := env.Decode(&req); err != nil {
+		sess.reply(s, env, proto.TypeChangePasswordResp, proto.ChangePasswordResp{OK: false, Msg: err.Error()})
+		return
+	}
+	if !authn.VerifyPassword(u.PasswordHash, req.OldPassword) {
+		sess.reply(s, env, proto.TypeChangePasswordResp, proto.ChangePasswordResp{OK: false, Code: proto.E1001, Msg: "当前密码不正确"})
+		return
+	}
+	if err := passpolicy.Validate(req.NewPassword); err != nil {
+		sess.reply(s, env, proto.TypeChangePasswordResp, proto.ChangePasswordResp{OK: false, Msg: err.Error()})
+		return
+	}
+	hash, err := authn.HashPassword(req.NewPassword)
+	if err != nil {
+		sess.reply(s, env, proto.TypeChangePasswordResp, proto.ChangePasswordResp{OK: false, Msg: err.Error()})
+		return
+	}
+	if err := sess.srv.st.SetUserPassword(ctx, u.ID, hash); err != nil {
+		sess.reply(s, env, proto.TypeChangePasswordResp, proto.ChangePasswordResp{OK: false, Msg: err.Error()})
+		return
+	}
+	_ = sess.srv.st.RevokeUserTokens(ctx, u.ID)
+	_ = sess.srv.st.Log(ctx, u.Name, "user.passwd", "self", "客户端自助改密")
+	sess.mu.Lock()
+	if sess.user != nil {
+		sess.user.PasswordHash = hash
+	}
+	sess.mu.Unlock()
+	sess.reply(s, env, proto.TypeChangePasswordResp, proto.ChangePasswordResp{OK: true})
 }
 
 func (sess *clientSession) handleCertEnroll(ctx context.Context, s transport.Stream, env *proto.Envelope) {

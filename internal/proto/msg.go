@@ -3,30 +3,32 @@ package proto
 // 控制流消息类型。
 const (
 	// 客户端 ↔ ZZ
-	TypeAuthPassword    = "auth_password"
-	TypeAuthToken       = "auth_token"
-	TypeAuthResp        = "auth_resp"
-	TypeCertEnroll      = "cert_enroll"
-	TypeCertResp        = "cert_resp"
-	TypeListChannels    = "list_channels"
-	TypeChannelsResp    = "channels_resp"
-	TypePing            = "ping"
-	TypePong            = "pong"
-	TypeChannelsChanged = "channels_changed" // 服务端推送
-	TypeForceLogout     = "force_logout"     // 服务端推送
-	TypeListenAck       = "listen_ack"       // 客户端确认本地端口监听结果
+	TypeAuthPassword       = "auth_password"
+	TypeAuthToken          = "auth_token"
+	TypeAuthResp           = "auth_resp"
+	TypeCertEnroll         = "cert_enroll"
+	TypeCertResp           = "cert_resp"
+	TypeListChannels       = "list_channels"
+	TypeChannelsResp       = "channels_resp"
+	TypePing               = "ping"
+	TypePong               = "pong"
+	TypeChannelsChanged    = "channels_changed"     // 服务端推送
+	TypeForceLogout        = "force_logout"         // 服务端推送
+	TypeListenAck          = "listen_ack"           // 客户端确认本地端口监听结果
+	TypeChangePassword     = "change_password"      // 客户端自助改密
+	TypeChangePasswordResp = "change_password_resp" // 改密结果
 
 	// ZZ ↔ agent
-	TypeConfigPush  = "config_push"
-	TypeConfigAck   = "config_ack"
-	TypeStatsReq    = "stats_req"
-	TypeStats       = "stats"
-	TypeUDPOpen      = "udp_open"
-	TypeUDPOpenResp  = "udp_open_resp"
-	TypeUDPClose     = "udp_close"
-	TypeTestTarget   = "test_target"      // 控制台连接测试:让 agent 对通道目标做一次真实校验/拨号
+	TypeConfigPush     = "config_push"
+	TypeConfigAck      = "config_ack"
+	TypeStatsReq       = "stats_req"
+	TypeStats          = "stats"
+	TypeUDPOpen        = "udp_open"
+	TypeUDPOpenResp    = "udp_open_resp"
+	TypeUDPClose       = "udp_close"
+	TypeTestTarget     = "test_target"      // 控制台连接测试:让 agent 对通道目标做一次真实校验/拨号
 	TypeTestTargetResp = "test_target_resp" // 连接测试结果
-	TypeAlarm        = "alarm"
+	TypeAlarm          = "alarm"
 )
 
 // ---- 客户端 ↔ ZZ 载荷 ----
@@ -66,6 +68,19 @@ type CertResp struct {
 	CertPEM string `json:"cert_pem,omitempty"`
 	Count   int    `json:"count,omitempty"`
 	Quota   int    `json:"quota,omitempty"`
+}
+
+// ChangePasswordReq 客户端自助改密:需提供旧密码校验。
+type ChangePasswordReq struct {
+	OldPassword string `json:"old_password"`
+	NewPassword string `json:"new_password"`
+}
+
+// ChangePasswordResp 改密结果。
+type ChangePasswordResp struct {
+	OK   bool   `json:"ok"`
+	Code uint16 `json:"code,omitempty"`
+	Msg  string `json:"msg,omitempty"`
 }
 
 // ChannelView 客户端通道卡视图:只暴露本地端口 + 通道名 + 所属云,

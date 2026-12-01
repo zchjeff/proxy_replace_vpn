@@ -24,6 +24,9 @@ type ClientConfig struct {
 	PortMin      int    `yaml:"port_min"`
 	PortMax      int    `yaml:"port_max"`
 	AltServer    string `yaml:"alt_server"`
+	// EnabledChannels 记住上次启用的通道(通道 ID),下次启动据此恢复本地监听;
+	// 不在其中的通道(含新接入通道)默认不启用。
+	EnabledChannels []string `yaml:"enabled_channels"`
 }
 
 func defaultConfig() ClientConfig {

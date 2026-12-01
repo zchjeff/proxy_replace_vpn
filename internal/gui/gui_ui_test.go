@@ -45,10 +45,13 @@ type fakeClient struct {
 	enrollCalls int
 	enrollErr   error
 	reissued    []string
+	changeCalls [][2]string
+	changeErr   error
 	logoutCalls int
 	logoutDone  bool
 
 	retryCalls      int
+	refreshCalls    int
 	connectCalls    []string
 	disconnectCalls []string
 	mutateOnConnect bool
@@ -116,6 +119,13 @@ func (f *fakeClient) ReissueDevice(password string) error {
 	return nil
 }
 
+func (f *fakeClient) ChangePassword(oldPassword, newPassword string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.changeCalls = append(f.changeCalls, [2]string{oldPassword, newPassword})
+	return f.changeErr
+}
+
 func (f *fakeClient) Logout() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -169,6 +179,12 @@ func (f *fakeClient) Channels() []*clientcore.ChannelStatus {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].View.ChannelID < out[j].View.ChannelID })
 	return out
+}
+
+func (f *fakeClient) RefreshChannels() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refreshCalls++
 }
 
 func (f *fakeClient) ConnectChannel(id string) (int, error) {
@@ -381,6 +397,53 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("条件在 %s 内未满足", timeout)
+}
+
+// ---- 修改密码 ----
+
+func TestUIChangePasswordDialog(t *testing.T) {
+	fc := newFakeClient()
+	g := newTestGUI(t, fc)
+	g.newClient = func(clientcore.Options) (clientAPI, error) { return fc, nil }
+	g.showLogin()
+
+	// 两次新密码不一致 → 提示
+	g.showChangePassword()
+	top := topOverlay(g)
+	if top == nil {
+		t.Fatal("未弹出改密对话框")
+	}
+	formEntry(t, top, "当前密码").SetText("old-pass1")
+	formEntry(t, top, "新密码").SetText("new-pass1")
+	formEntry(t, top, "确认新密码").SetText("new-pass2")
+	test.Tap(findButton(top, "确定"))
+	if !containsText(topOverlay(g), "不一致") {
+		t.Fatalf("两次密码不一致未提示: %v", allTexts(topOverlay(g)))
+	}
+	clearOverlays(g)
+
+	// 弱密码 → 提示
+	g.showChangePassword()
+	top = topOverlay(g)
+	formEntry(t, top, "当前密码").SetText("old-pass1")
+	formEntry(t, top, "新密码").SetText("short")
+	formEntry(t, top, "确认新密码").SetText("short")
+	test.Tap(findButton(top, "确定"))
+	if !containsText(topOverlay(g), "8 个字符") {
+		t.Fatalf("弱密码未提示: %v", allTexts(topOverlay(g)))
+	}
+	clearOverlays(g)
+
+	// 正常 → 调内核
+	g.showChangePassword()
+	top = topOverlay(g)
+	formEntry(t, top, "当前密码").SetText("old-pass1")
+	formEntry(t, top, "新密码").SetText("new-pass1")
+	formEntry(t, top, "确认新密码").SetText("new-pass1")
+	test.Tap(findButton(top, "确定"))
+	if len(fc.changeCalls) != 1 || fc.changeCalls[0] != ([2]string{"old-pass1", "new-pass1"}) {
+		t.Fatalf("改密调用 = %v", fc.changeCalls)
+	}
 }
 
 // ---- C1 登录 ----
@@ -619,30 +682,47 @@ func TestUIMainReconnectingAndOfflineStatus(t *testing.T) {
 	}
 }
 
-func TestUIAutoEnableSkipsHighRisk(t *testing.T) {
+func TestUIRestoreEnabledChannels(t *testing.T) {
 	_, udp, ssh := testChannels()
 	fc := newFakeClient(udp, ssh)
 	fc.state = clientcore.StateConnected
 	g := newTestGUI(t, fc)
 	g.cfg.AutoEnable = true
+	// 上次启用了 udp(ch-b-01) 与一个高危 ssh 通道(ch-a-02);ch-a-01(未在记忆中)不应被恢复。
+	g.cfg.EnabledChannels = []string{"ch-b-01", "ch-a-02"}
 
-	g.autoEnable()
-	deadline := time.Now().Add(time.Second)
-	for {
-		g.mu.Lock()
-		normal := g.enabled["ch-b-01"]
-		risky := g.enabled["ch-a-02"]
-		g.mu.Unlock()
-		if normal && !risky {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("自动启用结果 = normal %v risky %v", normal, risky)
-		}
-		time.Sleep(10 * time.Millisecond)
+	g.restoreEnabled()
+
+	g.mu.Lock()
+	udpOn := g.enabled["ch-b-01"]
+	sshOn := g.enabled["ch-a-02"]
+	tcpOn := g.enabled["ch-a-01"]
+	g.mu.Unlock()
+	if !udpOn || !sshOn {
+		t.Fatalf("应恢复上次启用的通道: udp=%v ssh(高危)=%v", udpOn, sshOn)
 	}
-	if !strings.Contains(g.diag.text(), "高危通道默认不启用") {
-		t.Fatalf("诊断日志缺少高危提示: %s", g.diag.text())
+	if tcpOn {
+		t.Fatal("未在记忆集合内的通道不应被自动启用")
+	}
+}
+
+func TestUIEnabledChannelsPersisted(t *testing.T) {
+	_, udp, _ := testChannels()
+	fc := newFakeClient(udp)
+	fc.state = clientcore.StateConnected
+	g := newTestGUI(t, fc)
+
+	g.markEnabled("ch-b-01")
+
+	b, err := os.ReadFile(filepath.Join(os.Getenv("ZZ_STATE_DIR"), "client.yaml"))
+	if err != nil {
+		t.Fatalf("启用配置未落盘: %v", err)
+	}
+	if !strings.Contains(string(b), "enabled_channels:") || !strings.Contains(string(b), "ch-b-01") {
+		t.Fatalf("配置缺少启用集合: %s", b)
+	}
+	if g.cfg.EnabledChannels == nil || len(g.cfg.EnabledChannels) != 1 || g.cfg.EnabledChannels[0] != "ch-b-01" {
+		t.Fatalf("内存 cfg.EnabledChannels = %v", g.cfg.EnabledChannels)
 	}
 }
 

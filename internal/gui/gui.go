@@ -33,6 +33,7 @@ type clientAPI interface {
 	Login(ctx context.Context, user, password string) error
 	EnrollDevice() error
 	ReissueDevice(password string) error
+	ChangePassword(oldPassword, newPassword string) error
 	Logout()
 	LogoutReason() string
 	RetryNow()
@@ -41,6 +42,7 @@ type clientAPI interface {
 	RTT() time.Duration
 	ReconnectInfo() (attempt int, next time.Time, reason string)
 	Channels() []*clientcore.ChannelStatus
+	RefreshChannels()
 	ConnectChannel(channelID string) (int, error)
 	DisconnectChannel(channelID string)
 	SetPortRange(min, max int)
@@ -353,7 +355,13 @@ func (g *gui) showMain() {
 	search := widget.NewEntry()
 	search.SetPlaceHolder("搜索通道 / 云 / channel_id")
 	search.OnChanged = func(string) { g.rebuildCards() }
-	refreshBtn := widget.NewButtonWithIcon("", theme.ViewRefreshIcon(), func() { g.refresh(true) })
+	refreshBtn := widget.NewButtonWithIcon("", theme.ViewRefreshIcon(), func() {
+		// 手动刷新:先向服务端拉取最新通道(应答由 readLoop 收),再本地重绘。
+		if g.client != nil {
+			g.client.RefreshChannels()
+		}
+		g.refresh(true)
+	})
 	searchRow := container.NewPadded(container.NewBorder(nil, nil, nil, refreshBtn, search))
 
 	banner := widget.NewLabel("")
@@ -408,8 +416,8 @@ func (g *gui) showMain() {
 	// 关闭窗口 = 隐藏到托盘,不退出。
 	g.win.SetCloseIntercept(func() { g.win.Hide() })
 
-	// 首次进入:按配置自动启用通道(高危默认不启用)。
-	g.autoEnable()
+	// 首次进入:恢复上次启用的通道(新通道默认不启用)。
+	g.restoreEnabled()
 	g.refresh(true)
 	g.mu.Lock()
 	g.epoch++
@@ -426,6 +434,10 @@ func (g *gui) showMain() {
 				return
 			}
 			if time.Since(g.lastRefresh) >= time.Duration(secs)*time.Second {
+				// 周期到点:主动向服务端拉取一次通道视图,再重绘(避免只本地刷新看不到新通道)。
+				if g.client != nil {
+					g.client.RefreshChannels()
+				}
 				g.refresh(false)
 			}
 		}
@@ -436,27 +448,82 @@ func (g *gui) showMain() {
 	}
 }
 
-func (g *gui) autoEnable() {
+// restoreEnabled 登录后恢复上次启用的通道:只启用「上次启用集合 ∩ 当前可见通道」,
+// 其余通道(含新接入通道)默认不启用。AutoEnable 关闭时启动全部不启用,但保留记忆。
+// 高危通道不特殊过滤:上次开着就恢复(可在设置里关闭该行为)。
+func (g *gui) restoreEnabled() {
 	c := g.client
-	if c == nil || !g.cfg.AutoEnable {
+	if c == nil {
 		return
 	}
-	for _, ch := range c.Channels() {
-		if ch.Listening {
-			continue
-		}
-		if g.isHighRisk(ch.View) {
-			g.diag.add("高危通道默认不启用: " + ch.View.Name)
-			continue
-		}
-		if !g.enabled[ch.View.ChannelID] {
-			g.enabled[ch.View.ChannelID] = true
+	g.mu.Lock()
+	auto := g.cfg.AutoEnable
+	saved := make(map[string]bool, len(g.cfg.EnabledChannels))
+	for _, id := range g.cfg.EnabledChannels {
+		saved[id] = true
+	}
+	g.mu.Unlock()
+
+	restored := map[string]bool{}
+	if auto {
+		for _, ch := range c.Channels() {
+			if !saved[ch.View.ChannelID] {
+				continue
+			}
+			restored[ch.View.ChannelID] = true
+			if ch.Listening {
+				continue
+			}
 			go func(id string) {
 				if _, err := c.ConnectChannel(id); err != nil {
-					g.diag.add("自动启用失败 " + id + ": " + err.Error())
+					g.diag.add("恢复启用失败 " + id + ": " + err.Error())
 				}
 			}(ch.View.ChannelID)
 		}
+	}
+	g.mu.Lock()
+	g.enabled = restored
+	g.mu.Unlock()
+}
+
+// markEnabled/markDisabled/clearEnabled 维护内存启用集合并落盘(client.yaml),
+// 让下次启动能恢复本次的启用状态。
+func (g *gui) markEnabled(id string) {
+	g.mu.Lock()
+	g.enabled[id] = true
+	g.mu.Unlock()
+	g.persistEnabled()
+}
+
+func (g *gui) markDisabled(id string) {
+	g.mu.Lock()
+	delete(g.enabled, id)
+	g.mu.Unlock()
+	g.persistEnabled()
+}
+
+func (g *gui) clearEnabled() {
+	g.mu.Lock()
+	g.enabled = map[string]bool{}
+	g.mu.Unlock()
+	g.persistEnabled()
+}
+
+// persistEnabled 把当前启用集合写回 cfg.EnabledChannels 并落盘(记住上次启用配置)。
+func (g *gui) persistEnabled() {
+	g.mu.Lock()
+	ids := make([]string, 0, len(g.enabled))
+	for id, on := range g.enabled {
+		if on {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	g.cfg.EnabledChannels = ids
+	cfg := g.cfg
+	g.mu.Unlock()
+	if err := saveClientConfig(cfg); err != nil {
+		g.diag.add("保存启用配置失败: " + err.Error())
 	}
 }
 
@@ -465,17 +532,24 @@ func (g *gui) enableAll() {
 	if c == nil {
 		return
 	}
+	var toConnect []string
+	g.mu.Lock()
 	for _, ch := range c.Channels() {
 		if ch.Listening || g.isHighRisk(ch.View) {
 			continue
 		}
 		g.enabled[ch.View.ChannelID] = true
+		toConnect = append(toConnect, ch.View.ChannelID)
+	}
+	g.mu.Unlock()
+	for _, id := range toConnect {
 		go func(id string) {
 			if _, err := c.ConnectChannel(id); err != nil {
 				g.diag.add("启用失败 " + id + ": " + err.Error())
 			}
-		}(ch.View.ChannelID)
+		}(id)
 	}
+	g.persistEnabled()
 	g.diag.add("全部启用:已跳过高危通道")
 	g.refresh(true)
 }
@@ -490,6 +564,7 @@ func (g *gui) stopAll() {
 			c.DisconnectChannel(ch.View.ChannelID)
 		}
 	}
+	g.clearEnabled()
 	g.diag.add("全部停止:已关闭全部本地监听")
 	g.refresh(true)
 }
@@ -582,6 +657,7 @@ func (g *gui) detectRevoked(chans []*clientcore.ChannelStatus) {
 		cur[ch.View.ChannelID] = ch.View
 	}
 	var gone []string
+	g.mu.Lock()
 	for id, v := range g.knownViews {
 		if _, ok := cur[id]; !ok {
 			gone = append(gone, v.Name)
@@ -590,9 +666,11 @@ func (g *gui) detectRevoked(chans []*clientcore.ChannelStatus) {
 		}
 	}
 	g.knownViews = cur
+	g.mu.Unlock()
 	if len(gone) == 0 {
 		return
 	}
+	g.persistEnabled()
 	names := strings.Join(gone, "、")
 	g.diag.add("权限撤销: " + names)
 	if g.notice != nil {
@@ -776,6 +854,7 @@ func (g *gui) onToggle(channelID string, on bool) {
 	}
 	if !on {
 		c.DisconnectChannel(channelID)
+		g.markDisabled(channelID)
 		g.diag.add("停止监听: " + channelID)
 		g.refresh(true)
 		return
@@ -802,7 +881,6 @@ func (g *gui) connectChannel(channelID string) {
 		return
 	}
 	g.freq[channelID]++
-	g.enabled[channelID] = true
 	if _, err := c.ConnectChannel(channelID); err != nil {
 		g.diag.add("连接失败 " + channelID + ": " + err.Error())
 		if v := g.cardViews[channelID]; v != nil {
@@ -811,6 +889,7 @@ func (g *gui) connectChannel(channelID string) {
 		dialog.ShowError(errors.New(humanErr(err)), g.win)
 		return
 	}
+	g.markEnabled(channelID)
 	g.diag.add("开始监听: " + channelID)
 	g.refresh(true)
 }
@@ -1081,6 +1160,7 @@ func (g *gui) showOverflow() {
 	}
 	menu := fyne.NewMenu("",
 		fyne.NewMenuItem("设置", g.showSettings),
+		fyne.NewMenuItem("修改密码", g.showChangePassword),
 		fyne.NewMenuItem("诊断", g.showDiagnostics),
 		fyne.NewMenuItemSeparator(),
 		fyne.NewMenuItem("退出登录", g.doLogout),
@@ -1092,6 +1172,10 @@ func (g *gui) showOverflow() {
 
 func (g *gui) showSettings() {
 	showSettingsDialog(g)
+}
+
+func (g *gui) showChangePassword() {
+	showChangePasswordDialog(g)
 }
 
 func (g *gui) showDiagnostics() {

@@ -835,6 +835,20 @@ func (s *Store) SetUserStatus(ctx context.Context, userID int64, status string) 
 	return err
 }
 
+// SetUserPassword 仅更新密码哈希,不动 status(与 UpsertUser 不同——后者会把
+// status 强设回 active,改密时绝不能用来免副作用地换哈希)。
+func (s *Store) SetUserPassword(ctx context.Context, userID int64, passwordHash string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE users SET password_hash=? WHERE id=?`, passwordHash, userID)
+	return err
+}
+
+// RevokeUserTokens 删除某账号的全部登录 token(改密后调用:在线会话已持有
+// 用户状态继续可用,但断线/重连时 token 校验落空,须重新登录)。
+func (s *Store) RevokeUserTokens(ctx context.Context, userID int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM tokens WHERE user_id=?`, userID)
+	return err
+}
+
 func (s *Store) UserByID(ctx context.Context, userID int64) (*User, error) {
 	var u User
 	var admin int

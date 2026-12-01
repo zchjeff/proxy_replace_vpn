@@ -159,15 +159,16 @@ func (srv *Server) Run(ctx context.Context) error {
 				srv.tunnels.mu.Unlock()
 				return m
 			},
-			AgentStop:            srv.tunnels.Stop, // S11 清理云时停该云隧道与探测循环
-			LiveSessions:         srv.LiveSessions,
-			OnlineUsers:          srv.OnlineUsers,
-			KickSession:          srv.KickSession,
-			KickChannel:          srv.KickChannel,
-			KickUserChannel:      srv.KickUserChannel,
-			KickUser:             srv.KickUser,
-			NotifyChannelRemoved: srv.NotifyChannelRemoved,
-			SystemMetrics:        srv.SystemMetrics,
+			AgentStop:             srv.tunnels.Stop, // S11 清理云时停该云隧道与探测循环
+			LiveSessions:          srv.LiveSessions,
+			OnlineUsers:           srv.OnlineUsers,
+			KickSession:           srv.KickSession,
+			KickChannel:           srv.KickChannel,
+			KickUserChannel:       srv.KickUserChannel,
+			KickUser:              srv.KickUser,
+			NotifyChannelRemoved:  srv.NotifyChannelRemoved,
+			NotifyChannelsChanged: srv.NotifyChannelsChanged,
+			SystemMetrics:         srv.SystemMetrics,
 			TestChannel: func(ctx context.Context, channelID string) (console.TestResult, error) {
 				resp, err := srv.tunnels.TestChannel(ctx, channelID)
 				if err != nil {
@@ -578,6 +579,20 @@ func (s *Server) NotifyChannelRemoved(channelID string, affected []string, wait 
 		time.Sleep(100 * time.Millisecond)
 	}
 	return total, len(confirmedUsers)
+}
+
+// NotifyChannelsChanged 向所有在线客户端推送 channels_changed,
+// 触发它们重新拉取通道视图。用于通道新增/启停/授权变更后即时刷新员工端。
+func (srv *Server) NotifyChannelsChanged() {
+	srv.sessMu.Lock()
+	sessions := make([]*clientSession, 0, len(srv.sessions))
+	for _, s := range srv.sessions {
+		sessions = append(sessions, s)
+	}
+	srv.sessMu.Unlock()
+	for _, sess := range sessions {
+		sess.pushControl(proto.TypeChannelsChanged, nil)
+	}
 }
 
 // SystemMetrics 汇总 S9 顶部「ZZ 本体」卡片所需指标。

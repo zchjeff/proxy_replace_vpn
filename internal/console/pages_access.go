@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"zz/internal/authn"
+	"zz/internal/passpolicy"
 	"zz/internal/store"
 )
 
@@ -340,6 +341,7 @@ func (c *Console) doUserGrants(w http.ResponseWriter, r *http.Request, user stri
 		}
 	}
 	c.flashOK(w, u.Name+" 的个人授权已更新")
+	c.notifyChannelsChanged()
 	http.Redirect(w, r, "/users/edit?name="+urlQuery(u.Name), http.StatusSeeOther)
 }
 
@@ -374,6 +376,55 @@ func (c *Console) doUserNew(w http.ResponseWriter, r *http.Request, user string)
 	}
 	c.flashOK(w, "用户 "+name+" 已创建,初始密码(只显示一次): "+password)
 	http.Redirect(w, r, "/users", http.StatusSeeOther)
+}
+
+// doUserPassword 管理员重置某员工密码(免旧密码)。新密码留空则生成一次性密码
+// 并只在 flash 里显示一次;改密后吊销该账号全部登录 token(在线会话不断,
+// 断线/重连需用新密码重新登录)。
+func (c *Console) doUserPassword(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	name := formValue(r, "name")
+	u, err := c.st.UserByName(ctx, name)
+	if err != nil || u == nil {
+		c.flashErr(w, "用户不存在: "+name)
+		http.Redirect(w, r, "/users", http.StatusSeeOther)
+		return
+	}
+	password := r.FormValue("password")
+	generated := false
+	if password == "" {
+		tok, _, gerr := authn.NewToken()
+		if gerr != nil {
+			c.flashErr(w, "生成密码失败")
+			http.Redirect(w, r, "/users/edit?name="+urlQuery(name), http.StatusSeeOther)
+			return
+		}
+		password = tok
+		generated = true
+	} else if verr := passpolicy.Validate(password); verr != nil {
+		c.flashErr(w, "新密码不符合要求: "+verr.Error())
+		http.Redirect(w, r, "/users/edit?name="+urlQuery(name), http.StatusSeeOther)
+		return
+	}
+	hash, err := authn.HashPassword(password)
+	if err != nil {
+		c.flashErr(w, "失败: "+err.Error())
+		http.Redirect(w, r, "/users/edit?name="+urlQuery(name), http.StatusSeeOther)
+		return
+	}
+	if err := c.st.SetUserPassword(ctx, u.ID, hash); err != nil {
+		c.flashErr(w, "改密失败: "+err.Error())
+		http.Redirect(w, r, "/users/edit?name="+urlQuery(name), http.StatusSeeOther)
+		return
+	}
+	_ = c.st.RevokeUserTokens(ctx, u.ID)
+	_ = c.st.Log(ctx, user, "user.passwd", name, "")
+	if generated {
+		c.flashOK(w, name+" 的密码已重置,新密码(只显示一次): "+password)
+	} else {
+		c.flashOK(w, name+" 的密码已重置;该账号需重新登录。")
+	}
+	http.Redirect(w, r, "/users/edit?name="+urlQuery(name), http.StatusSeeOther)
 }
 
 func (c *Console) doUserToggle(w http.ResponseWriter, r *http.Request, user string) {
@@ -683,5 +734,6 @@ func (c *Console) doGrantToggle(w http.ResponseWriter, r *http.Request, user str
 			c.flashOK(w, "已撤销组 "+gname+" → "+ch.ChannelID+",该组存量会话已断开")
 		}
 	}
+	c.notifyChannelsChanged()
 	http.Redirect(w, r, "/grants", http.StatusSeeOther)
 }

@@ -63,6 +63,9 @@ type Hooks struct {
 	KickUser func(userID int64, reason string) int
 	// NotifyChannelRemoved 推送 channels_changed 并统计停监听确认数(可为 nil)。
 	NotifyChannelRemoved func(channelID string, affected []string, wait time.Duration) (total, confirmed int)
+	// NotifyChannelsChanged 向所有在线客户端推送 channels_changed,
+	// 让运行中的客户端重新拉取通道列表(新增/启停/授权变化即时生效;可为 nil)。
+	NotifyChannelsChanged func()
 	// SystemMetrics 返回 ZZ 本体指标(S9;可为 nil)。
 	SystemMetrics func() SystemMetrics
 	// TestChannel 通道级连接测试:经隧道让 agent 对通道目标做一次校验/拨号(可为 nil)。
@@ -243,6 +246,7 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("POST /users/groups", c.auth(c.doUserGroups))
 	mux.HandleFunc("POST /users/grants", c.auth(c.doUserGrants))
 	mux.HandleFunc("POST /users/cert/revoke", c.auth(c.doUserCertRevoke))
+	mux.HandleFunc("POST /users/password", c.auth(c.doUserPassword))
 	mux.HandleFunc("GET /users/bundle", c.auth(c.userBundle))
 
 	mux.HandleFunc("GET /conns", c.auth(c.pageConns))

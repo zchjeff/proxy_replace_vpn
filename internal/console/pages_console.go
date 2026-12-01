@@ -414,6 +414,14 @@ func (c *Console) channelChecks(ctx context.Context, ch *store.Channel, groups [
 	return out
 }
 
+// notifyChannelsChanged 通知所有在线客户端通道集合有变化(创建/启停/授权/导入),
+// 让运行中的员工端重新拉取通道视图;未注入时静默跳过。
+func (c *Console) notifyChannelsChanged() {
+	if c.hooks.NotifyChannelsChanged != nil {
+		c.hooks.NotifyChannelsChanged()
+	}
+}
+
 func (c *Console) doChannelNew(w http.ResponseWriter, r *http.Request, user string) {
 	ctx := r.Context()
 	cloud := formValue(r, "cloud")
@@ -446,7 +454,7 @@ func (c *Console) doChannelNew(w http.ResponseWriter, r *http.Request, user stri
 	ch := &store.Channel{ChannelID: cid, CloudID: cloud, Name: name, Proto: proto,
 		Target: target, MaxSessions: maxS, IdleTimeoutS: idle,
 		TimeFrom: from, TimeTo: to, BandwidthKBps: bw,
-		Enabled: true, CreatedBy: user}
+		Enabled: false, CreatedBy: user} // 新通道默认不启用,由管理员显式启用
 
 	// 失败不惩罚人:以下任一不通过都以 200 回渲染本表单,保留全部已填内容。
 	errs := map[string]string{}
@@ -492,6 +500,7 @@ func (c *Console) doChannelNew(w http.ResponseWriter, r *http.Request, user stri
 	_ = c.st.Log(ctx, user, "channel.add", cid, fmt.Sprintf("%s %s max=%d idle=%ds window=%s-%s bw=%dKB/s groups=%v", proto, target, maxS, idle, from, to, bw, selected))
 	msgs := append([]string{"通道 " + cid + " 已创建"}, notes...)
 	msgs = append(msgs, c.rebuild(ctx, cloud, user)...)
+	c.notifyChannelsChanged()
 	c.flashOK(w, strings.Join(msgs, "\n"))
 	http.Redirect(w, r, "/channel/"+cid+"?tab=config", http.StatusSeeOther)
 }
@@ -787,6 +796,7 @@ func (c *Console) doChannelToggle(w http.ResponseWriter, r *http.Request, user s
 	_ = c.st.Log(ctx, user, act, cid, "")
 	msgs := []string{fmt.Sprintf("通道 %s 已%s", cid, label)}
 	msgs = append(msgs, c.rebuild(ctx, ch.CloudID, user)...)
+	c.notifyChannelsChanged()
 	c.flashOK(w, strings.Join(msgs, "\n"))
 	http.Redirect(w, r, "/channel/"+cid+"?tab=config", http.StatusSeeOther)
 }
@@ -1101,6 +1111,7 @@ func (c *Console) doChannelDel(w http.ResponseWriter, r *http.Request, user stri
 		c.flashErr(w, "删除失败: "+err.Error())
 	} else {
 		_ = c.st.Log(ctx, user, "channel.delete", cid, "通道名永久占用")
+		c.notifyChannelsChanged()
 		c.flashOK(w, "通道 "+cid+" 已软删(名称永久占用)")
 	}
 	http.Redirect(w, r, "/channels", http.StatusSeeOther)

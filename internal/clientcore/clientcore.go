@@ -119,6 +119,8 @@ type Client struct {
 	pendingUDP  map[uint32]chan *proto.UDPOpenResp
 	pendingCert chan *proto.CertResp
 
+	pendingChangePass chan *proto.ChangePasswordResp
+
 	channelsMu sync.Mutex
 	channels   map[string]*ChannelStatus
 
@@ -186,16 +188,17 @@ func New(opts Options) (*Client, error) {
 		}
 	}
 	return &Client{
-		opts:        opts,
-		logger:      opts.Logger,
-		pendingUDP:  make(map[uint32]chan *proto.UDPOpenResp),
-		pendingCert: make(chan *proto.CertResp, 1),
-		channels:    make(map[string]*ChannelStatus),
-		listeners:   make(map[string]*localTCP),
-		udps:        make(map[string]*localUDP),
-		udpRefs:     make(map[uint32]*udpRef),
-		retryCh:     make(chan struct{}, 1),
-		stopCh:      make(chan struct{}),
+		opts:              opts,
+		logger:            opts.Logger,
+		pendingUDP:        make(map[uint32]chan *proto.UDPOpenResp),
+		pendingCert:       make(chan *proto.CertResp, 1),
+		pendingChangePass: make(chan *proto.ChangePasswordResp, 1),
+		channels:          make(map[string]*ChannelStatus),
+		listeners:         make(map[string]*localTCP),
+		udps:              make(map[string]*localUDP),
+		udpRefs:           make(map[uint32]*udpRef),
+		retryCh:           make(chan struct{}, 1),
+		stopCh:            make(chan struct{}),
 	}, nil
 }
 
@@ -655,6 +658,31 @@ func (c *Client) certEnroll(pubPEM, password string) error {
 	return nil
 }
 
+// ChangePassword 自助修改登录密码:旧密码校验通过后服务端更新哈希并吊销本账号
+// 全部登录 token。当前连接继续可用,断线/重连需用新密码重新登录。
+func (c *Client) ChangePassword(oldPassword, newPassword string) error {
+	select {
+	case <-c.pendingChangePass:
+	default:
+	}
+	req := proto.ChangePasswordReq{OldPassword: oldPassword, NewPassword: newPassword}
+	if err := c.ctrlWrite(proto.NewEnvelope(proto.TypeChangePassword, req)); err != nil {
+		return err
+	}
+	var resp *proto.ChangePasswordResp
+	select {
+	case resp = <-c.pendingChangePass:
+	case <-time.After(10 * time.Second):
+		return errors.New("clientcore: change password timeout")
+	case <-c.stopCh:
+		return errors.New("clientcore: closed")
+	}
+	if !resp.OK {
+		return &proto.Error{Code: resp.Code, Msg: resp.Msg}
+	}
+	return nil
+}
+
 // ---- 维持循环 ----
 
 // readLoop 是控制流唯一读方:分发事件 + 应答配对。
@@ -678,6 +706,11 @@ func (c *Client) readLoop(gen uint64) {
 		switch env.Type {
 		case proto.TypeChannelsChanged:
 			c.RefreshChannels()
+		case proto.TypeChannelsResp:
+			var views []proto.ChannelView
+			if err := env.Decode(&views); err == nil {
+				c.setChannels(views)
+			}
 		case proto.TypeForceLogout:
 			var fl proto.ForceLogout
 			_ = env.Decode(&fl)
@@ -708,6 +741,14 @@ func (c *Client) readLoop(gen uint64) {
 			if err := env.Decode(&resp); err == nil {
 				select {
 				case c.pendingCert <- &resp:
+				default:
+				}
+			}
+		case proto.TypeChangePasswordResp:
+			var resp proto.ChangePasswordResp
+			if err := env.Decode(&resp); err == nil {
+				select {
+				case c.pendingChangePass <- &resp:
 				default:
 				}
 			}
@@ -857,28 +898,11 @@ func (c *Client) currentAccess() string {
 	return c.access
 }
 
-// RefreshChannels 拉取最新通道列表(经 readLoop 之外的同步调用方使用)。
+// RefreshChannels 请求最新通道列表:只发 list_channels 即可,应答由 readLoop
+// 统一收走(TypeChannelsResp 分支)并 setChannels。任何线程都可安全调用;
+// 不再在调用方内联读控制流,避免与 readLoop 争抢导致帧错位/卡死。
 func (c *Client) RefreshChannels() {
-	if err := c.ctrlWrite(proto.NewEnvelope(proto.TypeListChannels, nil)); err != nil {
-		return
-	}
-	c.mu.Lock()
-	ctrl := c.ctrl
-	c.mu.Unlock()
-	if ctrl == nil {
-		return
-	}
-	// list_channels 的应答在 readLoop 读走前有小竞态窗口;这里直接读一次:
-	// readLoop 只处理事件类帧,channels_resp 由本次调用读走。
-	env, err := proto.ReadControlFrame(ctrl)
-	if err != nil {
-		return
-	}
-	var views []proto.ChannelView
-	if env.Type != proto.TypeChannelsResp || env.Decode(&views) != nil {
-		return
-	}
-	c.setChannels(views)
+	_ = c.ctrlWrite(proto.NewEnvelope(proto.TypeListChannels, nil))
 }
 
 // openDataStream 在隧道上开一条数据流(带 5s 超时)。
