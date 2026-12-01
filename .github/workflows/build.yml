@@ -3,12 +3,16 @@ name: build
 # 只负责「员工端」zz-gui 的打包与版本发布。
 # zz 服务端与云侧 agent 不在本流水线内构建/发布。
 #   - push 到 main / PR：仅构建各平台安装包（不发布），供验证。
-#   - 推送 v* 标签：构建三平台安装包并创建 GitHub Release，附带全部产物与 SHA256SUMS。
+#   - 在 GitHub「Create a new release」发布 v* 标签的 Release（release: published）：
+#     构建 macOS 与 Windows 安装包，并把产物与 SHA256SUMS 附加到该 Release。
+#     注意：本流水线用 GITHUB_TOKEN 上传，其创建的 release 不会再触发本流水线（防递归）；
+#     而人在页面上的操作属于真实用户事件，会正常触发。
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
 
 # Release 需要写仓库内容（创建 release / 上传附件）。
@@ -16,7 +20,7 @@ permissions:
   contents: write
 
 # 版本号统一规则：打 v* 标签时取标签去掉前缀 v（如 v1.2.3 -> 1.2.3），
-# 其他触发（main/PR/手动）用 0.0.0-dev.<run_number> 占位，仅用于构建验证，不产生发布。
+# 其他触发（main/PR/手动）用 0.0.<run_number> 占位（纯数字，兼容 macOS pkgbuild 与 Windows 版本资源），仅用于构建验证，不产生发布。
 jobs:
   # 无 GUI 内核的单元测试与静态检查（不产出 zz/agent 二进制）。
   test:
@@ -47,7 +51,7 @@ jobs:
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             v="${GITHUB_REF_NAME#v}"
           else
-            v="0.0.0-dev.${GITHUB_RUN_NUMBER}"
+            v="0.0.${GITHUB_RUN_NUMBER}"
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "版本: $v"
@@ -69,59 +73,6 @@ jobs:
             dist/zz-*.pkg
           if-no-files-found: error
 
-  # Linux 员工端：.deb + .rpm + 可移植 tar.gz
-  gui-linux:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: 计算版本号
-        id: ver
-        shell: bash
-        run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            v="${GITHUB_REF_NAME#v}"
-          else
-            v="0.0.0-dev.${GITHUB_RUN_NUMBER}"
-          fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "版本: $v"
-      - name: 安装 Fyne 构建/运行依赖
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev xvfb dpkg-dev rpm
-      - name: GUI 自动化 UI 测试(Fyne test driver, Xvfb)
-        run: xvfb-run -a go test ./internal/gui -race -count=1
-      - name: 构建 Linux GUI 与安装包
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
-          BUILD_NUMBER: ${{ github.run_number }}
-        run: |
-          make build-gui GUI_OS=linux GUI_VERSION="$VERSION" VERSION="$VERSION" BUILD_NUMBER="$BUILD_NUMBER"
-          sh scripts/packaging/linux/build-deb.sh "$VERSION" "$(dpkg --print-architecture)"
-          sh scripts/packaging/linux/build-rpm.sh "$VERSION" "$(uname -m)"
-          ./dist/zz-gui --version
-      - name: 安装/覆盖/卸载冒烟
-        run: |
-          DEB=$(ls dist/zz-gui_*.deb | head -1)
-          sudo apt-get install -y "$(pwd)/$DEB"
-          zz-gui --version
-          dpkg -s zz-gui >/dev/null
-          sudo apt-get install -y "$(pwd)/$DEB"
-          sudo apt-get remove -y zz-gui
-          test ! -e /usr/bin/zz-gui
-      - uses: actions/upload-artifact@v4
-        with:
-          name: zz-gui-linux
-          path: |
-            dist/zz-gui_*_*.deb
-            dist/zz-gui-*-linux-*.tar.gz
-            dist/zz-gui-*.rpm
-          if-no-files-found: error
-
   # Windows 员工端：单文件 exe + Inno Setup 安装包
   gui-windows:
     runs-on: windows-latest
@@ -141,7 +92,7 @@ jobs:
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             v="${GITHUB_REF_NAME#v}"
           else
-            v="0.0.0-dev.${GITHUB_RUN_NUMBER}"
+            v="0.0.${GITHUB_RUN_NUMBER}"
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "版本: $v"
@@ -160,7 +111,7 @@ jobs:
       - name: 构建 Windows GUI 与安装包
         shell: pwsh
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version "${{ steps.ver.outputs.version }}" -Build ${{ github.run_number }}
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version "${{ steps.ver.outputs.version }}" -Build ${{ github.run_number }}
       - name: 可选 Authenticode 签名
         if: ${{ env.WINDOWS_CERT_PFX_BASE64 != '' }}
         shell: pwsh
@@ -207,10 +158,11 @@ jobs:
             dist/zz-gui.exe
           if-no-files-found: error
 
-  # 版本发布：仅在推送 v* 标签时运行，汇总三平台产物并创建 GitHub Release。
+  # 版本发布：在 GitHub「Create a new release」发布后（release: published）运行，
+  # 汇总 macOS/Windows 产物并附加到该 Release（保留你在页面上填写的标题与说明）。
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, gui-macos, gui-linux, gui-windows]
+    if: github.event_name == 'release' && startsWith(github.ref, 'refs/tags/v')
+    needs: [test, gui-macos, gui-windows]
     runs-on: ubuntu-latest
     steps:
       - name: 汇总各平台产物
@@ -227,14 +179,11 @@ jobs:
           ls -lh
           echo '--- SHA256SUMS ---'
           cat SHA256SUMS
-      - name: 创建 GitHub Release
+      - name: 上传产物到该 Release
         uses: softprops/action-gh-release@v2
         with:
-          name: ${{ github.ref_name }}
-          tag_name: ${{ github.ref_name }}
-          generate_release_notes: true
-          # 带 - 的标签（如 v1.2.0-rc1）标记为预发布。
-          prerelease: ${{ contains(github.ref_name, '-') }}
           files: release/*
+          fail_on_unmatched_files: true
+          # 不传 name/body/prerelease/draft：沿用你在 Release 页面填写的标题、说明与预发布设置。
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

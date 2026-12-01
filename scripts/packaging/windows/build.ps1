@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Version = "",
     [int]$Build = 0
 )
@@ -20,6 +20,10 @@ $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $Root
 $env:CGO_ENABLED = "1"
 
+# fyne 生成 Windows 版本资源时要求纯数字点分版本（如 1.2.3）；预发布/研发版号取数字前缀。
+$FyneVersion = ($Version -split '[-+]')[0]
+if ($FyneVersion -notmatch '^\d+(\.\d+){0,3}$') { $FyneVersion = '0.0.0' }
+
 New-Item -ItemType Directory -Force -Path (Join-Path $Root "dist") | Out-Null
 
 $ldflags = "-s -w -H=windowsgui -X zz/internal/buildinfo.Version=$Version"
@@ -34,7 +38,7 @@ try {
         --executable (Join-Path $Root "dist\zz-gui-src.exe") `
         -src (Join-Path $Root "cmd\zz-gui") `
         -name zz-gui `
-        -appVersion $Version `
+        -appVersion $FyneVersion `
         -appBuild $Build `
         -os windows
     if ($LASTEXITCODE -ne 0) { throw "fyne package 失败" }

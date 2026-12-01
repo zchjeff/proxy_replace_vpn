@@ -1,4 +1,4 @@
-; ZZ Windows 安装包（Inno Setup 6）
+﻿; ZZ Windows 安装包（Inno Setup 6）
 ; 由 scripts/packaging/windows/build.ps1 调用：
 ;   ISCC.exe /DAppVersion=1.2.3 zz-gui.iss
 

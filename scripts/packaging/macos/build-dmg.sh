@@ -8,6 +8,10 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
 VERSION=${1:?用法: $0 <版本号(from git tag)>}
 APP="$ROOT/dist/zz.app"
 
+# pkgbuild --version 只接受纯数字点分版本；预发布/研发版号取其数字前缀。
+PKG_VERSION=$(printf '%s' "$VERSION" | sed -nE 's/^([0-9]+(\.[0-9]+)*).*/\1/p')
+[ -n "$PKG_VERSION" ] || PKG_VERSION=0.0.0
+
 [ -d "$APP" ] || { echo "缺少 $APP，请先运行 make build-gui GUI_OS=darwin" >&2; exit 1; }
 command -v hdiutil >/dev/null 2>&1 || { echo "缺少 hdiutil（仅 macOS）" >&2; exit 1; }
 command -v pkgbuild >/dev/null 2>&1 || { echo "缺少 pkgbuild（仅 macOS）" >&2; exit 1; }
@@ -24,7 +28,7 @@ OUT_PKG="$ROOT/dist/zz-$VERSION.pkg"
 
 hdiutil create -volname "ZZ" -srcfolder "$STAGE" -ov -format UDZO "$OUT_DMG" >/dev/null
 pkgbuild --component "$APP" --install-location /Applications \
-  --identifier io.zz.desktop --version "$VERSION" "$OUT_PKG" >/dev/null
+  --identifier io.zz.desktop --version "$PKG_VERSION" "$OUT_PKG" >/dev/null
 
 echo "built: $OUT_DMG"
 echo "built: $OUT_PKG"

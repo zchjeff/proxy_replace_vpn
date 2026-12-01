@@ -236,9 +236,9 @@ macOS 由 `scripts/packaging/macos/build-dmg.sh` 生成 DMG（含 Applications �
 
 - `test` job：`CGO_ENABLED=0 go test ./...` + `go vet`（只测无 GUI 内核，不产出 zz/agent 二进制）。
 - `gui-macos`：`go test ./internal/gui -race`；`make build-gui GUI_OS=darwin` + `build-dmg.sh`；上传 `.dmg`/`.pkg`。
-- `gui-linux`：apt 安装 `libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev xvfb dpkg-dev rpm`；`xvfb-run -a go test ./internal/gui -race`；`make build-gui GUI_OS=linux` + `build-deb.sh` + `build-rpm.sh`；安装 deb → `zz-gui --version` → 覆盖安装 → 卸载；上传 `.deb`/`.rpm`/`.tar.gz`。
-- `gui-windows`：运行 GUI 测试；安装 MinGW 与 Inno Setup 6；`build.ps1` 产出 setup/exe；有签名 secrets 时执行 Authenticode；静默安装两次（覆盖）→ `--version` → 静默卸载并检查残留；上传两者。
-- **版本与发布**：版本唯一来源是 git 标签 `vX.Y.Z`。推 `v*` 标签触发 `release` job，汇总三平台产物并生成 `SHA256SUMS` 后创建 GitHub Release；非标签构建（main/PR/手动）用 `0.0.0-dev.<run_number>` 占位、不发布。zz 服务端与 agent 不在本流水线构建/发布。
+- ~~`gui-linux`~~：已移除（Linux 打包在 GitHub runner 上不稳定）。如确需 Linux 包，用 `make package-linux` 在 Linux 原生环境自行构建。
+- `gui-windows`：运行 GUI 测试；安装 MinGW 与 Inno Setup 6；用 `pwsh` 执行 `build.ps1` 产出 setup/exe（脚本以 UTF-8 BOM 保存，避免 Windows PowerShell 5.1 按 GBK 读取中文导致语法错乱）；有签名 secrets 时执行 Authenticode；静默安装两次（覆盖）→ `--version` → 静默卸载并检查残留；上传两者。
+- **版本与发布**：版本唯一来源是 git 标签 `vX.Y.Z`。在 GitHub「Create a new release」发布该标签的 Release（`release: published`）后触发 `release` job，汇总 macOS/Windows 产物并生成 `SHA256SUMS` 附加到该 Release（发布入口是 Release 页面，而非 `git push` 标签）；非发布构建（main/PR/手动）用 `0.0.<run_number>` 占位、不发布。zz 服务端与 agent 不在本流水线构建/发布。
 - Docker 联合测试可放独立 job（Linux runner 原生支持 Compose；macOS runner 的 Docker Desktop UDP 行为不作为门槛）。
 
 ## 7. 环境坑与处理
