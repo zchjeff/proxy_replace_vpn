@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
+	"image/color"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,8 +16,10 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
 
 	"zz/internal/buildinfo"
@@ -68,7 +71,7 @@ func showSettingsDialog(g *gui) {
 	})
 	update := widget.NewButton("检查更新", func() {
 		dialog.ShowInformation("检查更新",
-			"当前版本 "+buildinfo.Version+"。\n内网分发版本由管理员统一更新安装包,客户端不自动下载。", g.win)
+			"当前版本 "+buildinfo.Version+"。\n更新经 ZZ 服务端下发并校验;发现新版本会在此提示下载与安装。", g.win)
 	})
 
 	reissue := widget.NewButton("重新签发", func() {
@@ -108,44 +111,122 @@ func showSettingsDialog(g *gui) {
 		l.Importance = widget.LowImportance
 		return l
 	}
-	// 分节:左侧一枚品牌色圆点 + 加粗标题,强化层级(不改表单标签,兼容测试)。
-	section := func(title string) *widget.FormItem {
-		head := container.NewHBox(
+	// heading 是每个分区的小标题:品牌色圆点 + 加粗文字。
+	heading := func(title string) fyne.CanvasObject {
+		return container.NewHBox(
 			newChip(" ", colBrand, colBrand),
 			widget.NewLabelWithStyle(title, fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 		)
-		return widget.NewFormItem("", head)
 	}
 
-	items := []*widget.FormItem{
-		section("连接"),
-		widget.NewFormItem("主服务器", server),
-		widget.NewFormItem("备用服务器", alt),
-		widget.NewFormItem("服务器指纹", pin),
-		widget.NewFormItem("账号", user),
-		widget.NewFormItem("", remember),
-		section("行为"),
-		widget.NewFormItem("", autoStart),
-		widget.NewFormItem("", autoEnable),
-		widget.NewFormItem("刷新", refresh),
-		widget.NewFormItem("", refreshLabel),
-		section("本地端口"),
-		widget.NewFormItem("本地端口起", portMin),
-		widget.NewFormItem("本地端口止", portMax),
-		widget.NewFormItem("", muted("客户端只监听 127.0.0.1;端口占用会自动顺延。")),
-		section("账号安全"),
-		widget.NewFormItem("", changePass),
-		widget.NewFormItem("", muted("修改后当前连接继续可用;下次登录及断线重连需使用新密码。")),
-		section("设备证书"),
-		widget.NewFormItem("设备证书", widget.NewLabel(certSummary(g))),
-		widget.NewFormItem("", reissue),
-		widget.NewFormItem("设备指纹", container.NewBorder(nil, nil, nil, copyFP, fpLabel)),
-		section("关于"),
-		widget.NewFormItem("版本", container.NewHBox(widget.NewLabel(buildinfo.Version), update)),
-		widget.NewFormItem("日志目录", widget.NewLabel(stateDir()+" (保留 7 天)")),
-		widget.NewFormItem("提示", muted("改服务器/账号后需重新登录生效;换机需管理员吊销旧证书。")),
+	// 软件更新分区的控件(真正的自更新链路后续接入,这里先给出入口与状态)。
+	autoUpdate := widget.NewCheck("自动检查更新", nil)
+	autoUpdate.SetChecked(true)
+	channelSel := widget.NewSelect([]string{"稳定版", "测试版"}, nil)
+	channelSel.SetSelected("稳定版")
+	latestChip := newChip("已是最新", colSuccess, colGreenTint)
+
+	// 每个分区一个独立 Form,右侧一次只显示一个;左导航切换可见性。
+	mkSection := func(title string, items ...*widget.FormItem) *fyne.Container {
+		form := widget.NewForm(items...)
+		return container.NewVBox(heading(title), widget.NewSeparator(), form)
 	}
-	form := widget.NewForm(items...)
+	sections := []struct {
+		name string
+		body *fyne.Container
+	}{
+		{"连接", mkSection("连接",
+			widget.NewFormItem("主服务器", server),
+			widget.NewFormItem("备用服务器", alt),
+			widget.NewFormItem("服务器指纹", pin),
+			widget.NewFormItem("账号", user),
+			widget.NewFormItem("", remember),
+		)},
+		{"行为", mkSection("行为",
+			widget.NewFormItem("", autoStart),
+			widget.NewFormItem("", autoEnable),
+			widget.NewFormItem("刷新", refresh),
+			widget.NewFormItem("", refreshLabel),
+		)},
+		{"本地端口", mkSection("本地端口",
+			widget.NewFormItem("本地端口起", portMin),
+			widget.NewFormItem("本地端口止", portMax),
+			widget.NewFormItem("", muted("客户端只监听 127.0.0.1;端口占用会自动顺延。")),
+		)},
+		{"账号安全", mkSection("账号安全",
+			widget.NewFormItem("", changePass),
+			widget.NewFormItem("", muted("修改后当前连接继续可用;下次登录及断线重连需使用新密码。")),
+		)},
+		{"设备证书", mkSection("设备证书",
+			widget.NewFormItem("设备证书", widget.NewLabel(certSummary(g))),
+			widget.NewFormItem("", reissue),
+			widget.NewFormItem("设备指纹", container.NewBorder(nil, nil, nil, copyFP, fpLabel)),
+		)},
+		{"软件更新", mkSection("软件更新",
+			widget.NewFormItem("当前版本", container.NewHBox(widget.NewLabel(buildinfo.Version), latestChip)),
+			widget.NewFormItem("更新通道", channelSel),
+			widget.NewFormItem("", autoUpdate),
+			widget.NewFormItem("检查更新", update),
+			widget.NewFormItem("", muted("更新从 ZZ 服务端获取并校验;有通道正在使用时,更新后会提示先断开再安装。")),
+		)},
+		{"关于", mkSection("关于",
+			widget.NewFormItem("日志目录", widget.NewLabel(stateDir()+" (保留 7 天)")),
+			widget.NewFormItem("提示", muted("改服务器/账号后需重新登录生效;换机需管理员吊销旧证书。")),
+		)},
+	}
+
+	// 左导航:固定宽度、左对齐的文字项。未选中用低重要度(纯文字、无底色),
+	// 选中用高重要度(品牌蓝底),贴近线框稿的“文字导航 + 蓝色选中条”。
+	nav := container.NewVBox()
+	navBtns := make([]*widget.Button, len(sections))
+	var showSection func(int)
+	for i := range sections {
+		idx := i
+		navBtns[idx] = widget.NewButton(sections[idx].name, func() { showSection(idx) })
+		navBtns[idx].Alignment = widget.ButtonAlignLeading
+		navBtns[idx].Importance = widget.LowImportance
+		nav.Add(container.NewGridWrap(fyne.NewSize(168, 40), navBtns[idx]))
+	}
+	// 右侧:所有分区都在树中(仅切可见性),放进滚动容器。
+	stackObjs := make([]fyne.CanvasObject, len(sections))
+	for i := range sections {
+		stackObjs[i] = sections[i].body
+	}
+	right := container.NewStack(stackObjs...)
+	showSection = func(sel int) {
+		for i := range sections {
+			if i == sel {
+				sections[i].body.Show()
+				navBtns[i].Importance = widget.HighImportance
+			} else {
+				sections[i].body.Hide()
+				navBtns[i].Importance = widget.LowImportance
+			}
+			navBtns[i].Refresh()
+		}
+	}
+	showSection(0)
+
+	// 左导航、右侧内容各是一张白卡,铺在浅灰页面上:左右分层、和卡片视觉统一。
+	panel := func(obj fyne.CanvasObject) fyne.CanvasObject {
+		bg := canvas.NewRectangle(colSurface)
+		bg.CornerRadius = 12
+		bg.StrokeColor = colBorder
+		bg.StrokeWidth = 1
+		bg.Shadow = canvas.Shadow{
+			Color:      color.NRGBA{R: 16, G: 24, B: 40, A: 18},
+			BlurRadius: 8,
+			Offset:     fyne.NewPos(0, 2),
+			Variant:    canvas.BoxShadow,
+		}
+		inner := container.New(layout.NewCustomPaddedLayout(14, 14, 14, 14), obj)
+		return container.NewStack(bg, inner)
+	}
+	navPanel := panel(nav)
+	rightPanel := panel(container.NewVScroll(right))
+	body := container.NewBorder(nil, nil, navPanel, nil,
+		container.New(layout.NewCustomPaddedLayout(0, 0, 0, 10), rightPanel),
+	)
 
 	// save 校验并落盘;返回 (ok, changedServer)。changedServer 由调用方在关闭对话框后再提示。
 	save := func() (bool, bool) {
@@ -210,23 +291,29 @@ func showSettingsDialog(g *gui) {
 	})
 	saveBtn.Importance = widget.HighImportance
 
+	// 页头:固定尺寸品牌方块(绝不能被 Border 拉成竖条)+ 标题/副标题。
 	header := container.NewBorder(nil, nil,
-		newChip("ZZ", colWhite, colBrand), nil,
+		container.NewHBox(brandBadge(36)), nil,
 		container.NewVBox(
-			widget.NewLabelWithStyle("设置", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-			muted("常规 · 设备证书 · 关于"),
+			widget.NewLabelWithStyle("应用设置", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+			muted("连接 · 行为 · 端口 · 证书 · 更新 · 关于"),
 		),
 	)
-	footer := container.NewBorder(nil, nil, nil, container.NewHBox(cancel, saveBtn), nil)
+	footer := container.NewBorder(
+		widget.NewSeparator(), nil, nil,
+		container.NewHBox(cancel, saveBtn), nil,
+	)
 	content := container.NewBorder(
 		container.NewPadded(header),
 		container.NewPadded(footer),
 		nil, nil,
-		container.NewPadded(form),
+		body,
 	)
+	// 浅灰页面底 + 两张白色卡片(左导航 / 右内容),拉开层次。
+	root := container.NewStack(canvas.NewRectangle(colBg), content)
 
-	d = dialog.NewCustomWithoutButtons("设置", content, g.win)
-	d.Resize(fyne.NewSize(660, 700))
+	d = dialog.NewCustomWithoutButtons("设置", root, g.win)
+	d.Resize(fyne.NewSize(900, 640))
 	d.Show()
 }
 

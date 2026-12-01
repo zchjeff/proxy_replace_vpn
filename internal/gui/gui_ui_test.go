@@ -291,29 +291,34 @@ func walkObjects(root fyne.CanvasObject) []fyne.CanvasObject {
 	return out
 }
 
-func findForm(root fyne.CanvasObject) *widget.Form {
+// findForms 返回控件树里的全部表单。设置页已改为左导航 + 右侧多个分区表单,
+// 因此按标签取输入框时必须遍历所有表单,而不是只看第一个。
+func findForms(root fyne.CanvasObject) []*widget.Form {
+	var out []*widget.Form
 	for _, o := range walkObjects(root) {
 		if f, ok := o.(*widget.Form); ok {
-			return f
+			out = append(out, f)
 		}
 	}
-	return nil
+	return out
 }
 
 func formEntry(t *testing.T, root fyne.CanvasObject, label string) *widget.Entry {
 	t.Helper()
-	form := findForm(root)
-	if form == nil {
+	forms := findForms(root)
+	if len(forms) == 0 {
 		t.Fatalf("没有找到表单 (label=%q)", label)
 	}
-	for _, it := range form.Items {
-		if it.Text != label {
-			continue
+	for _, form := range forms {
+		for _, it := range form.Items {
+			if it.Text != label {
+				continue
+			}
+			if e, ok := it.Widget.(*widget.Entry); ok {
+				return e
+			}
+			t.Fatalf("表单项 %q 不是输入框: %T", label, it.Widget)
 		}
-		if e, ok := it.Widget.(*widget.Entry); ok {
-			return e
-		}
-		t.Fatalf("表单项 %q 不是输入框: %T", label, it.Widget)
 	}
 	t.Fatalf("表单项 %q 不存在", label)
 	return nil
@@ -362,9 +367,11 @@ func containsText(root fyne.CanvasObject, sub string) bool {
 }
 
 func countCards(root fyne.CanvasObject) int {
+	// 通道卡片已改为自绘容器(白底+描边+投影),每张卡必带一个 switchToggle,
+	// 用开关数量代表卡片数量;widget.Card 已不再使用。
 	n := 0
 	for _, o := range walkObjects(root) {
-		if _, ok := o.(*widget.Card); ok {
+		if _, ok := o.(*switchToggle); ok {
 			n++
 		}
 	}
@@ -608,14 +615,17 @@ func TestUIMainCardsSearchAndToggle(t *testing.T) {
 	if tcpView == nil {
 		t.Fatal("缺少 TCP 通道卡")
 	}
-	if got := tcpView.sub.Text; !strings.Contains(got, "127.0.0.1:13306") ||
-		!strings.Contains(got, "TCP") || !strings.Contains(got, "监听中") || !strings.Contains(got, "2 会话") {
-		t.Fatalf("TCP 卡片 = %q", got)
+	if got := tcpView.addr.Text; !strings.Contains(got, "127.0.0.1:13306") {
+		t.Fatalf("TCP 地址行 = %q", got)
+	}
+	if got := tcpView.meta.Text; !strings.Contains(got, "TCP") ||
+		!strings.Contains(got, "监听中") || !strings.Contains(got, "2 会话") {
+		t.Fatalf("TCP 说明行 = %q", got)
 	}
 	if got := tcpView.status.Text; got != "监听中" || !tcpView.toggle.On {
 		t.Fatalf("TCP 卡片状态 = %q / 开关 = %v", got, tcpView.toggle.On)
 	}
-	if got := g.cardViews["ch-b-01"].sub.Text; !strings.Contains(got, "UDP") || !strings.Contains(got, "已停止") {
+	if got := g.cardViews["ch-b-01"].meta.Text; !strings.Contains(got, "UDP") || !strings.Contains(got, "已停止") {
 		t.Fatalf("UDP 卡片 = %q", got)
 	}
 
@@ -982,6 +992,29 @@ func TestUIUserLogoutNoForcedReason(t *testing.T) {
 	}
 	if !containsText(g.win.Content(), "登录") {
 		t.Fatal("主动退出登录后应回到登录页")
+	}
+}
+
+// TestUIUserLogoutReusesWindow 退出登录必须原地换回登录页:
+// 旧实现隐藏主窗口再新建登录窗口,macOS 上员工会看到「整个应用退出了」。
+func TestUIUserLogoutReusesWindow(t *testing.T) {
+	fc := newFakeClient()
+	fc.state = clientcore.StateConnected
+	g := newTestGUI(t, fc)
+	g.showMain()
+
+	before := g.win
+	g.doLogout()
+	g.onEvent(clientcore.Event{Type: clientcore.EventLogout})
+
+	if g.win != before {
+		t.Fatal("退出登录应复用同一个窗口,不应新建窗口")
+	}
+	if g.cardsBox != nil || g.statusLabel != nil {
+		t.Fatal("退出登录后主界面状态未清空")
+	}
+	if !containsText(g.win.Content(), "登录内网通道") {
+		t.Fatalf("未回到登录页: %v", allTexts(g.win.Content()))
 	}
 }
 

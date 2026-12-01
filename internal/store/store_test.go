@@ -138,6 +138,65 @@ func TestPersonalAndGroupGrants(t *testing.T) {
 	}
 }
 
+func TestRenameAndDeleteGroup(t *testing.T) {
+	st, ctx := newStore(t)
+	u, ch := seedChannel(t, st, ctx)
+
+	gid, err := st.UpsertGroup(ctx, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Grant(ctx, gid, ch.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddUserToGroup(ctx, u.ID, gid); err != nil {
+		t.Fatal(err)
+	}
+
+	// 改名:id 不变,成员与授权按 group_id 关联,应自动保留。
+	if err := st.RenameGroup(ctx, gid, "prod"); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if groups, _ := st.ListGroups(ctx); len(groups) != 1 || groups[0].Name != "prod" {
+		t.Fatalf("rename not applied: %+v", groups)
+	}
+	if grants, _ := st.GroupGrants(ctx, gid); len(grants) != 1 || grants[0] != "ch-a-01" {
+		t.Fatalf("rename must keep grants: %v", grants)
+	}
+	if members, _ := st.GroupMembers(ctx, gid); len(members) != 1 || members[0] != "alice" {
+		t.Fatalf("rename must keep members: %v", members)
+	}
+
+	// 改成已存在的组名 → ErrGroupExists。
+	if _, err := st.UpsertGroup(ctx, "qa"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RenameGroup(ctx, gid, "qa"); !errors.Is(err, ErrGroupExists) {
+		t.Fatalf("rename to existing want ErrGroupExists, got %v", err)
+	}
+
+	// 删除:组行、授权、成员关系一并清除,并返回被移除的通道与成员。
+	channels, members, err := st.DeleteGroup(ctx, gid)
+	if err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if len(channels) != 1 || channels[0] != "ch-a-01" {
+		t.Fatalf("delete should report channel: %v", channels)
+	}
+	if len(members) != 1 || members[0] != "alice" {
+		t.Fatalf("delete should report member: %v", members)
+	}
+	if grants, _ := st.GroupGrants(ctx, gid); len(grants) != 0 {
+		t.Fatalf("delete left grants: %v", grants)
+	}
+	if members, _ := st.GroupMembers(ctx, gid); len(members) != 0 {
+		t.Fatalf("delete left members: %v", members)
+	}
+	if groups, _ := st.ListGroups(ctx); len(groups) != 1 || groups[0].Name != "qa" {
+		t.Fatalf("delete should remove only target group: %+v", groups)
+	}
+}
+
 func TestConnCloseReasonPersisted(t *testing.T) {
 	st, ctx := newStore(t)
 	u, ch := seedChannel(t, st, ctx)

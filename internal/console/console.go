@@ -234,6 +234,8 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("POST /grants/matrix", c.auth(c.doGrantMatrix))
 	mux.HandleFunc("POST /grants/toggle", c.auth(c.doGrantToggle))
 	mux.HandleFunc("POST /grants/new-group", c.auth(c.doGroupNew))
+	mux.HandleFunc("POST /grants/group-rename", c.auth(c.doGroupRename))
+	mux.HandleFunc("POST /grants/group-delete", c.auth(c.doGroupDelete))
 	mux.HandleFunc("POST /grants/grant", c.auth(c.doGrant))
 	mux.HandleFunc("POST /grants/revoke", c.auth(c.doRevoke))
 	mux.HandleFunc("POST /grants/member", c.auth(c.doMember))

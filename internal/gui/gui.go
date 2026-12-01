@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/color"
 	"sort"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -79,6 +81,7 @@ type gui struct {
 	cardViews   map[string]*cardView
 	cloudBox    map[string]*fyne.Container
 	orderKey    string
+	cols        int // 通道橱窗当前列数(随窗口宽度自适应 1..3)
 	enabled     map[string]bool
 	freq        map[string]int
 	knownViews  map[string]proto.ChannelView
@@ -94,12 +97,14 @@ type gui struct {
 }
 
 type cardView struct {
-	card            *widget.Card
+	card            *fyne.Container
 	title           *widget.Label
-	sub             *widget.Label
-	status          *widget.Label
+	addr            *canvas.Text // 本地地址,独立成行、加粗(清晰可读)
+	meta            *canvas.Text // 协议 · 状态 · 会话/速率
+	status          *canvas.Text // 底部状态文字(带彩点)
+	stateDot        *canvas.Text // 底部状态彩点
 	toggle          *switchToggle
-	dot             *canvas.Text
+	dot             *canvas.Text // 标题行状态点
 	lastIn, lastOut int64
 	lastAt          time.Time
 }
@@ -138,11 +143,31 @@ func (g *gui) buildClient(opts clientcore.Options) (clientAPI, error) {
 	return clientcore.New(opts)
 }
 
-func (g *gui) showLogin() {
-	g.win = g.app.NewWindow("ZZ 客户端")
-	g.win.Resize(fyne.NewSize(440, 470))
-	g.win.CenterOnScreen()
+// presentWindow 用同一个窗口承载页面:首次调用创建窗口,之后原地替换内容并前置。
+// 退出登录/重新登录只换内容,不销毁再新建窗口——macOS 上后者会让员工觉得
+// 「整个应用退出了」,而且旧窗口会一直挂在 Fyne 的窗口列表里。
+func (g *gui) presentWindow(content fyne.CanvasObject, size fyne.Size, hideOnClose bool) {
+	if g.win == nil {
+		g.win = g.app.NewWindow("ZZ 客户端")
+		g.win.CenterOnScreen()
+	} else if ov := g.win.Canvas().Overlays(); ov != nil {
+		// 换页前关掉上一页遗留的对话框/弹出菜单,否则它们会压在新页面上。
+		for ov.Top() != nil {
+			ov.Remove(ov.Top())
+		}
+	}
+	if hideOnClose {
+		g.win.SetCloseIntercept(func() { g.win.Hide() })
+	} else {
+		g.win.SetCloseIntercept(nil)
+	}
+	g.win.Resize(size)
+	g.win.SetContent(content)
+	g.win.Show()
+	g.win.RequestFocus()
+}
 
+func (g *gui) showLogin() {
 	server := widget.NewEntry()
 	server.SetText(g.cfg.ServerAddr)
 	server.SetPlaceHolder("ZZ 服务器内网地址,如 10.0.0.8:8443")
@@ -240,11 +265,15 @@ func (g *gui) showLogin() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if err := g.client.Login(ctx, name, pass.Text); err != nil {
-				msg.Importance = widget.DangerImportance
-				msg.SetText(humanErr(err))
-				dialog.ShowError(errors.New(humanErr(err)), g.win)
-				busy = false
-				loginBtn.Enable()
+				he := humanErr(err)
+				// 登录在后台 goroutine 跑,界面更新回主线程。
+				fyne.Do(func() {
+					msg.Importance = widget.DangerImportance
+					msg.SetText(he)
+					dialog.ShowError(errors.New(he), g.win)
+					busy = false
+					loginBtn.Enable()
+				})
 				// 最后再写 diag:它是测试/调用方观察"登录失败"的信号,
 				// 放到所有 UI 变更之后可避免与遍历控件树的数据竞争。
 				g.diag.add("登录失败: " + err.Error())
@@ -258,7 +287,7 @@ func (g *gui) showLogin() {
 					g.diag.add("设备证书已签发/已加载")
 				}
 			}()
-			g.onLoginDone()
+			fyne.Do(g.onLoginDone)
 		}()
 	}
 	loginBtn.OnTapped = login
@@ -307,8 +336,7 @@ func (g *gui) showLogin() {
 		loginBtn,
 		widget.NewLabel("首次登录自动签发设备证书(每账号最多 2 台);登录失败 5 次锁定 10 分钟。"),
 	)
-	g.win.SetContent(container.NewPadded(form))
-	g.win.Show()
+	g.presentWindow(container.NewPadded(form), fyne.NewSize(440, 470), false)
 }
 
 func (g *gui) onLoginDone() {
@@ -317,40 +345,47 @@ func (g *gui) onLoginDone() {
 }
 
 func (g *gui) showMain() {
-	if g.win != nil {
-		g.win.Hide()
-	}
-	g.win = g.app.NewWindow("ZZ 客户端")
-	g.win.Resize(fyne.NewSize(560, 720))
-	g.win.CenterOnScreen()
-
-	// 应用头:品牌角标 + 标题 + 账户胶囊 + 溢出菜单。
-	logoBg := canvas.NewRectangle(colBrand)
-	logoBg.CornerRadius = 8
-	logoText := canvas.NewText("ZZ", colWhite)
-	logoText.TextSize = 14
-	logoText.TextStyle = fyne.TextStyle{Bold: true}
-	logo := container.NewStack(logoBg, container.NewCenter(logoText))
+	// 应用头:白色应用栏 + 固定尺寸品牌角标 + 标题 + 账号 + 常显操作入口。
+	// 品牌角标用 brandBadge(固定尺寸),否则放进 Border 左侧会被挤成窄条。
+	logo := brandBadge(38)
 	titleText := canvas.NewText("ZZ 通道", colTextPrimary)
-	titleText.TextSize = 16
+	titleText.TextSize = 17
 	titleText.TextStyle = fyne.TextStyle{Bold: true}
 	subText := canvas.NewText("内网服务接入", colTextMuted)
 	subText.TextSize = 11
 	titleBox := container.NewVBox(titleText, subText)
 	userLabel := widget.NewLabel("")
-	overflow := widget.NewButton("⋯", g.showOverflow)
-	header := container.NewPadded(container.NewBorder(nil, nil,
-		container.NewHBox(logo, titleBox), container.NewHBox(userLabel, overflow), nil))
+	// 用户名用上下 Spacer 撑满行高并垂直居中,避免与右侧按钮文字基线错位(HBox 会把子项拉满整行高,标签默认顶对齐)。
+	userBox := container.NewVBox(layout.NewSpacer(), userLabel, layout.NewSpacer())
+	// 顶部把常用入口平铺显示(设置 / 修改密码 / 诊断 / 退出登录),不再藏进「⋯」。
+	// 全部用 LowImportance 的文字按钮,安静不抢眼,也不会把左侧标题挤变形。
+	setBtn := widget.NewButton("设置", g.showSettings)
+	setBtn.Importance = widget.LowImportance
+	passBtn := widget.NewButton("修改密码", g.showChangePassword)
+	passBtn.Importance = widget.LowImportance
+	diagHdr := widget.NewButton("诊断", g.showDiagnostics)
+	diagHdr.Importance = widget.LowImportance
+	logoutBtn := widget.NewButton("退出登录", g.doLogout)
+	logoutBtn.Importance = widget.LowImportance
+	headerInner := container.NewBorder(nil, nil,
+		container.NewHBox(logo, titleBox),
+		container.NewHBox(userBox, setBtn, passBtn, diagHdr, logoutBtn), nil)
+	headerBg := canvas.NewRectangle(colSurface)
+	header := container.NewStack(headerBg,
+		container.New(layout.NewCustomPaddedLayout(10, 10, 14, 14), headerInner))
 
-	// 状态色带:一条色带说清全局(在线/重连/离线各一色)。
+	// 状态条:圆角色块说清全局(在线/重连/离线各一色),左右一行放下,不折行。
 	status := widget.NewLabel("连接中…")
+	status.TextStyle = fyne.TextStyle{Bold: true}
 	statusDot := canvas.NewText("●", stateDotColor(clientcore.StateConnecting))
 	statusDot.TextSize = 12
 	statusBg := canvas.NewRectangle(statusTint(clientcore.StateConnecting))
-	statusBg.CornerRadius = 0
+	statusBg.CornerRadius = 10
 	count := widget.NewLabel("")
+	count.TextStyle = fyne.TextStyle{Bold: true}
 	stripInner := container.NewBorder(nil, nil, container.NewHBox(statusDot, status), count, nil)
-	statusStrip := container.NewStack(statusBg, container.NewPadded(stripInner))
+	statusStrip := container.NewPadded(container.NewStack(statusBg,
+		container.New(layout.NewCustomPaddedLayout(8, 8, 12, 12), stripInner)))
 
 	search := widget.NewEntry()
 	search.SetPlaceHolder("搜索通道 / 云 / channel_id")
@@ -383,13 +418,15 @@ func (g *gui) showMain() {
 	notice.Hide()
 	noticeWrap := container.NewVBox(notice)
 
-	top := container.NewVBox(header, statusStrip, noticeWrap, bannerWrap, searchRow)
+	top := container.NewVBox(header, widget.NewSeparator(), statusStrip, noticeWrap, bannerWrap, searchRow)
 
 	enableBtn := widget.NewButton("全部启用常用", func() { g.enableAll() })
 	stopBtn := widget.NewButton("全部停止", func() { g.stopAll() })
-	diagBtn := widget.NewButton("诊断", g.showDiagnostics)
-	footer := container.NewPadded(container.NewBorder(nil, nil,
-		container.NewHBox(enableBtn, stopBtn), diagBtn, nil))
+	footerInner := container.NewBorder(nil, nil,
+		container.NewHBox(enableBtn, stopBtn), nil, nil)
+	footerBg := canvas.NewRectangle(colSurface)
+	footer := container.NewVBox(widget.NewSeparator(), container.NewStack(footerBg,
+		container.New(layout.NewCustomPaddedLayout(8, 8, 14, 14), footerInner)))
 
 	g.mu.Lock()
 	g.cardViews = map[string]*cardView{}
@@ -398,7 +435,8 @@ func (g *gui) showMain() {
 	g.orderKey = ""
 	g.mu.Unlock()
 	cards := container.NewVBox()
-	scroll := container.NewScroll(cards)
+	// 只允许纵向滚动:横向一律靠响应式列宽消化,避免出现横向滚动条和右侧被裁切。
+	scroll := container.NewVScroll(cards)
 	g.statusLabel = status
 	g.statusDot = statusDot
 	g.statusBg = statusBg
@@ -411,10 +449,8 @@ func (g *gui) showMain() {
 	g.countLabel = count
 	g.searchEntry = search
 	g.cardsBox = cards
-	g.win.SetContent(container.NewBorder(top, footer, nil, nil, scroll))
-
 	// 关闭窗口 = 隐藏到托盘,不退出。
-	g.win.SetCloseIntercept(func() { g.win.Hide() })
+	g.presentWindow(container.NewBorder(top, footer, nil, nil, scroll), fyne.NewSize(900, 780), true)
 
 	// 首次进入:恢复上次启用的通道(新通道默认不启用)。
 	g.restoreEnabled()
@@ -438,11 +474,11 @@ func (g *gui) showMain() {
 				if g.client != nil {
 					g.client.RefreshChannels()
 				}
-				g.refresh(false)
+				// 定时器回调在后台 goroutine,重绘回主线程。
+				fyne.Do(func() { g.refresh(false) })
 			}
 		}
 	}()
-	g.win.Show()
 	if g.onMainShown != nil {
 		g.onMainShown()
 	}
@@ -580,6 +616,11 @@ func (g *gui) refresh(force bool) {
 		return
 	}
 	g.lastRefresh = time.Now()
+	// 窗口宽度变化时重排列数:触发一次卡片重建。
+	if c := g.desiredCols(); c != g.cols {
+		g.cols = c
+		g.orderKey = ""
+	}
 	state := c.State()
 	chans := c.Channels()
 	listening := 0
@@ -737,12 +778,18 @@ func (g *gui) rebuildCards() {
 		}
 		if cloud != cur {
 			cur = cloud
-			box = container.NewVBox()
+			cols := g.cols
+			if cols < 1 {
+				cols = 1
+			}
+			box = container.NewGridWithColumns(cols)
 			g.cloudBox[cloud] = box
+			cloudDot := canvas.NewText("●", colBrand)
+			cloudDot.TextSize = 9
 			head := container.NewBorder(nil, nil,
-				widget.NewLabelWithStyle(cloud, fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-				widget.NewLabel(fmt.Sprintf("%d 条", counts[cloud])), nil)
-			g.cardsBox.Add(head)
+				container.NewHBox(cloudDot, widget.NewLabelWithStyle(cloud, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})),
+				container.NewCenter(newChip(fmt.Sprintf("%d 条", counts[cloud]), colTextMuted, colGrayTint)), nil)
+			g.cardsBox.Add(container.NewPadded(head))
 			g.cardsBox.Add(box)
 		}
 		cv, ok := g.cardViews[ch.View.ChannelID]
@@ -750,8 +797,26 @@ func (g *gui) rebuildCards() {
 			cv = g.newCard(ch.View)
 			g.cardViews[ch.View.ChannelID] = cv
 		}
-		box.Add(cv.card)
+		box.Add(container.NewPadded(cv.card))
 	}
+}
+
+// desiredCols 根据当前窗口宽度决定通道橱窗的列数(1..3)。
+// 每列至少约 240px(扣掉滚动条与两侧留白),既保证卡片里的地址/按钮不被挤,
+// 也保证整行宽度不超过可视区——原来按 200px、上限 4 会算多列导致横向溢出。
+func (g *gui) desiredCols() int {
+	var w float32
+	if g.win != nil {
+		w = g.win.Canvas().Size().Width
+	}
+	cols := int((w - 56) / 240)
+	if cols < 1 {
+		cols = 1
+	}
+	if cols > 3 {
+		cols = 3
+	}
+	return cols
 }
 
 func (g *gui) searchText() string {
@@ -763,33 +828,62 @@ func (g *gui) searchText() string {
 
 func (g *gui) newCard(v proto.ChannelView) *cardView {
 	dot := canvas.NewText("●", dotColor(false, false))
-	dot.TextSize = 10
+	dot.TextSize = 8
 	title := widget.NewLabelWithStyle(v.Name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	title.Truncation = fyne.TextTruncateEllipsis
 	protoName := "TCP"
 	if v.Proto == "udp" {
 		protoName = "UDP"
 	}
-	chips := container.NewHBox(newChip(protoName, colBrand, colBlueTint))
-	if g.isHighRisk(v) {
-		chips.Add(newChip("高危·默认关", colError, colRedTint))
+	chipFg, chipBg := colBrand, colBlueTint
+	if v.Proto == "udp" {
+		chipFg, chipBg = colIndigo, colIndigoTint
 	}
-	// 标题行:状态点 + 名称 + 协议胶囊,右侧放主操作开关。
-	topLeft := container.NewHBox(dot, title, chips)
+	chips := container.NewHBox(newChip(protoName, chipFg, chipBg))
+	if g.isHighRisk(v) {
+		chips.Add(newChip("高危", colError, colRedTint))
+	}
 	sw := newSwitchToggle(false, func(on bool) { g.onToggle(v.ChannelID, on) })
-	top := container.NewBorder(nil, nil, topLeft, sw, nil)
+	// 标题行:左侧状态点,中间名称(占满剩余宽度,过长才省略为 …),右侧协议胶囊与开关。
+	// 注意:名称必须放在 Border 的 center,放进 HBox 会被压成「…」。
+	top := container.NewBorder(nil, nil, dot, container.NewHBox(chips, sw), title)
 
-	sub := widget.NewLabel("127.0.0.1:—")
-	sub.Wrapping = fyne.TextWrapWord
-	sub.Importance = widget.LowImportance
-	status := widget.NewLabel("未连接")
-	status.Importance = widget.LowImportance
+	// 地址独立成行、加粗深色,是卡片里最先要看清的信息。
+	addr := canvas.NewText("127.0.0.1:—", colTextPrimary)
+	addr.TextSize = 13
+	addr.TextStyle = fyne.TextStyle{Bold: true}
+	// 次行说明:协议 · 状态 · 会话/速率,用可读的次级灰,不再挤进地址行。
+	meta := canvas.NewText(protoName+" · 已停止", colTextMuted)
+	meta.TextSize = 10
+	// 底栏:彩点 + 状态文字,右侧两个操作按钮。
+	stateDot := canvas.NewText("●", colFaint)
+	stateDot.TextSize = 7
+	status := canvas.NewText("未连接", colFaint)
+	status.TextSize = 10
 	open := widget.NewButton("连接串", func() { g.showConnString(v.ChannelID) })
+	open.Importance = widget.LowImportance
 	copyBtn := widget.NewButton("复制地址", func() { g.copyPort(v.ChannelID) })
-	footer := container.NewBorder(nil, nil, status, container.NewHBox(copyBtn, open), nil)
-	body := container.NewVBox(top, sub, widget.NewSeparator(), footer)
-	card := widget.NewCard("", "", body)
-	card.Resize(fyne.NewSize(520, 150))
-	return &cardView{card: card, title: title, sub: sub, status: status, toggle: sw, dot: dot}
+	copyBtn.Importance = widget.LowImportance
+	footer := container.NewBorder(nil, nil,
+		container.NewHBox(stateDot, status), container.NewHBox(copyBtn, open), nil)
+
+	body := container.New(layout.NewCustomPaddedVBoxLayout(4), top, addr, meta, widget.NewSeparator(), footer)
+	inner := container.New(layout.NewCustomPaddedLayout(10, 10, 12, 12), body)
+
+	// 卡片背景:白底 + 圆角 + 细描边 + 轻投影。widget.Card 的底色取主题 Background
+	// (#F7F8FA)与页面同色,卡片会“融进”背景、没有白卡层次,所以这里自绘。
+	bg := canvas.NewRectangle(colSurface)
+	bg.CornerRadius = 12
+	bg.StrokeColor = colBorder
+	bg.StrokeWidth = 1
+	bg.Shadow = canvas.Shadow{
+		Color:      color.NRGBA{R: 16, G: 24, B: 40, A: 20},
+		BlurRadius: 12,
+		Offset:     fyne.NewPos(0, 3),
+		Variant:    canvas.BoxShadow,
+	}
+	card := container.NewStack(bg, inner)
+	return &cardView{card: card, title: title, addr: addr, meta: meta, status: status, stateDot: stateDot, toggle: sw, dot: dot}
 }
 
 func (g *gui) updateCard(cv *cardView, ch *clientcore.ChannelStatus) {
@@ -817,24 +911,40 @@ func (g *gui) updateCard(cv *cardView, ch *clientcore.ChannelStatus) {
 	if g.client != nil {
 		online = g.client.State() == clientcore.StateConnected
 	}
+	if cv.addr != nil {
+		cv.addr.Text = "127.0.0.1:" + port
+		cv.addr.Refresh()
+	}
+	word := "已停止"
+	stColor := colFaint
+	tail := rate
 	if ch.Listening {
 		if online {
-			cv.sub.SetText(fmt.Sprintf("127.0.0.1:%s · %s · 监听中 · %d 会话%s", port, protoName, ch.Sessions.Load(), rate))
-			cv.status.SetText("监听中")
-			cv.status.Importance = widget.SuccessImportance
+			word = "监听中"
+			stColor = colSuccess
+			tail = fmt.Sprintf(" · %d 会话%s", ch.Sessions.Load(), rate)
 		} else {
-			cv.sub.SetText(fmt.Sprintf("127.0.0.1:%s · %s · 暂不可用(链路断开,新连接 RST)%s", port, protoName, rate))
-			cv.status.SetText("暂不可用")
-			cv.status.Importance = widget.WarningImportance
+			word = "暂不可用"
+			stColor = colWarning
 		}
-	} else {
-		cv.sub.SetText(fmt.Sprintf("127.0.0.1:%s · %s · 已停止%s", port, protoName, rate))
-		cv.status.SetText("已停止")
-		cv.status.Importance = widget.LowImportance
 	}
-	if ch.Error != "" {
-		cv.status.SetText(short(ch.Error, 40))
-		cv.status.Importance = widget.DangerImportance
+	if cv.meta != nil {
+		cv.meta.Text = protoName + " · " + word + tail
+		cv.meta.Refresh()
+	}
+	if cv.status != nil {
+		st := word
+		if ch.Error != "" {
+			st = short(ch.Error, 40)
+			stColor = colError
+		}
+		cv.status.Text = st
+		cv.status.Color = stColor
+		cv.status.Refresh()
+	}
+	if cv.stateDot != nil {
+		cv.stateDot.Color = stColor
+		cv.stateDot.Refresh()
 	}
 	if cv.toggle != nil {
 		cv.toggle.SetOn(ch.Listening)
@@ -913,8 +1023,14 @@ func (g *gui) copyPort(channelID string) {
 	}
 }
 
+// onEvent 接收内核推送(来自内核 goroutine);界面改动统一投递到主线程执行,
+// 否则 macOS 上换页/新建窗口会触发 AppKit 异常,表现为「点退出登录后应用直接没了」。
 func (g *gui) onEvent(ev clientcore.Event) {
 	g.diag.add(fmt.Sprintf("%s %s %s", ev.Type, ev.Channel, ev.Msg))
+	fyne.Do(func() { g.handleEvent(ev) })
+}
+
+func (g *gui) handleEvent(ev clientcore.Event) {
 	switch ev.Type {
 	case clientcore.EventToast:
 		if ev.Msg != "" && g.app != nil {
@@ -932,9 +1048,11 @@ func (g *gui) onEvent(ev clientcore.Event) {
 			g.forceMsg = "已退出登录: " + reason
 			g.diag.add("强制下线: " + reason)
 		}
-		for _, ch := range g.client.Channels() {
-			if ch.Listening {
-				g.client.DisconnectChannel(ch.View.ChannelID)
+		if c := g.client; c != nil {
+			for _, ch := range c.Channels() {
+				if ch.Listening {
+					c.DisconnectChannel(ch.View.ChannelID)
+				}
 			}
 		}
 		g.mu.Lock()
@@ -946,10 +1064,9 @@ func (g *gui) onEvent(ev clientcore.Event) {
 		g.mu.Unlock()
 		g.cardsBox = nil
 		g.statusLabel, g.userLabel, g.countLabel, g.searchEntry = nil, nil, nil, nil
-		if g.win != nil {
-			g.win.Hide()
-		}
+		// 原地换回登录页(不隐藏/重建窗口),托盘同步切成「未登录」。
 		g.showLogin()
+		g.installLoggedOutTray()
 	case clientcore.EventState:
 		g.refresh(false)
 	case clientcore.EventChannels, clientcore.EventChannel:
@@ -1039,6 +1156,28 @@ func maxInt(a, b int) int {
 	return b
 }
 
+// installLoggedOutTray 退出登录后把托盘切成未登录态:不再显示通道/监听信息,
+// 只留「打开登录窗口 / 退出 ZZ」,避免托盘还挂着已失效的旧通道。
+func (g *gui) installLoggedOutTray() {
+	desk, ok := g.app.(desktop.App)
+	if !ok {
+		return
+	}
+	head := fyne.NewMenuItem("ZZ 通道 · 未登录", nil)
+	head.Disabled = true
+	open := fyne.NewMenuItem("打开登录窗口", func() {
+		if g.win != nil {
+			g.win.Show()
+			g.win.RequestFocus()
+		}
+	})
+	quit := fyne.NewMenuItem("退出 ZZ", g.confirmQuit)
+	fyne.Do(func() {
+		desk.SetSystemTrayMenu(fyne.NewMenu("ZZ", head, fyne.NewMenuItemSeparator(), open, quit))
+		desk.SetSystemTrayIcon(trayOff)
+	})
+}
+
 func (g *gui) installTray(chans []*clientcore.ChannelStatus) {
 	desk, ok := g.app.(desktop.App)
 	if !ok {
@@ -1084,10 +1223,22 @@ func (g *gui) installTray(chans []*clientcore.ChannelStatus) {
 	}
 	items = append(items,
 		fyne.NewMenuItemSeparator(),
-		fyne.NewMenuItem("打开主窗口", func() { g.win.Show(); g.win.RequestFocus() }),
-		fyne.NewMenuItem("重新连接", func() { g.client.RetryNow() }),
-		fyne.NewMenuItem("设置", g.showSettings),
-		fyne.NewMenuItem("诊断日志", g.showDiagnostics),
+		// 托盘菜单回调跑在 systray 自己的线程上,界面操作必须投递回主线程。
+		fyne.NewMenuItem("打开主窗口", func() {
+			fyne.Do(func() {
+				if g.win != nil {
+					g.win.Show()
+					g.win.RequestFocus()
+				}
+			})
+		}),
+		fyne.NewMenuItem("重新连接", func() {
+			if c := g.client; c != nil {
+				c.RetryNow()
+			}
+		}),
+		fyne.NewMenuItem("设置", func() { fyne.Do(g.showSettings) }),
+		fyne.NewMenuItem("诊断日志", func() { fyne.Do(g.showDiagnostics) }),
 	)
 	auto := fyne.NewMenuItem("开机自启", func() {
 		g.mu.Lock()
@@ -1099,14 +1250,14 @@ func (g *gui) installTray(chans []*clientcore.ChannelStatus) {
 		if err := autoStartFn(on); err != nil {
 			g.diag.add("开机自启设置失败: " + err.Error())
 		}
-		g.refresh(true)
+		fyne.Do(func() { g.refresh(true) })
 	})
 	auto.Checked = g.cfg.AutoStart
 	items = append(items,
 		auto,
 		fyne.NewMenuItemSeparator(),
-		fyne.NewMenuItem("退出登录", g.doLogout),
-		fyne.NewMenuItem("退出 ZZ", g.confirmQuit),
+		fyne.NewMenuItem("退出登录", func() { fyne.Do(g.doLogout) }),
+		fyne.NewMenuItem("退出 ZZ", func() { fyne.Do(g.confirmQuit) }),
 	)
 	menu := fyne.NewMenu("ZZ", items...)
 	// Fyne 2.8 的 SetSystemTrayMenu 首次调用会在调用方 goroutine 上同步创建隐藏的

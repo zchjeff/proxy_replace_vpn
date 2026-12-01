@@ -5,6 +5,7 @@ package console
 import (
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -49,12 +50,45 @@ func (c *Console) matrix(ctx context.Context) ([]matrixGroup, []store.Channel) {
 	return out, channels
 }
 
+// grantsGroupView 是授权矩阵页「组」卡片的展示模型:除组名外预生成删除确认文案,
+// 让确认框能具体列出受影响的通道名与成员数(模板里拼 JS 字符串不便,故在 Go 侧算好)。
+type grantsGroupView struct {
+	ID            int64
+	Name          string
+	Grants        []string // 该组已授权的通道 channel_id
+	Members       []string
+	DeleteConfirm string
+}
+
 func (c *Console) pageGrants(w http.ResponseWriter, r *http.Request, user string) {
 	ctx := r.Context()
 	mg, channels := c.matrix(ctx)
-	groups, _ := c.st.ListGroups(ctx)
+	nameByCID := map[string]string{}
+	for _, ch := range channels {
+		nameByCID[ch.ChannelID] = ch.Name
+	}
+	views := make([]grantsGroupView, 0, len(mg))
+	for _, g := range mg {
+		names := make([]string, 0, len(g.Grants))
+		for _, cid := range g.Grants {
+			if n := nameByCID[cid]; n != "" {
+				names = append(names, n)
+			} else {
+				names = append(names, cid)
+			}
+		}
+		confirmMsg := fmt.Sprintf("删除组「%s」将撤销 %d 个通道授权并移出 %d 名成员,且不可恢复。确认?",
+			g.Name, len(g.Grants), len(g.Members))
+		if len(names) > 0 {
+			confirmMsg = fmt.Sprintf("删除组「%s」将撤销以下 %d 个通道的授权:%s;并移出 %d 名成员。若某通道仅靠此组授权,删除后将无人可用。确认?",
+				g.Name, len(g.Grants), strings.Join(names, "、"), len(g.Members))
+		}
+		views = append(views, grantsGroupView{
+			ID: g.ID, Name: g.Name, Grants: g.Grants, Members: g.Members, DeleteConfirm: confirmMsg,
+		})
+	}
 	c.render(w, r, "grants", map[string]any{
-		"User": user, "Matrix": mg, "Channels": channels, "Groups": groups,
+		"User": user, "Matrix": mg, "Channels": channels, "Groups": views,
 	})
 }
 
@@ -574,6 +608,99 @@ func (c *Console) doGroupNew(w http.ResponseWriter, r *http.Request, user string
 		_ = c.st.Log(ctx, user, "group.add", name, "")
 		c.flashOK(w, "组 "+name+" 已创建")
 	}
+	http.Redirect(w, r, "/grants", http.StatusSeeOther)
+}
+
+// doGroupRename 改组名(授权矩阵「组」卡片):id 不变,成员与通道授权自动保留。
+func (c *Console) doGroupRename(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	gid, err := strconvAtoi(formValue(r, "group_id"), 0)
+	name := strings.TrimSpace(formValue(r, "name"))
+	if err != nil || gid <= 0 {
+		c.flashErr(w, "组参数不合法")
+		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+		return
+	}
+	if name == "" {
+		c.flashErr(w, "组名不能为空")
+		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+		return
+	}
+	// 取旧名用于留痕与提示。
+	var old string
+	groups, _ := c.st.ListGroups(ctx)
+	for _, g := range groups {
+		if g.ID == int64(gid) {
+			old = g.Name
+			break
+		}
+	}
+	if old == "" {
+		c.flashErr(w, "组不存在")
+		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+		return
+	}
+	if old == name {
+		c.flashOK(w, "组名未变化")
+		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+		return
+	}
+	if err := c.st.RenameGroup(ctx, int64(gid), name); err != nil {
+		if errors.Is(err, store.ErrGroupExists) {
+			c.flashErr(w, "组名 "+name+" 已被其它组占用")
+		} else {
+			c.flashErr(w, "改名失败: "+err.Error())
+		}
+		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+		return
+	}
+	_ = c.st.Log(ctx, user, "group.rename", name, "旧名 "+old)
+	c.flashOK(w, "组 "+old+" 已改名为 "+name)
+	http.Redirect(w, r, "/grants", http.StatusSeeOther)
+}
+
+// doGroupDelete 删除组:连同其 grants / user_groups 一并清除,并断开成员在这些通道上的存量会话。
+func (c *Console) doGroupDelete(w http.ResponseWriter, r *http.Request, user string) {
+	ctx := r.Context()
+	gid, err := strconvAtoi(formValue(r, "group_id"), 0)
+	if err != nil || gid <= 0 {
+		c.flashErr(w, "组参数不合法")
+		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+		return
+	}
+	// 先取组名:既用于提示与留痕,也用来确认组存在(避免删不存在的 id 静默成功)。
+	var name string
+	groups, _ := c.st.ListGroups(ctx)
+	for _, g := range groups {
+		if g.ID == int64(gid) {
+			name = g.Name
+			break
+		}
+	}
+	if name == "" {
+		c.flashErr(w, "组不存在")
+		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+		return
+	}
+	channels, members, derr := c.st.DeleteGroup(ctx, int64(gid))
+	if derr != nil {
+		c.flashErr(w, "删除失败: "+derr.Error())
+		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+		return
+	}
+	// 组的授权随删除消失,按「撤授权」语义断开成员在这些通道上的存量会话。
+	if c.hooks.KickUserChannel != nil {
+		for _, uname := range members {
+			if u, _ := c.st.UserByName(ctx, uname); u != nil {
+				for _, cid := range channels {
+					c.hooks.KickUserChannel(u.ID, cid, "权限吊销")
+				}
+			}
+		}
+	}
+	_ = c.st.Log(ctx, user, "group.delete", name, fmt.Sprintf("成员 %d · 通道 %d", len(members), len(channels)))
+	c.flashOK(w, fmt.Sprintf("组 %s 已删除(撤销 %d 个通道授权,移出 %d 名成员)", name, len(channels), len(members)))
+	c.notifyChannelsChanged()
 	http.Redirect(w, r, "/grants", http.StatusSeeOther)
 }
 

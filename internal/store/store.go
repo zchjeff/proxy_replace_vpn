@@ -936,6 +936,62 @@ func (s *Store) UpsertGroup(ctx context.Context, name string) (int64, error) {
 	return id, nil
 }
 
+// ErrGroupExists:改成的组名已被其它组占用(组名 UNIQUE)。
+var ErrGroupExists = errors.New("store: 组名已被占用")
+
+// RenameGroup 改组名:id 不变,成员与通道授权自动保留(它们都按 group_id 关联)。
+// 新名与其它组重名时返回 ErrGroupExists;组不存在时返回错误。
+func (s *Store) RenameGroup(ctx context.Context, groupID int64, newName string) error {
+	// 先查重名(排除自身),给出明确的业务错误,而不是把 SQLite 的 UNIQUE 报错透传。
+	var dupID int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id FROM groups WHERE name=? AND id<>?`, newName, groupID).Scan(&dupID)
+	if err == nil {
+		return ErrGroupExists
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE groups SET name=? WHERE id=?`, newName, groupID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("store: 组 %d 不存在", groupID)
+	}
+	return nil
+}
+
+// DeleteGroup 删除组,并在同一事务里清掉它的 grants 与 user_groups。
+// 库开了 foreign_keys=1,必须先删子表再删组行。
+// 返回被删组原持有的通道 channel_id 与成员用户名,供上层断开存量会话与留痕。
+func (s *Store) DeleteGroup(ctx context.Context, groupID int64) (channels []string, members []string, err error) {
+	channels, _ = s.GroupGrants(ctx, groupID)
+	members, _ = s.GroupMembers(ctx, groupID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM grants WHERE group_id=?`, groupID); err != nil {
+		return nil, nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM user_groups WHERE group_id=?`, groupID); err != nil {
+		return nil, nil, err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM groups WHERE id=?`, groupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, nil, fmt.Errorf("store: 组 %d 不存在", groupID)
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return channels, members, nil
+}
+
 func (s *Store) AddUserToGroup(ctx context.Context, userID, groupID int64) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO user_groups (user_id, group_id) VALUES (?,?) ON CONFLICT DO NOTHING`, userID, groupID)

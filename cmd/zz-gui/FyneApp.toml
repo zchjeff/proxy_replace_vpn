@@ -1,7 +1,5 @@
-# 说明:正常构建由 Makefile/CI 通过 `fyne package` 的 -appVersion/-appBuild 覆盖下面两项;
-# 这里只是直接运行 `fyne package` 时的兜底,数值不代表发布版本。发布以 git tag 为准。
 [Details]
 Name = "ZZ 客户端"
 ID = "io.zz.desktop"
 Version = "0.0.0"
-Build = 1
+Build = 11

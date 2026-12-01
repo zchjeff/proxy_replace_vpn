@@ -40,8 +40,25 @@
       <div class="list">
         {{range .Groups}}
         {{$gid := .ID}}
-        <div class="item"><b>{{.Name}}</b>
-          <div class="hint">已授权: {{range $.Matrix}}{{if eq .ID $gid}}{{join .Grants ", "}}{{end}}{{end}}</div>
+        <div class="item">
+          <div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px">
+            <b>{{.Name}}</b>
+            <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:flex-end">
+              <details>
+                <summary class="hint" style="cursor:pointer">改名</summary>
+                <form class="row" method="post" action="/grants/group-rename" style="margin:6px 0 0">
+                  <input type="hidden" name="group_id" value="{{$gid}}">
+                  <input type="text" name="name" value="{{.Name}}" style="flex:1;min-width:90px" required>
+                  <button class="btn" type="submit">保存</button>
+                </form>
+              </details>
+              <form method="post" action="/grants/group-delete" style="margin:0" onsubmit="return confirm('{{.DeleteConfirm}}')">
+                <input type="hidden" name="group_id" value="{{$gid}}">
+                <button class="btn" type="submit">删除</button>
+              </form>
+            </div>
+          </div>
+          <div class="hint">已授权: {{join .Grants ", "}}</div>
         </div>
         {{else}}<div class="empty">还没有组。</div>{{end}}
       </div>

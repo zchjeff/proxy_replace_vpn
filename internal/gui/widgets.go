@@ -25,6 +25,8 @@ var (
 	colSurface     = color.NRGBA{R: 255, G: 255, B: 255, A: 255} // 卡片 #FFFFFF
 	colBg          = color.NRGBA{R: 247, G: 248, B: 250, A: 255} // 背景 #F7F8FA
 	colBlueTint    = color.NRGBA{R: 239, G: 244, B: 255, A: 255}
+	colIndigo      = color.NRGBA{R: 99, G: 102, B: 241, A: 255} // 协议紫 #6366F1
+	colIndigoTint  = color.NRGBA{R: 238, G: 240, B: 255, A: 255}
 	colGreenTint   = color.NRGBA{R: 236, G: 253, B: 243, A: 255}
 	colAmberTint   = color.NRGBA{R: 255, G: 247, B: 230, A: 255}
 	colRedTint     = color.NRGBA{R: 254, G: 242, B: 242, A: 255}
