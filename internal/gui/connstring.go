@@ -23,23 +23,29 @@ func showConnStringDialog(g *gui, channelID string) {
 	}
 	port := ch.LocalPort
 	listening := ch.Listening && port > 0
+	isUDP := ch.View.Proto == "udp"
 
 	host := "未监听"
 	if listening {
 		host = fmt.Sprintf("127.0.0.1:%d", port)
 	}
-	mysql := fmt.Sprintf("mysql -h 127.0.0.1 -P %d -u <user> -p", port)
-	jdbc := fmt.Sprintf("jdbc:mysql://127.0.0.1:%d/<db>?useSSL=false&allowPublicKeyRetrieval=true", port)
-	if !listening {
-		mysql, jdbc = "先启用通道后生成", "先启用通道后生成"
-	}
 
 	addrEntry := widget.NewEntry()
 	addrEntry.SetText(host)
+
+	// TCP:给 MySQL/JDBC 连接串;UDP:UDP 无"连接串"概念,给 dig 示例。
+	mysql := fmt.Sprintf("mysql -h 127.0.0.1 -P %d -u <user> -p", port)
+	jdbc := fmt.Sprintf("jdbc:mysql://127.0.0.1:%d/<db>?useSSL=false&allowPublicKeyRetrieval=true", port)
+	dig := fmt.Sprintf("dig @127.0.0.1 -p %d your-host.internal", port)
+	if !listening {
+		mysql, jdbc, dig = "先启用通道后生成", "先启用通道后生成", "先启用通道后生成"
+	}
 	mysqlEntry := widget.NewEntry()
 	mysqlEntry.SetText(mysql)
 	jdbcEntry := widget.NewEntry()
 	jdbcEntry.SetText(jdbc)
+	digEntry := widget.NewEntry()
+	digEntry.SetText(dig)
 
 	copyBtn := func(text string) *widget.Button {
 		return widget.NewButton("复制", func() { g.win.Clipboard().SetContent(text) })
@@ -84,21 +90,34 @@ func showConnStringDialog(g *gui, channelID string) {
 		g.refresh(false)
 	})
 
-	body := container.NewVBox(
+	rows := []fyne.CanvasObject{
 		widget.NewLabelWithStyle(ch.View.Name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 		widget.NewLabel(fmt.Sprintf("%s · %s · %d 条会话", ch.View.CloudDisplay, protoLabel(ch), ch.Sessions.Load())),
 		widget.NewSeparator(),
 		widget.NewLabel("本地地址"),
 		container.NewBorder(nil, nil, nil, copyBtn(host), addrEntry),
-		widget.NewLabel("MySQL"),
-		container.NewBorder(nil, nil, nil, copyBtn(mysql), mysqlEntry),
-		widget.NewLabel("JDBC"),
-		container.NewBorder(nil, nil, nil, copyBtn(jdbc), jdbcEntry),
+	}
+	if isUDP {
+		rows = append(rows,
+			widget.NewLabel("Dig 测试"),
+			container.NewBorder(nil, nil, nil, copyBtn(dig), digEntry),
+			widget.NewLabel("UDP 通道无「连接串」概念,可用 dig / nc -u 等 UDP 客户端访问本地端口。"),
+		)
+	} else {
+		rows = append(rows,
+			widget.NewLabel("MySQL"),
+			container.NewBorder(nil, nil, nil, copyBtn(mysql), mysqlEntry),
+			widget.NewLabel("JDBC"),
+			container.NewBorder(nil, nil, nil, copyBtn(jdbc), jdbcEntry),
+		)
+	}
+	rows = append(rows,
 		widget.NewLabel("连接串只指向 127.0.0.1;真实 target 与 agent 地址不会下发到客户端。"),
 		widget.NewSeparator(),
 		container.NewGridWithColumns(2, testBtn, switchPort),
 		disconnect,
 	)
+	body := container.NewVBox(rows...)
 	d := dialog.NewCustom("连接串 · "+ch.View.ChannelID, "关闭", body, g.win)
 	d.Resize(fyne.NewSize(560, 460))
 	d.Show()

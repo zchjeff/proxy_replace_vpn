@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -37,11 +39,13 @@ type ServerConfig struct {
 		File  string `yaml:"file"`
 	} `yaml:"log"`
 	Console struct {
-		Listen      string `yaml:"listen"`       // 如 127.0.0.1:7001;空 = 不启控制台
-		PackageDir  string `yaml:"package_dir"`  // 安装物料生成目录
-		AgentImage  string `yaml:"agent_image"`  // agent 镜像仓库,如 registry.example/zz/zz-agent;空 = registry.example 占位
-		AgentBuild  bool   `yaml:"agent_build"`  // 出源码自建物料(包内带 Dockerfile 与源码子集,无需镜像仓库)
-		AgentSource string `yaml:"agent_source"` // 源码归档路径;空 = /usr/share/zz/agent-src.tgz 或可执行文件同目录
+		Listen           string `yaml:"listen"`             // 如 127.0.0.1:7001;空 = 不启控制台
+		PackageDir       string `yaml:"package_dir"`        // 安装物料生成目录
+		AgentImage       string `yaml:"agent_image"`        // agent 镜像仓库,如 registry.example/zz/zz-agent;空 = registry.example 占位
+		AgentBuild       bool   `yaml:"agent_build"`        // 出源码自建物料(包内带 Dockerfile 与源码子集,无需镜像仓库)
+		AgentSource      string `yaml:"agent_source"`       // 源码归档路径;空 = /usr/share/zz/agent-src.tgz 或可执行文件同目录
+		ClientAddr       string `yaml:"client_addr"`        // 员工端 ZZ 接入地址(如 10.0.0.8:7000),用于接入配置;空 = 取 listen
+		ClientReleaseDir string `yaml:"client_release_dir"` // 员工端安装包发布目录;空 = 数据目录下 client-releases
 	} `yaml:"console"`
 	Notify struct {
 		Webhook string `yaml:"webhook"` // 企业微信机器人 webhook;空 = 不告警
@@ -53,6 +57,7 @@ const serverUsage = `用法: zz server <子命令> [参数]
 子命令:
   init                 初始化密钥与配置(--config 默认 /etc/zz/server.yaml)
   run                  前台运行服务端
+  pin                  打印 ZZ 隧道证书指纹(64 位 hex 与带冒号两种形态)
   admin <子命令>       数据面引导(控制台上线前的最小运维面):
     add-user <name> [--password pw]          建用户(不传密码则生成并打印)
     passwd <name> [--password pw]            改密
@@ -85,6 +90,8 @@ func cmdServer(args []string) error {
 		err = serverInit(args[1:])
 	case "run":
 		err = serverRun(args[1:])
+	case "pin":
+		err = serverPin(args[1:])
 	case "admin":
 		err = serverAdmin(args[1:])
 	default:
@@ -175,6 +182,42 @@ func serverInit(args []string) error {
 	return nil
 }
 
+// serverPin 打印 ZZ 隧道证书指纹。init 只在首次打印一次;之后证书就在
+// keys_dir 里,随时可重算(指纹是公开值,不是密钥)。控制台没开、或想核对
+// 客户端登录页/agent policy.yaml 的 zz.sha256 时用本命令。
+func serverPin(args []string) error {
+	fs := flag.NewFlagSet("server pin", flag.ContinueOnError)
+	cfgPath := serverConfigPath(fs)
+	keysDir := fs.String("keys-dir", "", "密钥目录(默认取配置里的 keys_dir)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := loadServerConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	dir := cfg.KeysDir
+	if *keysDir != "" {
+		dir = *keysDir
+	}
+	crtPath := filepath.Join(dir, "tunnel.crt")
+	b, err := os.ReadFile(crtPath)
+	if err != nil {
+		return fmt.Errorf("读取隧道证书失败(先运行 zz server init): %w", err)
+	}
+	blk, _ := pem.Decode(b)
+	if blk == nil {
+		return fmt.Errorf("%s 不是 PEM 证书", crtPath)
+	}
+	cert, err := x509.ParseCertificate(blk.Bytes)
+	if err != nil {
+		return err
+	}
+	pin := transport.Fingerprint(cert.Raw)
+	fmt.Printf("ZZ 隧道证书指纹(客户端登录「指纹」字段 / agent policy.yaml 的 zz.sha256):\n%s\n%s\n", pin, pin.Colons())
+	return nil
+}
+
 func serverRun(args []string) error {
 	fs := flag.NewFlagSet("server run", flag.ContinueOnError)
 	cfgPath := serverConfigPath(fs)
@@ -211,6 +254,12 @@ func serverRun(args []string) error {
 		cfg.Console.PackageDir = filepath.Join(cfg.DataDir, "packages")
 	}
 	_ = os.MkdirAll(cfg.Console.PackageDir, 0o700)
+	// 员工端安装包发布目录:发布流程把各平台包 + SHA256SUMS 放这里,
+	// 控制台 /download 列出并下载。空 = 数据目录下 client-releases。
+	if cfg.Console.ClientReleaseDir == "" {
+		cfg.Console.ClientReleaseDir = filepath.Join(cfg.DataDir, "client-releases")
+	}
+	_ = os.MkdirAll(cfg.Console.ClientReleaseDir, 0o755)
 	srv, err := server.New(server.Config{
 		Listen:     cfg.Listen,
 		TunnelCert: sg.TunnelCert,
@@ -221,8 +270,10 @@ func serverRun(args []string) error {
 		StateDir:   cfg.DataDir,
 		Notify:     notify.New(cfg.Notify.Webhook),
 		Console: server.ConsoleConfig{
-			Listen:     cfg.Console.Listen,
-			PackageDir: cfg.Console.PackageDir,
+			Listen:           cfg.Console.Listen,
+			PackageDir:       cfg.Console.PackageDir,
+			ClientAddr:       cfg.Console.ClientAddr,
+			ClientReleaseDir: cfg.Console.ClientReleaseDir,
 		},
 		AgentImage:  cfg.Console.AgentImage,
 		AgentBuild:  cfg.Console.AgentBuild,

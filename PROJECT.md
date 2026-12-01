@@ -674,6 +674,8 @@ v1 依赖「路由器把 A/B 的包引导到 ZZ + ZZ 不做三层转发」来强
 
 不叠加多层隧道加密：链路层加密只做一段，其余交给后端服务自身 TLS。
 
+客户端安装包由发布阶段用 `make build-gui ZZ_DEFAULT_SERVER=… ZZ_DEFAULT_PIN=…` 把服务器地址与指纹预置进 `zz-gui`；读取优先级为「本机 `client.yaml` > 包内预置 > 空」，预置值不覆盖用户已填指纹（登录页可点「修改指纹」手填）。各平台安装包须在对应平台原生构建，产物与 `SHA256SUMS` 上传到 `server.yaml` 的 `console.client_release_dir`，控制台 `/download` 列出并下载；每位员工的账号与接入说明在「用户 → 编辑 → 下载接入配置」生成。取指纹可用 `zz server pin`（证书在即可重算，指纹是公开值）。
+
 ## 稳定性
 
 ### 数据面

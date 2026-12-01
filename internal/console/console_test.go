@@ -61,7 +61,7 @@ func newTestConsoleWithHooks(t *testing.T, hooks Hooks) (*Console, *store.Store,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	c, err := New(st, sg, hooks, notify.New(""), t.TempDir(), "", false, nil)
+	c, err := New(st, sg, hooks, notify.New(""), t.TempDir(), "", false, "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

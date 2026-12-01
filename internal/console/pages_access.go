@@ -220,6 +220,58 @@ func (c *Console) pageUserEdit(w http.ResponseWriter, r *http.Request, user stri
 	})
 }
 
+// userBundle 生成并下载该员工的接入配置(纯文本:服务器地址、指纹两种形态、
+// 可下载安装包与校验值、三步使用说明)。客户端配置不含私钥,故不走一次性 token。
+func (c *Console) userBundle(w http.ResponseWriter, r *http.Request, user string) {
+	u, _ := c.st.UserByName(r.Context(), formValue(r, "name"))
+	if u == nil {
+		c.flashErr(w, "用户不存在")
+		http.Redirect(w, r, "/users", http.StatusSeeOther)
+		return
+	}
+	pin := c.sg.TunnelPin()
+	var b strings.Builder
+	fmt.Fprintf(&b, "ZZ 内网服务接入配置\n\n账号: %s\n服务器地址: %s\n服务器指纹(SHA-256): %s\n服务器指纹(带冒号): %s\n\n",
+		u.Name, c.clientAddr, pin, pin.Colons())
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	fmt.Fprintf(&b, "安装包下载: %s://%s/download\n", scheme, r.Host)
+	pkgs := c.listClientPackages()
+	if len(pkgs) == 0 {
+		b.WriteString("（尚未上传安装包，请联系管理员获取。）\n")
+	} else {
+		for _, p := range pkgs {
+			fmt.Fprintf(&b, "  - %s（%s，%s）\n    sha256: %s\n", p.Name, p.Platform, fmtBytes(p.Size), p.SHA256)
+		}
+	}
+	b.WriteString("\n使用步骤:\n")
+	b.WriteString("1. 从管理平台 /download 下载对应平台安装包并安装。\n")
+	b.WriteString("2. 打开 zz 客户端:服务器地址与指纹已预置,核对无误后输入账号密码登录。\n")
+	b.WriteString("3. 首次登录自动签发设备证书(每账号最多 2 台);换机请联系管理员吊销旧证书。\n")
+	_ = c.st.Log(r.Context(), user, "client.bundle", u.Name, "下载接入配置")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="zz-onboarding-`+safeASCII(u.Name)+`.txt"`)
+	_, _ = w.Write([]byte(b.String()))
+}
+
+// safeASCII 把用户名收敛成 ASCII 文件名(中文用户名会导致 HTTP 头非法)。
+func safeASCII(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "user"
+	}
+	return b.String()
+}
+
 func (c *Console) doUserGroups(w http.ResponseWriter, r *http.Request, user string) {
 	ctx := r.Context()
 	u, _ := c.st.UserByName(ctx, formValue(r, "name"))

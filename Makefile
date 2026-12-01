@@ -8,6 +8,11 @@ GUI_VERSION ?= 0.1.0
 DOCKER_COMPOSE ?= docker compose
 DOCKER_GOARCH ?= $(or $(shell docker info --format '{{.Architecture}}' 2>/dev/null | sed 's/aarch64/arm64/;s/x86_64/amd64/'),arm64)
 LDFLAGS := -s -w -X zz/internal/buildinfo.Version=$(VERSION)
+# 安装包预置(client_download):发布时把服务器地址与指纹编进 zz-gui。
+# 例:make build-gui ZZ_DEFAULT_SERVER=10.0.0.8:7000 ZZ_DEFAULT_PIN=<64hex>
+ZZ_DEFAULT_SERVER ?=
+ZZ_DEFAULT_PIN ?=
+GUI_LDFLAGS := $(LDFLAGS) -X zz/internal/gui.defaultServerAddr=$(ZZ_DEFAULT_SERVER) -X zz/internal/gui.defaultServerPin=$(ZZ_DEFAULT_PIN)
 REGISTRY ?= registry.example
 ZZ_AGENT_BASE_IMAGE ?= alpine:3.20
 AGENT_IMAGE_CTX ?= .build/agent-image
@@ -58,7 +63,7 @@ build-client:
 #   make fyne-tool
 build-gui:
 	mkdir -p dist
-	CGO_ENABLED=1 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(CURDIR)/dist/zz-gui ./cmd/zz-gui
+	CGO_ENABLED=1 $(GO) build -trimpath -ldflags "$(GUI_LDFLAGS)" -o $(CURDIR)/dist/zz-gui ./cmd/zz-gui
 	cd dist && $(FYNE) package --executable $(CURDIR)/dist/zz-gui -src $(CURDIR)/cmd/zz-gui -name zz -appVersion $(GUI_VERSION) -os $(GUI_OS)
 
 fyne-tool:

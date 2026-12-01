@@ -66,8 +66,10 @@ type Config struct {
 
 // ConsoleConfig 是控制台 SSR 配置。
 type ConsoleConfig struct {
-	Listen     string // 如 127.0.0.1:7001(仅办公室内网)
-	PackageDir string // 安装物料生成目录
+	Listen           string // 如 127.0.0.1:7001(仅办公室内网)
+	PackageDir       string // 安装物料生成目录
+	ClientAddr       string // 员工端 ZZ 接入地址(接入配置展示用;空 = 取 Listen)
+	ClientReleaseDir string // 员工端安装包发布目录(空 = 不托管)
 }
 
 // Server 是 ZZ 服务端实例。
@@ -190,7 +192,7 @@ func (srv *Server) Run(ctx context.Context) error {
 				}
 				return console.TestResult{OK: true, RTTms: rtt}, nil
 			},
-		}, srv.cfg.Notify, srv.cfg.Console.PackageDir, srv.cfg.AgentImage, srv.cfg.AgentBuild, srv.log)
+		}, srv.cfg.Notify, srv.cfg.Console.PackageDir, srv.cfg.AgentImage, srv.cfg.AgentBuild, srv.cfg.Console.ClientAddr, srv.cfg.Console.ClientReleaseDir, srv.log)
 		if err != nil {
 			return err
 		}

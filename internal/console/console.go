@@ -89,18 +89,20 @@ type LiveSession struct {
 
 // Console 是控制台 HTTP 服务。
 type Console struct {
-	st         *store.Store
-	sg         *signer.Signer
-	hooks      Hooks
-	notify     *notify.Notifier
-	log        *slog.Logger
-	lim        *authn.Limiter
-	pkgDir     string
-	agentImage string // 镜像仓库地址(展示用;空 = registry.example 占位)
-	agentBuild bool   // 默认出源码自建物料(展示用)
-	mu         sync.Mutex
-	sessions   map[string]*session
-	tpl        map[string]*template.Template
+	st               *store.Store
+	sg               *signer.Signer
+	hooks            Hooks
+	notify           *notify.Notifier
+	log              *slog.Logger
+	lim              *authn.Limiter
+	pkgDir           string
+	agentImage       string // 镜像仓库地址(展示用;空 = registry.example 占位)
+	agentBuild       bool   // 默认出源码自建物料(展示用)
+	clientAddr       string // 员工端 ZZ 接入地址(接入配置展示用;空 = 取控制台 listen)
+	clientReleaseDir string // 员工端安装包发布目录(空 = 不托管)
+	mu               sync.Mutex
+	sessions         map[string]*session
+	tpl              map[string]*template.Template
 }
 
 type session struct {
@@ -111,7 +113,9 @@ type session struct {
 
 // New 构造控制台并解析模板。agentImage 是镜像仓库地址(空 = registry.example
 // 占位),agentBuild 表示默认出源码自建物料;两者仅用于 agent 页展示。
-func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, pkgDir, agentImage string, agentBuild bool, logger *slog.Logger) (*Console, error) {
+// clientAddr 是员工端接入地址(空 = 取控制台监听地址展示),clientReleaseDir 是
+// 员工端安装包发布目录(空 = /download 显示回退文案)。
+func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, pkgDir, agentImage string, agentBuild bool, clientAddr, clientReleaseDir string, logger *slog.Logger) (*Console, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -121,6 +125,7 @@ func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, p
 	c := &Console{
 		st: st, sg: sg, hooks: hooks, notify: nf, log: logger,
 		lim: authn.NewLimiter(), pkgDir: pkgDir, agentImage: agentImage, agentBuild: agentBuild,
+		clientAddr: clientAddr, clientReleaseDir: clientReleaseDir,
 		sessions: make(map[string]*session),
 		tpl:      make(map[string]*template.Template),
 	}
@@ -235,6 +240,7 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("POST /users/groups", c.auth(c.doUserGroups))
 	mux.HandleFunc("POST /users/grants", c.auth(c.doUserGrants))
 	mux.HandleFunc("POST /users/cert/revoke", c.auth(c.doUserCertRevoke))
+	mux.HandleFunc("GET /users/bundle", c.auth(c.userBundle))
 
 	mux.HandleFunc("GET /conns", c.auth(c.pageConns))
 	mux.HandleFunc("GET /audit", func(w http.ResponseWriter, r *http.Request) {
@@ -251,6 +257,7 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("POST /agent/{cloud}/meta", c.auth(c.doAgentMeta))
 	mux.HandleFunc("POST /rebuild/{cloud}", c.auth(c.doRebuild))
 	mux.HandleFunc("GET /download", c.auth(c.pageDownload))
+	mux.HandleFunc("GET /download/client/{file}", c.auth(c.getClientFile))
 	mux.HandleFunc("GET /package/{token}", c.getPackage)
 	return mux
 }

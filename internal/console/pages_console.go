@@ -5,12 +5,16 @@ package console
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -122,7 +126,7 @@ func (c *Console) pageDashboard(w http.ResponseWriter, r *http.Request, user str
 		"Changes": changes, "Alerts": openAlerts, "Four": four,
 		"TunnelPin": c.sg.TunnelPin().Colons(), "SignPub": c.sg.ConfigPubHex(),
 		"AgentStatusJSON": c.agentStatusSnapshot(ctx),
-		"Now": time.Now(),
+		"Now":             time.Now(),
 	})
 }
 
@@ -692,7 +696,7 @@ func (c *Console) pageChannelDetail(w http.ResponseWriter, r *http.Request, user
 		"User": user, "Ch": ch, "Cloud": cloud,
 		"Agent": agent, "ExpVer": expVer, "ExpSha": expSha, "Synced": synced,
 		"DeployPending": deployPending,
-		"SyncNote": syncNote, "SyncTone": syncTone, "Conns": conns, "Changes": changes,
+		"SyncNote":      syncNote, "SyncTone": syncTone, "Conns": conns, "Changes": changes,
 		"SigText": sigText, "SigTone": sigTone, "WhitelistText": whitelistText, "WhitelistTone": whitelistTone,
 		"PersistText": persistText, "PersistTone": persistTone,
 		"Live": live, "Groups": groups, "Personal": personal,
@@ -1137,8 +1141,8 @@ func (c *Console) doPolicy(w http.ResponseWriter, r *http.Request, user string) 
 	}
 	if len(over) > 0 {
 		c.renderAgentPage(w, r, user, cloud, map[string]any{
-			"Tab":        "whitelist",
-			"PolicyErr":  "以下条目超出 cap(" + strings.Join(cloudRow.CapCIDRs, ", ") + "),allowed 只能是 cap 的子集(cap 只能上机改):" + strings.Join(over, "、"),
+			"Tab":         "whitelist",
+			"PolicyErr":   "以下条目超出 cap(" + strings.Join(cloudRow.CapCIDRs, ", ") + "),allowed 只能是 cap 的子集(cap 只能上机改):" + strings.Join(over, "、"),
 			"PolicyCIDRs": strings.Join(cidrs, ", "),
 			"PolicyPorts": joinPorts(ports),
 		})
@@ -1204,15 +1208,15 @@ func urlQuery(s string) string {
 
 // cloudRow 是 S11 云列表行:状态徽标(在线/等待上线/未装机)+ cap/白名单计数,机器串退场。
 type cloudRow struct {
-	Cloud     store.Cloud
-	Agent     *store.Agent
-	Status    string
-	Tone      string
-	AgentID   string
-	WlCIDRs   int
-	WlPorts   int
-	Enabled   int
-	Total     int
+	Cloud      store.Cloud
+	Agent      *store.Agent
+	Status     string
+	Tone       string
+	AgentID    string
+	WlCIDRs    int
+	WlPorts    int
+	Enabled    int
+	Total      int
 	Incomplete bool // 未完成接入(缺网络/白名单/物料/未上线),行内给「继续接入」
 }
 
@@ -1369,7 +1373,7 @@ func (c *Console) doWizardIdentity(w http.ResponseWriter, r *http.Request, user 
 	}
 	if !cloudIDRe.MatchString(id) {
 		c.renderCloudWizard(w, r, user, "", 1, map[string]any{
-			"Errors":   map[string]string{"id": "云标识必须小写字母开头、1-8 位字母数字(如 a、b、c1)"},
+			"Errors": map[string]string{"id": "云标识必须小写字母开头、1-8 位字母数字(如 a、b、c1)"},
 			"FormID": id, "FormDisplay": display, "FormAccount": account,
 		})
 		return
@@ -1529,7 +1533,7 @@ func (c *Console) doAgentMeta(w http.ResponseWriter, r *http.Request, user strin
 		}
 		for _, s := range newCaps {
 			if _, _, err := net.ParseCIDR(s); err != nil {
-				c.flash(w, "cap 网段不是合法 CIDR: " + s)
+				c.flash(w, "cap 网段不是合法 CIDR: "+s)
 				http.Redirect(w, r, "/agent/"+id, http.StatusSeeOther)
 				return
 			}
@@ -1552,7 +1556,7 @@ func (c *Console) doAgentMeta(w http.ResponseWriter, r *http.Request, user strin
 		} else {
 			newSet, err := policy.New(newCaps, nil)
 			if err != nil {
-				c.flash(w, "cap 网段不是合法 CIDR: " + err.Error())
+				c.flash(w, "cap 网段不是合法 CIDR: "+err.Error())
 				http.Redirect(w, r, "/agent/"+id, http.StatusSeeOther)
 				return
 			}
@@ -1815,9 +1819,9 @@ func (c *Console) renderAgentPage(w http.ResponseWriter, r *http.Request, user, 
 		"Image":        c.agentImage,
 		"AgentBuild":   c.agentBuild,
 		"Tab":          tabOf(r, "overview"),
-		"ChChannels":  chRows,
+		"ChChannels":   chRows,
 		"ConfirmEmpty": formValue(r, "confirm_empty") != "",
-		"Deployed":    formValue(r, "deployed") != "",
+		"Deployed":     formValue(r, "deployed") != "",
 		// agent 非在线时头部状态行挂 data-wait-online,5s 轮询,上线即整页刷新。
 		"WaitOnline":    agent == nil || agent.Status != "online",
 		"DeployPending": deployPending,
@@ -1952,8 +1956,126 @@ func (c *Console) doRebuild(w http.ResponseWriter, r *http.Request, user string)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+// clientPackage 是 /download 列出的一款员工端安装包及其校验值。
+type clientPackage struct {
+	Name     string
+	Platform string
+	Size     int64
+	SHA256   string
+	ModTime  time.Time
+}
+
+// listClientPackages 扫描发布目录(clientReleaseDir),列出可下载的安装包。
+// 目录为空/未配置时返回 nil,页面据此显示回退文案。
+func (c *Console) listClientPackages() []clientPackage {
+	if c.clientReleaseDir == "" {
+		return nil
+	}
+	ents, err := os.ReadDir(c.clientReleaseDir)
+	if err != nil {
+		return nil
+	}
+	var out []clientPackage
+	for _, e := range ents {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		lower := strings.ToLower(e.Name())
+		if strings.HasSuffix(lower, ".sha256") || strings.HasSuffix(lower, ".txt") || strings.HasSuffix(lower, ".json") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, clientPackage{
+			Name:     e.Name(),
+			Platform: platformOf(e.Name()),
+			Size:     info.Size(),
+			SHA256:   c.packageSHA(e.Name()),
+			ModTime:  info.ModTime(),
+		})
+	}
+	slices.SortFunc(out, func(a, b clientPackage) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+// packageSHA 优先读同名 .sha256 旁注(发布流程生成为「<hex>  <file>」),
+// 没有再流式计算,避免每次渲染都全量读取大安装包。
+func (c *Console) packageSHA(name string) string {
+	if b, err := os.ReadFile(filepath.Join(c.clientReleaseDir, name+".sha256")); err == nil {
+		if f := strings.Fields(string(b)); len(f) > 0 {
+			return strings.ToLower(f[0])
+		}
+	}
+	f, err := os.Open(filepath.Join(c.clientReleaseDir, name))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func platformOf(name string) string {
+	n := strings.ToLower(name)
+	switch {
+	case strings.Contains(n, "mac") || strings.Contains(n, "darwin") || strings.HasSuffix(n, ".dmg") || strings.HasSuffix(n, ".pkg"):
+		return "macOS"
+	case strings.Contains(n, "win") || strings.HasSuffix(n, ".exe") || strings.HasSuffix(n, ".msi"):
+		return "Windows"
+	case strings.Contains(n, "linux") || strings.HasSuffix(n, ".deb") || strings.HasSuffix(n, ".rpm") || strings.HasSuffix(n, ".appimage"):
+		return "Linux"
+	default:
+		return "其它"
+	}
+}
+
 func (c *Console) pageDownload(w http.ResponseWriter, r *http.Request, user string) {
-	c.render(w, r, "download", map[string]any{"User": user})
+	c.render(w, r, "download", map[string]any{
+		"User":           user,
+		"ClientPackages": c.listClientPackages(),
+		"ClientAddr":     c.clientAddr,
+		"TunnelPin":      c.sg.TunnelPin().Colons(),
+	})
+}
+
+// getClientFile 下载发布目录下的单个安装包/校验文件(filepath.Base 防路径穿越)。
+func (c *Console) getClientFile(w http.ResponseWriter, r *http.Request, _ string) {
+	name := r.PathValue("file")
+	if c.clientReleaseDir == "" || name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
+		http.NotFound(w, r)
+		return
+	}
+	lower := strings.ToLower(name)
+	okSuffix := false
+	for _, s := range []string{".dmg", ".pkg", ".exe", ".msi", ".deb", ".rpm", ".appimage", ".zip", ".tar.gz", ".sha256", ".txt"} {
+		if strings.HasSuffix(lower, s) {
+			okSuffix = true
+			break
+		}
+	}
+	if !okSuffix {
+		http.NotFound(w, r)
+		return
+	}
+	path := filepath.Join(c.clientReleaseDir, name)
+	f, err := os.Open(path)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	http.ServeContent(w, r, name, st.ModTime(), f)
 }
 
 func (c *Console) getPackage(w http.ResponseWriter, r *http.Request) {

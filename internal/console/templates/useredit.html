@@ -35,6 +35,7 @@
     <div class="k">设备证书</div><div>{{len .Certs}} / 2(超过需管理员吊销旧证书)</div>
   </div>
   <div class="row" style="margin-top:12px">
+    <a class="btn" href="/users/bundle?name={{.U.Name}}">下载接入配置</a>
     <form class="inline" method="post" action="/users/toggle"><input type="hidden" name="name" value="{{.U.Name}}"><button class="btn">{{if eq .U.Status "active"}}禁用账号{{else}}启用账号{{end}}</button></form>
     <form class="inline" method="post" action="/users/unlock"><input type="hidden" name="name" value="{{.U.Name}}"><button class="btn">解除登录锁定</button></form>
     <a class="btn" href="/users">返回列表</a>

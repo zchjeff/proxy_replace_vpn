@@ -26,6 +26,8 @@ ZZ 内网服务安全接入平台:员工客户端本机端口 → QUIC/TCP 隧�
 
 ```bash
 make test               # CGO_ENABLED=0 go test ./...(无 GUI 内核;gui 包因 cgo tag 被跳过)
+make build-gui ZZ_DEFAULT_SERVER=10.0.0.8:7000 ZZ_DEFAULT_PIN=<64hex>  # 安装包预置地址/指纹(不带参数=现状)
+zz server pin           # 打印 ZZ 隧道证书指纹(64hex + 带冒号)
 make lint               # go vet ./...
 make test-gui           # Fyne test driver 离屏 GUI 测试(须在目标平台原生跑,Linux CI 用 xvfb-run)
 make test-ui-console    # 控制台 Playwright E2E(真实 zz 二进制 + 临时 SQLite + Chromium)

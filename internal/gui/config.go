@@ -5,8 +5,11 @@ package gui
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"zz/internal/transport"
 )
 
 // ClientConfig 是客户端本机配置(只存本地,不上传)。
@@ -24,13 +27,42 @@ type ClientConfig struct {
 }
 
 func defaultConfig() ClientConfig {
-	return ClientConfig{
+	c := ClientConfig{
 		RememberUser: true,
 		AutoEnable:   true,
 		RefreshSecs:  60,
 		PortMin:      13000,
 		PortMax:      13999,
 	}
+	// 安装包预置:仅作为默认值,用户 client.yaml 里的非空值会覆盖它。
+	if defaultServerAddr != "" {
+		c.ServerAddr = defaultServerAddr
+	}
+	if defaultServerPin != "" {
+		c.ServerPin = defaultServerPin
+	}
+	return c
+}
+
+// presetPin 返回安装包内置指纹(可能为空)。
+func presetPin() string {
+	return strings.TrimSpace(defaultServerPin)
+}
+
+// samePin 比较两个指纹是否等价(忽略大小写、冒号/空格,按规范形态比对)。
+func samePin(a, b string) bool {
+	pa, ea := transport.ParsePin(a)
+	pb, eb := transport.ParsePin(b)
+	return ea == nil && eb == nil && pa == pb
+}
+
+// pinMatchesPreset 报告 pin 是否等于安装包内置值;登录页据此把指纹框置为只读。
+func pinMatchesPreset(pin string) bool {
+	pp := presetPin()
+	if pp == "" || strings.TrimSpace(pin) == "" {
+		return false
+	}
+	return samePin(pin, pp)
 }
 
 // autoStartFn 是设置开机自启的实现入口;自动化 UI 测试会替换成空实现,
@@ -65,6 +97,13 @@ func loadClientConfig() ClientConfig {
 		return c
 	}
 	_ = yaml.Unmarshal(b, &c)
+	// 预置兜底:老配置/显式留空时回落到安装包内置值(不覆盖用户非空值)。
+	if strings.TrimSpace(c.ServerPin) == "" && defaultServerPin != "" {
+		c.ServerPin = defaultServerPin
+	}
+	if strings.TrimSpace(c.ServerAddr) == "" && defaultServerAddr != "" {
+		c.ServerAddr = defaultServerAddr
+	}
 	// 老配置没有这些字段,给默认值兜底。
 	if c.RefreshSecs < 5 {
 		c.RefreshSecs = 60

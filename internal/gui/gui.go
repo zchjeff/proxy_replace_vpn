@@ -6,6 +6,7 @@ package gui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
@@ -58,10 +60,13 @@ type gui struct {
 	client clientAPI
 
 	statusLabel *widget.Label
+	statusDot   *canvas.Text
 	userLabel   *widget.Label
 	countLabel  *widget.Label
 	searchEntry *widget.Entry
 	cardsBox    *fyne.Container
+	banner      *widget.Label
+	bannerWrap  *fyne.Container
 
 	mu          sync.Mutex
 	cardViews   map[string]*cardView
@@ -102,6 +107,7 @@ func Run() error {
 	defer release()
 
 	a := app.NewWithID("io.zz.desktop")
+	a.Settings().SetTheme(zzTheme{})
 	g := &gui{
 		app: a, cfg: loadClientConfig(), diag: newDiagLog(),
 		cardViews: map[string]*cardView{}, cloudBox: map[string]*fyne.Container{},
@@ -134,6 +140,12 @@ func (g *gui) showLogin() {
 	pin := widget.NewEntry()
 	pin.SetText(g.cfg.ServerPin)
 	pin.SetPlaceHolder("服务器证书指纹(SHA-256)")
+	// 安装包预置:指纹命中内置值时置灰只读,员工核对无误直接登录即可;
+	// 需要换服务器/换证时点「修改指纹」解锁手填。用户自己填过的值绝不覆盖。
+	pinPreset := pinMatchesPreset(g.cfg.ServerPin)
+	if pinPreset {
+		pin.Disable()
+	}
 	user := widget.NewEntry()
 	if g.cfg.RememberUser {
 		user.SetText(g.cfg.User)
@@ -148,7 +160,24 @@ func (g *gui) showLogin() {
 		msg.Importance = widget.DangerImportance
 	}
 
+	// 预置提示:说明指纹来源,避免员工以为「填不了」是故障。
+	hintText := ""
+	if pinPreset {
+		hintText = "服务器与指纹已预置,核对无误后直接输入账号密码登录;如需更换服务器,点「修改指纹」。"
+	} else if presetPin() != "" && strings.TrimSpace(g.cfg.ServerPin) != "" {
+		hintText = "注意:安装包内置指纹与上次保存的不同,请向管理员确认后再登录。"
+	}
+	hint := widget.NewLabel(hintText)
+	hint.Wrapping = fyne.TextWrapWord
+	hint.Importance = widget.LowImportance
+
+	// busy 防重复点击;登录期间禁用按钮并内联提示,替代模态"登录中"弹窗。
+	var busy bool
+	loginBtn := widget.NewButton("登录", nil)
 	login := func() {
+		if busy {
+			return
+		}
 		addr := strings.TrimSpace(server.Text)
 		pinText := strings.TrimSpace(pin.Text)
 		name := strings.TrimSpace(user.Text)
@@ -178,14 +207,28 @@ func (g *gui) showLogin() {
 			OnEvent: g.onEvent,
 		})
 		if err != nil {
-			dialog.ShowError(err, g.win)
+			g.diag.add("登录失败: " + err.Error())
+			dialog.ShowError(errors.New(humanErr(err)), g.win)
 			return
 		}
 		g.client = cl
-		dialog.ShowInformation("登录中", "正在连接 ZZ 服务器…", g.win)
+		busy = true
+		loginBtn.Disable()
+		msg.Importance = widget.LowImportance
+		msg.SetText("正在连接 ZZ 服务器…")
 		go func() {
-			if err := g.client.Login(nil, name, pass.Text); err != nil {
-				dialog.ShowError(err, g.win)
+			// 登录整体限时 30s:避免主备各 8s 叠加后界面长时间无响应;
+			// 必须传非 nil ctx——内核 dial() 会 context.WithTimeout(ctx,...)。
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := g.client.Login(ctx, name, pass.Text); err != nil {
+				msg.Importance = widget.DangerImportance
+				msg.SetText(humanErr(err))
+				dialog.ShowError(errors.New(humanErr(err)), g.win)
+				busy = false
+				loginBtn.Enable()
+				// 最后再写 diag:它是测试/调用方观察"登录失败"的信号,
+				// 放到所有 UI 变更之后可避免与遍历控件树的数据竞争。
 				g.diag.add("登录失败: " + err.Error())
 				return
 			}
@@ -200,7 +243,20 @@ func (g *gui) showLogin() {
 			g.onLoginDone()
 		}()
 	}
+	loginBtn.OnTapped = login
 	pass.OnSubmitted = func(string) { login() }
+
+	// 仅当指纹来自安装包预置时,才给出「修改指纹」解锁入口。
+	var editPin *widget.Button
+	editPin = widget.NewButton("修改指纹", func() {
+		pin.Enable()
+		pin.Refresh()
+		editPin.Hide()
+		hint.SetText("请向管理员索取最新指纹后手动填写;填写后将不再使用安装包预置值。")
+	})
+	if !pinPreset {
+		editPin.Hide()
+	}
 
 	form := container.NewVBox(
 		widget.NewLabelWithStyle("ZZ 客户端", fyne.TextAlignCenter, fyne.TextStyle{Bold: true}),
@@ -211,9 +267,11 @@ func (g *gui) showLogin() {
 			widget.NewFormItem("账号", user),
 			widget.NewFormItem("密码", pass),
 		),
+		hint,
+		editPin,
 		remember,
 		msg,
-		widget.NewButton("登录", login),
+		loginBtn,
 		widget.NewLabel("登录失败 5 次锁定 10 分钟;忘记密码请联系管理员。"),
 	)
 	g.win.SetContent(container.NewPadded(form))
@@ -235,14 +293,23 @@ func (g *gui) showMain() {
 
 	status := widget.NewLabel("连接中…")
 	status.Importance = widget.LowImportance
+	statusDot := canvas.NewText("●", stateDotColor(clientcore.StateConnecting))
+	statusDot.TextSize = 14
 	count := widget.NewLabel("")
 	search := widget.NewEntry()
 	search.SetPlaceHolder("搜索通道 / 云 / channel_id")
 	search.OnChanged = func(string) { g.rebuildCards() }
 
+	banner := widget.NewLabel("")
+	banner.Wrapping = fyne.TextWrapWord
+	banner.Importance = widget.WarningImportance
+	banner.Hide()
+	bannerWrap := container.NewVBox(banner)
+
 	userLabel := widget.NewLabel("")
 	header := container.NewVBox(
-		container.NewBorder(nil, nil, status, container.NewHBox(count, userLabel), nil),
+		container.NewBorder(nil, nil, container.NewHBox(statusDot, status), container.NewHBox(count, userLabel), nil),
+		bannerWrap,
 		search,
 	)
 	toolbar := container.NewVBox(
@@ -270,6 +337,9 @@ func (g *gui) showMain() {
 	cards := container.NewVBox()
 	scroll := container.NewScroll(cards)
 	g.statusLabel = status
+	g.statusDot = statusDot
+	g.banner = banner
+	g.bannerWrap = bannerWrap
 	g.userLabel = userLabel
 	g.countLabel = count
 	g.searchEntry = search
@@ -405,6 +475,20 @@ func (g *gui) refresh(force bool) {
 	if g.statusLabel != nil {
 		g.statusLabel.SetText(text)
 	}
+	if g.statusDot != nil {
+		g.statusDot.Color = stateDotColor(state)
+		g.statusDot.Refresh()
+	}
+	if g.banner != nil && g.bannerWrap != nil {
+		if state == clientcore.StateReconnecting {
+			att, _, _ := c.ReconnectInfo()
+			g.banner.SetText(fmt.Sprintf("⚠ 链路已断开,正在重连(第 %d 次)。本地端口仍在监听,新连接会被立即重置(RST);请稍后重试,或点「立即重试」。", att))
+			g.banner.Show()
+		} else {
+			g.banner.Hide()
+		}
+		g.bannerWrap.Refresh()
+	}
 	g.userLabel.SetText(" · " + c.User())
 	g.countLabel.SetText(fmt.Sprintf("可用 %d 条(监听 %d 条)", len(chans), listening))
 	g.rebuildCards()
@@ -486,15 +570,29 @@ func (g *gui) searchText() string {
 
 func (g *gui) newCard(v proto.ChannelView) *cardView {
 	title := widget.NewLabelWithStyle(v.Name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	protoName := "TCP"
+	if v.Proto == "udp" {
+		protoName = "UDP"
+	}
+	protoChip := widget.NewLabelWithStyle(" "+protoName+" ", fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
+	chips := container.NewHBox(protoChip)
+	if g.isHighRisk(v) {
+		risk := widget.NewLabelWithStyle(" 高危 ", fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
+		risk.Importance = widget.DangerImportance
+		chips.Add(risk)
+	}
+	top := container.NewBorder(nil, nil, title, chips, nil)
+
 	sub := widget.NewLabel("127.0.0.1:—")
 	sub.Wrapping = fyne.TextWrapWord
 	status := widget.NewLabel("未连接")
 	status.Importance = widget.LowImportance
 	btn := widget.NewButton("连接", func() { g.toggle(v.ChannelID) })
 	open := widget.NewButton("连接串", func() { g.showConnString(v.ChannelID) })
-	body := container.NewVBox(title, sub, container.NewHBox(status, btn, open))
+	copyBtn := widget.NewButton("复制端口", func() { g.copyPort(v.ChannelID) })
+	body := container.NewVBox(top, sub, container.NewHBox(status, btn, open, copyBtn))
 	card := widget.NewCard("", "", body)
-	card.Resize(fyne.NewSize(520, 150))
+	card.Resize(fyne.NewSize(520, 160))
 	return &cardView{card: card, title: title, sub: sub, status: status, btn: btn}
 }
 
@@ -519,10 +617,20 @@ func (g *gui) updateCard(cv *cardView, ch *clientcore.ChannelStatus) {
 	if ch.View.Proto == "udp" {
 		protoName = "UDP"
 	}
+	online := true
+	if g.client != nil {
+		online = g.client.State() == clientcore.StateConnected
+	}
 	if ch.Listening {
-		cv.sub.SetText(fmt.Sprintf("127.0.0.1:%s · %s · 监听中 · %d 会话%s", port, protoName, ch.Sessions.Load(), rate))
-		cv.status.SetText("监听中")
-		cv.status.Importance = widget.SuccessImportance
+		if online {
+			cv.sub.SetText(fmt.Sprintf("127.0.0.1:%s · %s · 监听中 · %d 会话%s", port, protoName, ch.Sessions.Load(), rate))
+			cv.status.SetText("监听中")
+			cv.status.Importance = widget.SuccessImportance
+		} else {
+			cv.sub.SetText(fmt.Sprintf("127.0.0.1:%s · %s · 暂不可用(链路断开,新连接 RST)%s", port, protoName, rate))
+			cv.status.SetText("暂不可用")
+			cv.status.Importance = widget.WarningImportance
+		}
 		cv.btn.SetText("断开")
 	} else {
 		cv.sub.SetText(fmt.Sprintf("127.0.0.1:%s · %s · 已停止%s", port, protoName, rate))
@@ -549,15 +657,53 @@ func (g *gui) toggle(channelID string) {
 		g.refresh(true)
 		return
 	}
+	// 高危通道单条开启需二次确认(批量启用/自动启用则直接跳过)。
+	if ch != nil && g.isHighRisk(ch.View) {
+		dialog.ShowConfirm("确认开启高危通道",
+			"该通道疑似 SSH/跳板等高风险访问("+ch.View.Name+"),确认在本机开启本地端口?",
+			func(ok bool) {
+				if ok {
+					g.connectChannel(channelID)
+				}
+			}, g.win)
+		return
+	}
+	g.connectChannel(channelID)
+}
+
+func (g *gui) connectChannel(channelID string) {
+	c := g.client
+	if c == nil {
+		return
+	}
 	g.freq[channelID]++
 	g.enabled[channelID] = true
 	if _, err := c.ConnectChannel(channelID); err != nil {
-		dialog.ShowError(err, g.win)
 		g.diag.add("连接失败 " + channelID + ": " + err.Error())
+		dialog.ShowError(errors.New(humanErr(err)), g.win)
 		return
 	}
 	g.diag.add("开始监听: " + channelID)
 	g.refresh(true)
+}
+
+// copyPort 把通道的本地端口复制到剪贴板,并给一条可见反馈(替代托盘静默复制)。
+func (g *gui) copyPort(channelID string) {
+	if g.client == nil {
+		return
+	}
+	ch := findChannel(g.client.Channels(), channelID)
+	if ch == nil || ch.LocalPort == 0 {
+		return
+	}
+	addr := fmt.Sprintf("127.0.0.1:%d", ch.LocalPort)
+	if g.win != nil {
+		g.win.Clipboard().SetContent(addr)
+	}
+	g.diag.add("已复制: " + addr)
+	if g.app != nil {
+		g.app.SendNotification(fyne.NewNotification("ZZ", "已复制 "+addr))
+	}
 }
 
 func (g *gui) onEvent(ev clientcore.Event) {
@@ -623,6 +769,38 @@ func findChannel(chans []*clientcore.ChannelStatus, id string) *clientcore.Chann
 		}
 	}
 	return nil
+}
+
+// humanErr 把跨端错误码翻译成面向用户的中文提示,并保留错误码便于对账/报障。
+// 非 ZZ 错误(不含错误码)原样返回,避免吞掉信息。
+func humanErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	code := ""
+	for _, c := range []string{"E4001", "E1001", "E1003", "E2002", "E2010", "E2011", "E3001"} {
+		if strings.Contains(msg, c) {
+			code = c
+			break
+		}
+	}
+	if code == "" {
+		return msg
+	}
+	hint := map[string]string{
+		"E1001": "连不上服务器:请确认已连公司内网/VPN,并核对服务器地址与指纹。",
+		"E1003": "账号或密码不对,或尝试过于频繁被临时锁定;请稍后再试或联系管理员。",
+		"E2002": "本机端口被占用:可在「连接串」里点「端口冲突?换一个」自动顺延。",
+		"E2010": "云端 agent 暂无可用配置:等控制台重新下发后再试。",
+		"E2011": "通道目标超出白名单被 agent 拒绝:请联系管理员调整 allowed/cap。",
+		"E3001": "连不上云端 agent:请稍后重试,或在控制台查看隧道状态。",
+		"E4001": "本地端口冲突:请换一个本地端口。",
+	}[code]
+	if hint == "" {
+		return msg
+	}
+	return hint + "(" + code + ")"
 }
 
 func short(s string, n int) string {

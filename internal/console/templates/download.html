@@ -15,8 +15,30 @@
   </div>
   <div class="card">
     <h2>员工客户端</h2>
-    <p>客户端用于建立本地监听端口并接入 ZZ;首次登录自动签发设备证书(每账号最多 2 张)。</p>
-    <div class="hint">当前控制台不托管客户端二进制;由发布流程提供安装包与校验值。</div>
+    <p>客户端用于建立本地监听端口并接入 ZZ;安装包内置服务器地址与指纹,员工装好核对后直接登录,首次登录自动签发设备证书(每账号最多 2 张)。</p>
+    <div class="kv">
+      <div class="k">接入地址</div><div class="mono">{{if .ClientAddr}}{{.ClientAddr}}{{else}}-{{end}}</div>
+      <div class="k">隧道指纹</div><div class="mono" style="word-break:break-all">{{.TunnelPin}}</div>
+    </div>
+    {{if .ClientPackages}}
+    <div class="table-wrap" style="margin-top:12px"><table>
+      <thead><tr><th>安装包</th><th>平台</th><th>大小</th><th>SHA-256</th><th></th></tr></thead>
+      <tbody>
+      {{range .ClientPackages}}
+      <tr>
+        <td class="mono">{{.Name}}</td>
+        <td>{{.Platform}}</td>
+        <td>{{fmtBytes .Size}}</td>
+        <td class="mono" style="word-break:break-all">{{.SHA256}}</td>
+        <td><a class="btn sm" href="/download/client/{{.Name}}">下载</a></td>
+      </tr>
+      {{end}}
+      </tbody>
+    </table></div>
+    <p class="footer">发布流程把各平台安装包与 SHA256SUMS 上传到 server.yaml 的 <span class="mono">console.client_release_dir</span>;每个员工在「用户 → 编辑 → 下载接入配置」拿到自己的账号与地址。</p>
+    {{else}}
+    <div class="hint">尚未上传安装包:把 macOS/Windows 安装包放到 <span class="mono">console.client_release_dir</span>(默认数据目录下 client-releases)后刷新本页即可下载。</div>
+    {{end}}
   </div>
 </div>
 {{end}}

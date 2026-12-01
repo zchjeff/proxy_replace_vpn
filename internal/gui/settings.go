@@ -94,21 +94,32 @@ func showSettingsDialog(g *gui) {
 		d.Show()
 	})
 
+	// 分节标题:让 16 行设置分块,避免信息层级塌陷。用空 label 的 FormItem,
+	// 不影响按 label 取值(测试按"主服务器""本地端口起"等精确匹配)。
+	section := func(title string) *widget.FormItem {
+		l := widget.NewLabelWithStyle(title, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+		return widget.NewFormItem("", l)
+	}
 	items := []*widget.FormItem{
+		section("连接"),
 		widget.NewFormItem("主服务器", server),
 		widget.NewFormItem("备用服务器", alt),
 		widget.NewFormItem("服务器指纹", pin),
 		widget.NewFormItem("账号", user),
 		widget.NewFormItem("", remember),
+		section("行为"),
 		widget.NewFormItem("", autoStart),
 		widget.NewFormItem("", autoEnable),
 		widget.NewFormItem("刷新", refresh),
 		widget.NewFormItem("", refreshLabel),
+		section("本地端口"),
 		widget.NewFormItem("本地端口起", portMin),
 		widget.NewFormItem("本地端口止", portMax),
+		section("设备证书"),
 		widget.NewFormItem("设备证书", widget.NewLabel(certSummary(g))),
 		widget.NewFormItem("", reissue),
 		widget.NewFormItem("设备指纹", container.NewBorder(nil, nil, nil, copyFP, fpLabel)),
+		section("关于"),
 		widget.NewFormItem("版本", container.NewHBox(widget.NewLabel(buildinfo.Version), update)),
 		widget.NewFormItem("日志目录", widget.NewLabel(stateDir()+"(保留 7 天)")),
 		widget.NewFormItem("提示", widget.NewLabel("改服务器/账号后需重新登录生效;换机需管理员吊销旧证书。")),
