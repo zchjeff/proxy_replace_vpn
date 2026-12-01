@@ -14,3 +14,7 @@ package gui
 // 指纹(允许员工在登录页点「修改」后手填)。
 var defaultServerAddr string
 var defaultServerPin string
+
+// defaultUpdateURL 是安装包内置的自更新服务基址(如 https://console.example.com:7001),
+// 由发布流程用 -ldflags -X zz/internal/gui.defaultUpdateURL=... 注入;为空表示未预置。
+var defaultUpdateURL string

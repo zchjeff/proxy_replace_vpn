@@ -129,3 +129,15 @@ docker compose -f deploy/compose.server.yaml logs -f zz-server
 4. 云侧安全组**出方向**：按 `allowed_cidrs:ports` 逐条收紧（控制台「一键提升白名单」后，仍须在安全组出方向补放行——界面与审计均会提示）。
 
 控制台会话 12h TTL，cookie `zzsess`（HttpOnly + SameSite=Strict）；登录失败 5 次锁 15 分钟。
+
+## 10. 客户端自更新发布
+
+- 发布流水线（`.github/workflows/build.yml` 的 release job）在 Release 里除安装包外还生成
+  `latest.json`：含 `version`、`notes`、以及 `platforms` 下每个 `goos/goarch` 的
+  `{name,sha256,size,kind}`。
+- 服务端把 `<client_release_dir>`（默认 `DataDir/client-releases`，可配 `client_release_dir`）
+  作为公开只读目录对外提供：`GET /updates/latest.json`、`GET /updates/file/<name>`（无需登录）。
+- 部署时把 Release 里的安装包与 `latest.json` 一起放到该目录；员工端按清单里的 sha256 校验后
+  再调用系统安装器。
+- 在 GitHub 仓库变量 `ZZ_UPDATE_URL` 填控制台对外基址，构建安装包时经 `-X` 编入
+  `defaultUpdateURL`，员工端开箱即用；否则用户需在设置里手填 `update_url`。

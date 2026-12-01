@@ -267,6 +267,10 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("POST /rebuild/{cloud}", c.auth(c.doRebuild))
 	mux.HandleFunc("GET /download", c.auth(c.pageDownload))
 	mux.HandleFunc("GET /download/client/{file}", c.auth(c.getClientFile))
+	// 员工端自更新:公开只读接口(无需管理员登录),只暴露发布目录里的
+	// latest.json 与安装包本身;安装包仍需按清单 sha256 校验后才执行。
+	mux.HandleFunc("GET /updates/latest.json", c.getUpdateManifest)
+	mux.HandleFunc("GET /updates/file/{file}", c.getUpdateFile)
 	mux.HandleFunc("GET /package/{token}", c.getPackage)
 	return mux
 }

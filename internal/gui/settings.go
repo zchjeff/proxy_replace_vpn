@@ -3,14 +3,17 @@
 package gui
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
 	"image/color"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +28,7 @@ import (
 	"zz/internal/buildinfo"
 	"zz/internal/passpolicy"
 	"zz/internal/transport"
+	"zz/internal/updater"
 )
 
 // showSettingsDialog 展示 C6:连接 / 行为 / 本地端口 / 设备证书 / 关于。
@@ -69,9 +73,21 @@ func showSettingsDialog(g *gui) {
 		g.win.Clipboard().SetContent(fpText)
 		g.diag.add("已复制设备指纹")
 	})
-	update := widget.NewButton("检查更新", func() {
-		dialog.ShowInformation("检查更新",
-			"当前版本 "+buildinfo.Version+"。\n更新经 ZZ 服务端下发并校验;发现新版本会在此提示下载与安装。", g.win)
+	// 软件更新控件:在“检查更新”按钮闭包里引用,故先声明。
+	autoUpdate := widget.NewCheck("自动检查更新", nil)
+	autoUpdate.SetChecked(true)
+	channelSel := widget.NewSelect([]string{"稳定版", "测试版"}, nil)
+	channelSel.SetSelected("稳定版")
+	updateChip := canvas.NewText("已是最新", colSuccess)
+	updateChip.TextSize = 12
+	updateChip.TextStyle = fyne.TextStyle{Bold: true}
+	var update *widget.Button
+	update = widget.NewButton("检查更新", func() {
+		ch := "stable"
+		if channelSel.Selected == "测试版" {
+			ch = "beta"
+		}
+		startUpdateCheck(g, strings.TrimSpace(cfg.UpdateURL), ch, updateChip, update)
 	})
 
 	reissue := widget.NewButton("重新签发", func() {
@@ -119,12 +135,7 @@ func showSettingsDialog(g *gui) {
 		)
 	}
 
-	// 软件更新分区的控件(真正的自更新链路后续接入,这里先给出入口与状态)。
-	autoUpdate := widget.NewCheck("自动检查更新", nil)
-	autoUpdate.SetChecked(true)
-	channelSel := widget.NewSelect([]string{"稳定版", "测试版"}, nil)
-	channelSel.SetSelected("稳定版")
-	latestChip := newChip("已是最新", colSuccess, colGreenTint)
+	// 软件更新分区的控件已在上面(update 按钮前)声明。
 
 	// 每个分区一个独立 Form,右侧一次只显示一个;左导航切换可见性。
 	mkSection := func(title string, items ...*widget.FormItem) *fyne.Container {
@@ -163,7 +174,7 @@ func showSettingsDialog(g *gui) {
 			widget.NewFormItem("设备指纹", container.NewBorder(nil, nil, nil, copyFP, fpLabel)),
 		)},
 		{"软件更新", mkSection("软件更新",
-			widget.NewFormItem("当前版本", container.NewHBox(widget.NewLabel(buildinfo.Version), latestChip)),
+			widget.NewFormItem("当前版本", container.NewHBox(widget.NewLabel(buildinfo.Version), updateChip)),
 			widget.NewFormItem("更新通道", channelSel),
 			widget.NewFormItem("", autoUpdate),
 			widget.NewFormItem("检查更新", update),
@@ -250,6 +261,7 @@ func showSettingsDialog(g *gui) {
 			ServerAddr: addr, ServerPin: p, User: strings.TrimSpace(user.Text),
 			RememberUser: remember.Checked, AutoStart: autoStart.Checked, AutoEnable: autoEnable.Checked,
 			RefreshSecs: int(refresh.Value), PortMin: pmin, PortMax: pmax, AltServer: strings.TrimSpace(alt.Text),
+			UpdateURL:       cfg.UpdateURL,
 			EnabledChannels: cfg.EnabledChannels, // 保留已记住的启用集合,不被设置保存覆盖
 		}
 		if err := saveClientConfig(next); err != nil {
@@ -424,4 +436,112 @@ func certExpiryWarning() string {
 	default:
 		return ""
 	}
+}
+
+// startUpdateCheck 在后台拉取更新清单并更新状态胶囊;结果用对话框呈现。
+func startUpdateCheck(g *gui, baseURL, channel string, chip *canvas.Text, btn *widget.Button) {
+	if strings.TrimSpace(baseURL) == "" {
+		dialog.ShowInformation("软件更新", "未配置更新地址(update_url),请联系管理员重新下发安装包。", g.win)
+		return
+	}
+	btn.Disable()
+	btn.SetText("检查中…")
+	go func() {
+		hc := &http.Client{Timeout: 20 * time.Second}
+		res, err := updater.Check(context.Background(), hc, baseURL, channel, buildinfo.Version, runtime.GOOS, runtime.GOARCH)
+		fyne.Do(func() {
+			btn.Enable()
+			btn.SetText("检查更新")
+			if err != nil {
+				dialog.ShowError(err, g.win)
+				return
+			}
+			if !res.Available {
+				chip.Text = "已是最新"
+				chip.Color = colSuccess
+				chip.Refresh()
+				dialog.ShowInformation("软件更新", "已是最新版本(当前 "+res.Current+")。", g.win)
+				return
+			}
+			chip.Text = "可更新 " + res.Latest
+			chip.Color = colWarning
+			chip.Refresh()
+			showUpdateAvailable(g, baseURL, res)
+		})
+	}()
+}
+
+// showUpdateAvailable 展示新版本说明与「立即更新 / 稍后」。
+func showUpdateAvailable(g *gui, baseURL string, res *updater.Result) {
+	notes := strings.TrimSpace(res.Notes)
+	if notes == "" {
+		notes = "(无更新说明)"
+	}
+	msg := widget.NewLabel("发现新版本 " + res.Latest + "(当前 " + res.Current + ")\n\n" + notes)
+	msg.Wrapping = fyne.TextWrapWord
+	hint := widget.NewLabel("安装包下载并校验后会调用系统安装程序完成覆盖安装;当前安装包未签名,系统可能提示确认。")
+	hint.Wrapping = fyne.TextWrapWord
+	hint.Importance = widget.LowImportance
+	content := container.NewVBox(msg, hint)
+	d := dialog.NewCustom("软件更新", "稍后", content, g.win)
+	install := widget.NewButton("立即更新", func() {
+		d.Hide()
+		if n := activeChannels(g); n > 0 {
+			dialog.ShowConfirm("有通道正在使用",
+				fmt.Sprintf("当前有 %d 条通道在使用。更新会关闭程序,建议先全部停止再安装。仍要继续?", n),
+				func(ok bool) {
+					if ok {
+						downloadAndInstall(g, baseURL, res)
+					}
+				}, g.win)
+			return
+		}
+		downloadAndInstall(g, baseURL, res)
+	})
+	install.Importance = widget.HighImportance
+	d.SetButtons([]fyne.CanvasObject{widget.NewButton("稍后", func() { d.Hide() }), install})
+	d.Resize(fyne.NewSize(540, 340))
+	d.Show()
+}
+
+// activeChannels 统计当前处于监听(已连接)的通道数。
+func activeChannels(g *gui) int {
+	if g.client == nil {
+		return 0
+	}
+	n := 0
+	for _, ch := range g.client.Channels() {
+		if ch != nil && ch.Listening {
+			n++
+		}
+	}
+	return n
+}
+
+// downloadAndInstall 下载安装包到临时目录,校验后用系统安装器打开。
+func downloadAndInstall(g *gui, baseURL string, res *updater.Result) {
+	dir, err := os.MkdirTemp("", "zz-update-*")
+	if err != nil {
+		dialog.ShowError(err, g.win)
+		return
+	}
+	prog := dialog.NewCustomWithoutButtons("正在下载更新", widget.NewLabel("正在下载并校验安装包,请稍候…"), g.win)
+	prog.Show()
+	go func() {
+		hc := &http.Client{Timeout: 30 * time.Minute}
+		path, err := updater.Download(context.Background(), hc, baseURL, res.File, dir)
+		fyne.Do(func() {
+			prog.Hide()
+			if err != nil {
+				dialog.ShowError(err, g.win)
+				return
+			}
+			if err := updater.Launch(path); err != nil {
+				dialog.ShowError(err, g.win)
+				return
+			}
+			g.diag.add("已下载更新 " + res.Latest + ",调用系统安装程序")
+			dialog.ShowInformation("软件更新", "安装包已就绪,请按系统提示完成安装。安装完成后重新打开 ZZ。", g.win)
+		})
+	}()
 }

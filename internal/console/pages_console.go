@@ -2060,9 +2060,35 @@ func (c *Console) pageDownload(w http.ResponseWriter, r *http.Request, user stri
 	})
 }
 
-// getClientFile 下载发布目录下的单个安装包/校验文件(filepath.Base 防路径穿越)。
+// getClientFile 下载发布目录下的单个安装包/校验文件(管理员入口)。
 func (c *Console) getClientFile(w http.ResponseWriter, r *http.Request, _ string) {
-	name := r.PathValue("file")
+	c.serveClientFile(w, r, r.PathValue("file"))
+}
+
+// getUpdateManifest 公开返回自更新清单 latest.json;未发布则 404。
+// 清单与安装包都从 client_release_dir 读出,由发布流程写入。
+func (c *Console) getUpdateManifest(w http.ResponseWriter, r *http.Request) {
+	if c.clientReleaseDir == "" {
+		http.NotFound(w, r)
+		return
+	}
+	b, err := os.ReadFile(filepath.Join(c.clientReleaseDir, "latest.json"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(b)
+}
+
+// getUpdateFile 公开下载发布目录里的安装包(与 /download/client 共用路径防护)。
+func (c *Console) getUpdateFile(w http.ResponseWriter, r *http.Request) {
+	c.serveClientFile(w, r, r.PathValue("file"))
+}
+
+// serveClientFile 校验文件名并输出发布目录下的单个文件(filepath.Base 防路径穿越)。
+func (c *Console) serveClientFile(w http.ResponseWriter, r *http.Request, name string) {
 	if c.clientReleaseDir == "" || name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
 		http.NotFound(w, r)
 		return

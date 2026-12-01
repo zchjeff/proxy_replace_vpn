@@ -58,8 +58,9 @@ jobs:
         env:
           VERSION: ${{ steps.ver.outputs.version }}
           BUILD_NUMBER: ${{ github.run_number }}
+          ZZ_DEFAULT_UPDATE_URL: ${{ vars.ZZ_UPDATE_URL }}
         run: |
-          make build-gui GUI_OS=darwin GUI_VERSION="$VERSION" VERSION="$VERSION" BUILD_NUMBER="$BUILD_NUMBER"
+          make build-gui GUI_OS=darwin GUI_VERSION="$VERSION" VERSION="$VERSION" BUILD_NUMBER="$BUILD_NUMBER" ZZ_DEFAULT_UPDATE_URL="$ZZ_DEFAULT_UPDATE_URL"
           sh scripts/packaging/macos/build-dmg.sh "$VERSION"
           ./dist/zz.app/Contents/MacOS/zz-gui --version
       - uses: actions/upload-artifact@v4
@@ -108,7 +109,7 @@ jobs:
       - name: 构建 Windows GUI 与安装包
         shell: pwsh
         run: |
-          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version "${{ steps.ver.outputs.version }}" -Build ${{ github.run_number }}
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version "${{ steps.ver.outputs.version }}" -Build ${{ github.run_number }} -UpdateUrl "${{ vars.ZZ_UPDATE_URL }}"
       - name: 可选 Authenticode 签名
         if: ${{ env.WINDOWS_CERT_PFX_BASE64 != '' }}
         shell: pwsh
@@ -176,6 +177,65 @@ jobs:
           ls -lh
           echo '--- SHA256SUMS ---'
           cat SHA256SUMS
+      - name: 生成自更新清单 latest.json
+        working-directory: release
+        env:
+          VERSION: ${{ github.event.release.tag_name }}
+          NOTES: ${{ github.event.release.body }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          ver = os.environ.get("VERSION", "").lstrip("vV")
+          notes = os.environ.get("NOTES", "") or ""
+          def sha(p):
+              h = hashlib.sha256()
+              with open(p, "rb") as f:
+                  for b in iter(lambda: f.read(1 << 20), b""):
+                      h.update(b)
+              return h.hexdigest()
+          def kind(n):
+              n = n.lower()
+              for k in ("dmg", "pkg", "exe", "msi", "appimage", "deb", "rpm", "zip"):
+                  if n.endswith("." + k):
+                      return k
+              return "bin"
+          def platform(n):
+              n = n.lower()
+              if n.endswith(".dmg") or n.endswith(".pkg"):
+                  arch = "arm64" if ("arm64" in n or "aarch64" in n) else "any"
+                  return "darwin/" + arch
+              if n.endswith(".exe") or n.endswith(".msi"):
+                  arch = "arm64" if "arm64" in n else "amd64"
+                  return "windows/" + arch
+              if n.endswith(".deb") or n.endswith(".appimage") or n.endswith(".rpm"):
+                  arch = "arm64" if ("arm64" in n or "aarch64" in n) else "amd64"
+                  return "linux/" + arch
+              return "any/any"
+          picks = {}
+          for f in sorted(os.listdir(".")):
+              if not os.path.isfile(f):
+                  continue
+              low = f.lower()
+              if not low.endswith((".dmg", ".pkg", ".exe", ".msi", ".appimage", ".deb", ".rpm")):
+                  continue
+              if low == "zz-gui.exe":
+                  continue  # 裸主程序不作为更新包
+              picks[platform(f)] = f  # 同平台多个包时保留排序靠后的(dmg 先于 pkg 字母序? 显式优先 dmg)
+          # 明确优先 dmg(若同平台同时有 dmg/pkg)
+          for plat, f in list(picks.items()):
+              if plat.startswith("darwin/"):
+                  dmgs = [x for x in os.listdir(".") if x.lower().endswith(".dmg")]
+                  pkgs = [x for x in os.listdir(".") if x.lower().endswith(".pkg")]
+                  if dmgs:
+                      picks[plat] = sorted(dmgs)[0]
+                  elif pkgs:
+                      picks[plat] = sorted(pkgs)[0]
+          platforms = {p: {"name": f, "sha256": sha(f), "size": os.path.getsize(f), "kind": kind(f)} for p, f in picks.items()}
+          manifest = {"version": ver, "notes": notes, "released_at": "", "platforms": platforms}
+          with open("latest.json", "w", encoding="utf-8") as fp:
+              json.dump(manifest, fp, ensure_ascii=False, indent=2)
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
       - name: 上传产物到该 Release
         uses: softprops/action-gh-release@v2
         with:

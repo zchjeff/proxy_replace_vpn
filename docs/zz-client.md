@@ -57,3 +57,18 @@ make test-gui            # = go test ./internal/gui -race -count=1
 连接串(本地端口真连测试、不泄露后端)、设置(端口范围校验、保存生效、重签)、
 诊断(时间线/导出)、强制下线(停监听并回登录页)、托盘三态图标。CI 在 macOS 与
 Windows 的 GUI job 里各跑一次;无头 Linux 上 Fyne 原生构建依赖 X11/GL,不作为门槛。
+
+## 客户端自更新
+
+员工端支持「提示后更新」:只提示、由用户确认,不静默安装、不提权。
+
+- 更新地址来自配置 `update_url`(见 `ClientConfig.UpdateURL`);为空时回落安装包内置的
+  `defaultUpdateURL`。打包时用 `make build-gui ZZ_DEFAULT_UPDATE_URL=<控制台对外基址>` 预置。
+- 「设置 → 软件更新」:选择稳定版/测试版,点「检查更新」。客户端向
+  `<update_url>/updates/latest.json?channel=stable|beta` 取清单,按当前 `GOOS/GOARCH` 选包,
+  版本比当前新才提示。
+- 确认更新后,下载 `<update_url>/updates/file/<name>` 到临时目录,按清单里的 `sha256`(和 size)
+  校验通过才调用系统安装器(`open` / `start` / `xdg-open`)。有通道正在监听时先提示停止再装。
+- 二进制走服务端公开只读端点,不需要登录;`latest.json` 由发布流水线生成,随安装包一起发布。
+- 平台均未签名/公证:Windows 走 `setup.exe` 覆盖安装、macOS 走 `.pkg` 覆盖安装,均由用户在系统
+  安装器里确认;覆盖安装不会动 `os.UserConfigDir()/zz` 与客户端状态目录,配置与登录态保留。

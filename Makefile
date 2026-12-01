@@ -19,7 +19,8 @@ LDFLAGS := -s -w -X zz/internal/buildinfo.Version=$(VERSION)
 # 例:make build-gui ZZ_DEFAULT_SERVER=10.0.0.8:7000 ZZ_DEFAULT_PIN=<64hex>
 ZZ_DEFAULT_SERVER ?=
 ZZ_DEFAULT_PIN ?=
-GUI_LDFLAGS := $(LDFLAGS) -X zz/internal/gui.defaultServerAddr=$(ZZ_DEFAULT_SERVER) -X zz/internal/gui.defaultServerPin=$(ZZ_DEFAULT_PIN)
+ZZ_DEFAULT_UPDATE_URL ?=
+GUI_LDFLAGS := $(LDFLAGS) -X zz/internal/gui.defaultServerAddr=$(ZZ_DEFAULT_SERVER) -X zz/internal/gui.defaultServerPin=$(ZZ_DEFAULT_PIN) -X zz/internal/gui.defaultUpdateURL=$(ZZ_DEFAULT_UPDATE_URL)
 REGISTRY ?= registry.example
 ZZ_AGENT_BASE_IMAGE ?= alpine:3.20
 AGENT_IMAGE_CTX ?= .build/agent-image

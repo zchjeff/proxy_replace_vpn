@@ -24,6 +24,9 @@ type ClientConfig struct {
 	PortMin      int    `yaml:"port_min"`
 	PortMax      int    `yaml:"port_max"`
 	AltServer    string `yaml:"alt_server"`
+	// UpdateURL 是员工端自更新的服务基址(如 https://console.example.com:7001)。
+	// 空则回落到安装包内置的 defaultUpdateURL;再空视为未配置更新。
+	UpdateURL string `yaml:"update_url"`
 	// EnabledChannels 记住上次启用的通道(通道 ID),下次启动据此恢复本地监听;
 	// 不在其中的通道(含新接入通道)默认不启用。
 	EnabledChannels []string `yaml:"enabled_channels"`
@@ -43,6 +46,9 @@ func defaultConfig() ClientConfig {
 	}
 	if defaultServerPin != "" {
 		c.ServerPin = defaultServerPin
+	}
+	if defaultUpdateURL != "" {
+		c.UpdateURL = defaultUpdateURL
 	}
 	return c
 }
@@ -106,6 +112,9 @@ func loadClientConfig() ClientConfig {
 	}
 	if strings.TrimSpace(c.ServerAddr) == "" && defaultServerAddr != "" {
 		c.ServerAddr = defaultServerAddr
+	}
+	if strings.TrimSpace(c.UpdateURL) == "" && defaultUpdateURL != "" {
+		c.UpdateURL = defaultUpdateURL
 	}
 	// 老配置没有这些字段,给默认值兜底。
 	if c.RefreshSecs < 5 {

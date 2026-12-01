@@ -155,8 +155,10 @@ func TestClientCoreEndToEnd(t *testing.T) {
 
 	// 断链重连:杀掉服务端↔agent 的隧道;服务端自动重拨,客户端维持循环照常
 	h.srv.Tunnels().KillAllTunnels()
-	// 客户端可能短暂看到 Reconnecting,也可能无感(服务端腿断,客户端腿没断)
-	waitFor(t, 20*time.Second, func() bool {
+	// 客户端可能短暂看到 Reconnecting,也可能无感(服务端腿断,客户端腿没断)。
+	// 服务端重拨退避序列封顶 30s(见 internal/server/tunnels.go),慢速 CI 上
+	// 一次拨号失败就可能把恢复推到 20s 以上,故留足余量到 45s。
+	waitFor(t, 45*time.Second, func() bool {
 		got, err := dialLocal127(t, tcpPort, "after-reconnect")
 		return err == nil && got == "after-reconnect"
 	})
