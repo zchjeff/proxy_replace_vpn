@@ -10,6 +10,8 @@
 #define AppPublisher "ZZ"
 #define AppExe "zz-gui.exe"
 #define AppId "{{9F2F7F0C-6E2B-4C1A-9D3F-4B7A8C1D2E3F}"
+; 本脚本在 scripts\packaging\windows\，仓库根在上溯三级（相对本 .iss 所在目录）。
+#define RepoRoot "..\..\.."
 
 [Setup]
 AppId={#AppId}
@@ -20,9 +22,9 @@ AppPublisher={#AppPublisher}
 DefaultDirName={autopf}\ZZ
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
-OutputDir=..\..\dist
+OutputDir={#RepoRoot}\dist
 OutputBaseFilename=zz-setup-{#AppVersion}
-SetupIconFile=..\..\cmd\zz-gui\Icon.ico
+SetupIconFile={#RepoRoot}\cmd\zz-gui\Icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 Compression=lzma2
@@ -43,7 +45,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"; Flags: unchecked
 
 [Files]
-Source: "..\..\dist\zz-gui.exe"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
+Source: "{#RepoRoot}\dist\zz-gui.exe"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"

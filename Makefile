@@ -68,10 +68,18 @@ build-client:
 # GUI 客户端:须在目标平台原生执行(fyne package 出 .app / .zip / .tar.gz)
 # 先安装 Fyne 打包工具(不要用旧路径 fyne.io/fyne/v2/cmd/fyne):
 #   make fyne-tool
+# Windows 例外:fyne 打包 Windows 时会重新 go build(把图标/清单编进 fyne.syso)并把
+# 产物写回源码目录,所以统一交给 build.ps1 产出 dist/zz-gui.exe。
+ifeq ($(GUI_OS),windows)
+build-gui:
+	mkdir -p dist
+	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version "$(GUI_VERSION)" -Build $(BUILD_NUMBER) -ExeOnly -Server "$(ZZ_DEFAULT_SERVER)" -Pin "$(ZZ_DEFAULT_PIN)"
+else
 build-gui:
 	mkdir -p dist
 	CGO_ENABLED=1 $(GO) build -trimpath -ldflags "$(GUI_LDFLAGS)" -o $(CURDIR)/dist/zz-gui ./cmd/zz-gui
 	cd dist && $(FYNE) package --executable $(CURDIR)/dist/zz-gui -src $(CURDIR)/cmd/zz-gui -name zz -appVersion $(GUI_VERSION) -appBuild $(BUILD_NUMBER) -os $(GUI_OS)
+endif
 
 fyne-tool:
 	$(GO) install fyne.io/tools/cmd/fyne@latest

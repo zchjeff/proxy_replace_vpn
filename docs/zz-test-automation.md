@@ -211,7 +211,7 @@ DISPLAY=:99 xdotool search --name "ZZ 客户端" windowactivate
 ```bash
 make fyne-tool
 make build-gui                 # 当前平台
-# macOS: dist/zz.app；Windows: dist/zz-gui.exe；Linux: dist/zz-gui + dist/zz.tar.gz（Fyne 产物）
+# macOS: dist/zz.app；Windows: dist/zz-gui.exe（转交 build.ps1 -ExeOnly）；Linux: dist/zz-gui + dist/zz.tar.gz（Fyne 产物）
 
 make package-linux             # 仅 Linux：deb + rpm + tar.gz
 make package-windows           # 仅 Windows：dist/zz-setup-<ver>.exe（Inno Setup 6）
@@ -220,7 +220,7 @@ make package-macos             # 仅 macOS：dist/zz-<ver>.dmg + dist/zz-<ver>.p
 
 Linux 安装包内容：`/usr/bin/zz-gui`、`/usr/share/applications/io.zz.desktop.desktop`、`/usr/share/icons/hicolor/512x512/apps/io.zz.desktop.png`；deb 依赖 `libc6 libgl1 libx11-6 libxrandr2 libxinerama1 libxcursor1 libxi6 libxkbcommon0 libxxf86vm1 libxkbcommon-x11-0`。构建脚本：`scripts/packaging/linux/build-deb.sh`、`build-rpm.sh`。
 
-Windows 安装包由 `scripts/packaging/windows/build.ps1` 调用 Inno Setup 6 生成，安装 `zz-gui.exe`、开始菜单/可选桌面快捷方式，卸载项带应用图标。构建脚本：`scripts/packaging/windows/zz-gui.iss`。CI 在有 `WINDOWS_CERT_PFX_BASE64` / `WINDOWS_CERT_PASSWORD` secrets 时对 exe 和 setup 做 Authenticode 签名。
+Windows 安装包由 `scripts/packaging/windows/build.ps1` 调用 Inno Setup 6 生成，安装 `zz-gui.exe`、开始菜单/可选桌面快捷方式，卸载项带应用图标。构建脚本：`scripts/packaging/windows/zz-gui.iss`。注意 fyne 打包 Windows 时会自己重新 `go build`（把图标/清单编进 `fyne.syso`，产物写回源码目录），所以脚本把 `-X` 版本注入放在 `GOFLAGS` 里传递，而不是 `--executable`；仓库根按 `$PSScriptRoot/../../..` 识别，`.iss` 里的相对路径同理。CI 在有 `WINDOWS_CERT_PFX_BASE64` / `WINDOWS_CERT_PASSWORD` secrets 时对 exe 和 setup 做 Authenticode 签名。
 
 macOS 由 `scripts/packaging/macos/build-dmg.sh` 生成 DMG（含 Applications 快捷方式）与 PKG（安装到 `/Applications`）；尚未接入 Developer ID 签名与公证。
 

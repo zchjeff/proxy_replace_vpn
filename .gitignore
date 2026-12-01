@@ -19,3 +19,7 @@ zz-compose.yml
 # UI 自动化产物
 /test-results/
 /e2e/console/node_modules/
+
+# Windows GUI 打包中间产物(fyne package 会把 exe/资源写回源码目录)
+/cmd/zz-gui/*.exe
+/cmd/zz-gui/fyne.syso
