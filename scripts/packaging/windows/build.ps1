@@ -4,6 +4,7 @@
     [string]$Server = "",
     [string]$Pin = "",
     [string]$UpdateUrl = "",
+    [string]$UpdateRepo = "",
     [switch]$ExeOnly
 )
 
@@ -58,7 +59,8 @@ $goflags = @(
     "-ldflags=-X=zz/internal/buildinfo.Version=$Version",
     "-ldflags=-X=zz/internal/gui.defaultServerAddr=$Server",
     "-ldflags=-X=zz/internal/gui.defaultServerPin=$Pin",
-    "-ldflags=-X=zz/internal/gui.defaultUpdateURL=$UpdateUrl"
+    "-ldflags=-X=zz/internal/gui.defaultUpdateURL=$UpdateUrl",
+    "-ldflags=-X=zz/internal/gui.defaultUpdateGitHubRepo=$UpdateRepo"
 )
 $env:GOFLAGS = $goflags -join " "
 

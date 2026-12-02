@@ -129,7 +129,7 @@ jobs:
       - name: 构建 Windows GUI 与安装包
         shell: pwsh
         run: |
-          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version "${{ steps.ver.outputs.version }}" -Build ${{ github.run_number }} -UpdateUrl "${{ vars.ZZ_UPDATE_URL }}"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version "${{ steps.ver.outputs.version }}" -Build ${{ github.run_number }} -UpdateUrl "${{ vars.ZZ_UPDATE_URL }}" -UpdateRepo "${{ vars.ZZ_UPDATE_GITHUB_REPO }}"
       - name: 可选 Authenticode 签名
         if: ${{ env.WINDOWS_CERT_PFX_BASE64 != '' }}
         shell: pwsh

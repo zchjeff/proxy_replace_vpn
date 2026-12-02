@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"image/color"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -75,10 +76,16 @@ func showSettingsDialog(g *gui) {
 	})
 	// 软件更新控件:在“检查更新”按钮闭包里引用,故先声明。
 	autoUpdate := widget.NewCheck("自动检查更新", nil)
-	autoUpdate.SetChecked(true)
+	autoUpdate.SetChecked(cfg.UpdateAutoCheck)
 	channelSel := widget.NewSelect([]string{"稳定版", "测试版"}, nil)
 	channelSel.SetSelected("稳定版")
-	updateChip := canvas.NewText("已是最新", colSuccess)
+	updateURL := widget.NewEntry()
+	updateURL.SetText(cfg.UpdateURL)
+	updateURL.SetPlaceHolder("https://console.example.com:7001")
+	updateRepo := widget.NewEntry()
+	updateRepo.SetText(cfg.UpdateGitHubRepo)
+	updateRepo.SetPlaceHolder("owner/repo(留空则用内置仓库)")
+	updateChip := canvas.NewText("未检查", colTextMuted)
 	updateChip.TextSize = 12
 	updateChip.TextStyle = fyne.TextStyle{Bold: true}
 	var update *widget.Button
@@ -87,13 +94,29 @@ func showSettingsDialog(g *gui) {
 		if channelSel.Selected == "测试版" {
 			ch = "beta"
 		}
-		src, err := parseUpdateSource(cfg)
+		src, err := updateSourceFromValues(updateURL.Text, updateRepo.Text)
 		if err != nil {
 			dialog.ShowError(err, g.win)
 			return
 		}
 		startUpdateCheck(g, src, ch, updateChip, update)
 	})
+	// 更新源变化即时反馈:可解析则启用按钮,否则置灰并提示未配置/格式错误。
+	refreshUpdateSource := func() {
+		if _, err := updateSourceFromValues(updateURL.Text, updateRepo.Text); err != nil {
+			update.Disable()
+			updateChip.Text = "未配置更新源"
+			updateChip.Color = colWarning
+		} else {
+			update.Enable()
+			updateChip.Text = "未检查"
+			updateChip.Color = colTextMuted
+		}
+		updateChip.Refresh()
+	}
+	updateURL.OnChanged = func(string) { refreshUpdateSource() }
+	updateRepo.OnChanged = func(string) { refreshUpdateSource() }
+	refreshUpdateSource()
 
 	reissue := widget.NewButton("重新签发", func() {
 		if g.client == nil {
@@ -181,9 +204,11 @@ func showSettingsDialog(g *gui) {
 		{"软件更新", mkSection("软件更新",
 			widget.NewFormItem("当前版本", container.NewHBox(widget.NewLabel(buildinfo.Version), updateChip)),
 			widget.NewFormItem("更新通道", channelSel),
+			widget.NewFormItem("更新地址", updateURL),
+			widget.NewFormItem("GitHub 仓库", updateRepo),
 			widget.NewFormItem("", autoUpdate),
 			widget.NewFormItem("检查更新", update),
-			widget.NewFormItem("", muted("更新从 ZZ 服务端或 GitHub Release 获取并校验;有通道正在使用时,更新后会提示先断开再安装。")),
+			widget.NewFormItem("", muted("GitHub 仓库非空时优先从该仓库 Release 取更新,否则用更新地址指向的控制台;两者都留空则用安装包内置仓库。下载后按 sha256 校验,有通道正在使用时会提示先断开再安装。")),
 		)},
 		{"关于", mkSection("关于",
 			widget.NewFormItem("日志目录", widget.NewLabel(stateDir()+" (保留 7 天)")),
@@ -262,13 +287,24 @@ func showSettingsDialog(g *gui) {
 			dialog.ShowInformation("设置", "端口范围不合法(应为 1..65535 且起 ≤ 止)。", g.win)
 			return false, false
 		}
+		repo, rerr := normalizeUpdateRepo(updateRepo.Text)
+		if rerr != nil {
+			dialog.ShowInformation("设置", rerr.Error(), g.win)
+			return false, false
+		}
+		updateAddr := strings.TrimSpace(updateURL.Text)
+		if _, uerr := updateSourceFromValues(updateAddr, repo); uerr != nil {
+			dialog.ShowInformation("设置", uerr.Error(), g.win)
+			return false, false
+		}
 		next := ClientConfig{
 			ServerAddr: addr, ServerPin: p, User: strings.TrimSpace(user.Text),
 			RememberUser: remember.Checked, AutoStart: autoStart.Checked, AutoEnable: autoEnable.Checked,
 			RefreshSecs: int(refresh.Value), PortMin: pmin, PortMax: pmax, AltServer: strings.TrimSpace(alt.Text),
-			UpdateURL:        cfg.UpdateURL,
-			UpdateGitHubRepo: cfg.UpdateGitHubRepo, // 保留更新源(设置界面不编辑,避免被保存清空)
-			EnabledChannels:  cfg.EnabledChannels,  // 保留已记住的启用集合,不被设置保存覆盖
+			UpdateURL:        updateAddr,
+			UpdateGitHubRepo: repo,
+			UpdateAutoCheck:  autoUpdate.Checked,
+			EnabledChannels:  cfg.EnabledChannels, // 保留已记住的启用集合,不被设置保存覆盖
 		}
 		if err := saveClientConfig(next); err != nil {
 			dialog.ShowError(err, g.win)
@@ -444,25 +480,83 @@ func certExpiryWarning() string {
 	}
 }
 
-// parseUpdateSource 依据配置决定更新源:update_github_repo 非空优先走 GitHub,否则用 update_url。
-func parseUpdateSource(cfg ClientConfig) (updater.Source, error) {
-	if repo := strings.TrimSpace(cfg.UpdateGitHubRepo); repo != "" {
-		owner, name, ok := strings.Cut(repo, "/")
-		owner, name = strings.TrimSpace(owner), strings.TrimSpace(name)
-		if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-			return updater.Source{}, fmt.Errorf("更新仓库格式应为 owner/repo: %q", repo)
-		}
+// normalizeUpdateRepo 校验并规范化「owner/repo」形式的 GitHub 更新仓库;空串原样返回。
+func normalizeUpdateRepo(repo string) (string, error) {
+	repo = strings.TrimSpace(repo)
+	if repo == "" {
+		return "", nil
+	}
+	owner, name, ok := strings.Cut(repo, "/")
+	owner, name = strings.TrimSpace(owner), strings.TrimSpace(name)
+	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+		return "", fmt.Errorf("更新仓库格式应为 owner/repo: %q", repo)
+	}
+	return owner + "/" + name, nil
+}
+
+// updateSourceFromValues 依据界面上的「更新地址 / GitHub 仓库」构造更新源:
+// 仓库非空且合法时优先 GitHub;否则用更新地址;两者都为空时回落安装包内置仓库。
+func updateSourceFromValues(urlText, repoText string) (updater.Source, error) {
+	repo, err := normalizeUpdateRepo(repoText)
+	if err != nil {
+		return updater.Source{}, err
+	}
+	if repo == "" && strings.TrimSpace(urlText) == "" {
+		repo = strings.TrimSpace(builtinUpdateGitHubRepo)
+	}
+	if repo != "" {
+		owner, name, _ := strings.Cut(repo, "/")
 		return updater.Source{GitHub: &updater.GitHubRepo{Owner: owner, Repo: name}}, nil
 	}
-	return updater.Source{BaseURL: strings.TrimSpace(cfg.UpdateURL)}, nil
+	raw := strings.TrimSpace(urlText)
+	u, perr := url.Parse(raw)
+	if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return updater.Source{}, fmt.Errorf("更新地址应为 http(s):// 开头的完整地址: %q", raw)
+	}
+	return updater.Source{BaseURL: strings.TrimRight(raw, "/")}, nil
+}
+
+// parseUpdateSource 依据配置决定更新源(update_github_repo 优先,其次 update_url,
+// 都为空时回落安装包内置仓库)。
+func parseUpdateSource(cfg ClientConfig) (updater.Source, error) {
+	return updateSourceFromValues(cfg.UpdateURL, cfg.UpdateGitHubRepo)
+}
+
+// autoCheckUpdateFn 是登录后自动检查更新的实现入口;自动化 UI 测试会替换成空实现,
+// 避免测试发起真实网络请求。
+var autoCheckUpdateFn = maybeAutoCheckUpdate
+
+// maybeAutoCheckUpdate 登录后按设置静默检查一次更新:有新版才弹提示,其余情况只记诊断。
+// 只在本机显式配置了更新源时触发(loadClientConfig 会把内置仓库写入 cfg),避免测试/离线环境发起请求。
+func maybeAutoCheckUpdate(g *gui) {
+	g.mu.Lock()
+	cfg := g.cfg
+	g.mu.Unlock()
+	if !cfg.UpdateAutoCheck {
+		return
+	}
+	if strings.TrimSpace(cfg.UpdateURL) == "" && strings.TrimSpace(cfg.UpdateGitHubRepo) == "" {
+		return
+	}
+	src, err := parseUpdateSource(cfg)
+	if err != nil {
+		return
+	}
+	go func() {
+		hc := &http.Client{Timeout: 20 * time.Second}
+		res, err := updater.CheckSource(context.Background(), hc, src, "stable", buildinfo.Version, runtime.GOOS, runtime.GOARCH)
+		if err != nil || !res.Available {
+			return
+		}
+		fyne.Do(func() {
+			g.diag.add("自动检查到新版本 " + res.Latest)
+			showUpdateAvailable(g, src, res)
+		})
+	}()
 }
 
 // startUpdateCheck 在后台拉取更新清单并更新状态胶囊;结果用对话框呈现。
 func startUpdateCheck(g *gui, src updater.Source, channel string, chip *canvas.Text, btn *widget.Button) {
-	if src.GitHub == nil && strings.TrimSpace(src.BaseURL) == "" {
-		dialog.ShowInformation("软件更新", "未配置更新地址(update_url / update_github_repo),请联系管理员重新下发安装包。", g.win)
-		return
-	}
 	btn.Disable()
 	btn.SetText("检查中…")
 	go func() {
@@ -472,6 +566,9 @@ func startUpdateCheck(g *gui, src updater.Source, channel string, chip *canvas.T
 			btn.Enable()
 			btn.SetText("检查更新")
 			if err != nil {
+				chip.Text = "检查失败"
+				chip.Color = colError
+				chip.Refresh()
 				dialog.ShowError(err, g.win)
 				return
 			}

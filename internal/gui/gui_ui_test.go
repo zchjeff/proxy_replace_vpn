@@ -247,6 +247,11 @@ func newTestGUI(t *testing.T, fc *fakeClient) *gui {
 	autoStartFn = func(bool) error { return nil }
 	t.Cleanup(func() { autoStartFn = oldAuto })
 
+	// 自动检查更新会打真实网络;UI 测试统一置空,需要时单独替换。
+	oldAutoCheck := autoCheckUpdateFn
+	autoCheckUpdateFn = func(*gui) {}
+	t.Cleanup(func() { autoCheckUpdateFn = oldAutoCheck })
+
 	a := test.NewApp()
 	g := &gui{
 		app: a, cfg: defaultConfig(), diag: newDiagLog(), client: fc,
@@ -303,8 +308,15 @@ func findForms(root fyne.CanvasObject) []*widget.Form {
 	return out
 }
 
+// formEntry 按标签取输入框。登录页用「标签在上」的 fieldRow,
+// 设置/改密等页面仍用 widget.Form,两种结构都支持。
 func formEntry(t *testing.T, root fyne.CanvasObject, label string) *widget.Entry {
 	t.Helper()
+	for _, o := range walkObjects(root) {
+		if f, ok := o.(*fieldRow); ok && f.Label == label {
+			return f.Entry
+		}
+	}
 	forms := findForms(root)
 	if len(forms) == 0 {
 		t.Fatalf("没有找到表单 (label=%q)", label)
@@ -482,31 +494,35 @@ func TestUILoginValidateAndEnterMain(t *testing.T) {
 	if got := formEntry(t, content, "账号").Text; got != "alice" {
 		t.Fatalf("账号回填 = %q", got)
 	}
+	// 无预置但本机已配置 → 折叠为「已配置」摘要
+	if !containsText(content, "指纹已配置") {
+		t.Fatalf("已配置指纹应折叠: %v", allTexts(content))
+	}
+	test.Tap(findButton(content, "更换"))
+	if formEntry(t, content, "指纹").Disabled() {
+		t.Fatal("用户自己配置的指纹展开后应可编辑")
+	}
 
-	// 缺密码 → 提示
+	// 缺密码 → 内联横幅(不弹模态框)
 	test.Tap(findButton(content, "登录"))
-	top := topOverlay(g)
-	if top == nil {
-		t.Fatal("缺信息时没有弹出提示")
+	if top := topOverlay(g); top != nil {
+		t.Fatalf("缺信息不应弹模态框: %v", allTexts(top))
 	}
-	if !containsText(top, "服务器、指纹、账号、密码都要填") {
-		t.Fatalf("缺信息提示文案不符: %v", allTexts(top))
+	if !containsText(content, "服务器、指纹、账号、密码都要填") {
+		t.Fatalf("缺信息提示文案不符: %v", allTexts(content))
 	}
-	clearOverlays(g)
 
-	// 指纹格式错 → 错误对话框
-	formEntry(t, g.win.Content(), "密码").SetText("alice-pw")
-	formEntry(t, g.win.Content(), "指纹").SetText("not-a-pin")
-	test.Tap(findButton(g.win.Content(), "登录"))
-	top = topOverlay(g)
-	if top == nil || !containsText(top, "指纹格式不对") {
-		t.Fatalf("坏指纹没有报错: %v", allTexts(top))
+	// 指纹格式错 → 指纹框红边 + 内联错误
+	formEntry(t, content, "密码").SetText("alice-pw")
+	formEntry(t, content, "指纹").SetText("not-a-pin")
+	test.Tap(findButton(content, "登录"))
+	if !containsText(content, "指纹格式不对") {
+		t.Fatalf("坏指纹没有报错: %v", allTexts(content))
 	}
-	clearOverlays(g)
 
 	// 正常登录 → 主窗口
-	formEntry(t, g.win.Content(), "指纹").SetText(strings.Repeat("ab", 32))
-	test.Tap(findButton(g.win.Content(), "登录"))
+	formEntry(t, content, "指纹").SetText(strings.Repeat("ab", 32))
+	test.Tap(findButton(content, "登录"))
 	select {
 	case <-mainShown:
 	case <-time.After(3 * time.Second):
@@ -556,12 +572,125 @@ func TestUILoginFailureKeepsLoginScreen(t *testing.T) {
 	waitFor(t, 2*time.Second, func() bool {
 		return strings.Contains(g.diag.text(), "登录失败: E1003")
 	})
-	top := topOverlay(g)
-	if top == nil || !containsText(top, "E1003") {
-		t.Fatalf("登录失败没有弹出错误对话框: %v", allTexts(top))
+	if top := topOverlay(g); top != nil {
+		t.Fatalf("登录失败应内联提示,不弹模态框: %v", allTexts(top))
+	}
+	if !containsText(g.win.Content(), "E1003") {
+		t.Fatalf("登录失败没有内联错误: %v", allTexts(g.win.Content()))
 	}
 	if g.statusLabel != nil {
 		t.Fatal("登录失败不应进入主窗口")
+	}
+}
+
+// TestUILoginPresetCollapsesFingerprint 验证预置指纹默认折叠:
+// 只显示「指纹已预置」摘要,指纹框只读;点「更换」后才展开可编辑。
+func TestUILoginPresetCollapsesFingerprint(t *testing.T) {
+	oldPin := defaultServerPin
+	defaultServerPin = strings.Repeat("cd", 32)
+	t.Cleanup(func() { defaultServerPin = oldPin })
+
+	fc := newFakeClient()
+	g := newTestGUI(t, fc)
+	g.cfg.ServerPin = defaultServerPin
+
+	g.showLogin()
+	content := g.win.Content()
+	if !containsText(content, "指纹已预置") {
+		t.Fatalf("预置指纹未显示摘要: %v", allTexts(content))
+	}
+	pin := formEntry(t, content, "指纹")
+	if !pin.Disabled() {
+		t.Fatal("预置指纹在折叠态应为只读")
+	}
+	test.Tap(findButton(content, "更换"))
+	if pin.Disabled() {
+		t.Fatal("点「更换」后指纹应可编辑")
+	}
+}
+
+// TestUILoginPresetMismatchCanAdopt 验证预置与本机保存值不一致时:
+// 默认展开提示,并提供「使用安装包预置」一键切换(老配置的升级路径)。
+func TestUILoginPresetMismatchCanAdopt(t *testing.T) {
+	oldPin := defaultServerPin
+	defaultServerPin = strings.Repeat("cd", 32)
+	t.Cleanup(func() { defaultServerPin = oldPin })
+
+	fc := newFakeClient()
+	g := newTestGUI(t, fc)
+	g.cfg.ServerPin = strings.Repeat("ab", 32)
+
+	g.showLogin()
+	content := g.win.Content()
+	if !containsText(content, "内置指纹与上次保存的不同") {
+		t.Fatalf("预置不一致时应提示: %v", allTexts(content))
+	}
+	adopt := findButton(content, "使用安装包预置")
+	if adopt == nil {
+		t.Fatal("预置不一致时应提供一键采用按钮")
+	}
+	test.Tap(adopt)
+	if !samePin(formEntry(t, content, "指纹").Text, defaultServerPin) {
+		t.Fatal("一键采用后指纹应为预置值")
+	}
+	if !containsText(content, "已切换为安装包预置") {
+		t.Fatal("采用后应更新提示")
+	}
+}
+
+// TestUILoginSetupWithoutPreset 验证无预置且本机未配置时先走「配置服务器」页:
+// 登录表单不出现;地址/指纹校验通过后写盘并回到登录页(折叠为「已配置」)。
+func TestUILoginSetupWithoutPreset(t *testing.T) {
+	fc := newFakeClient()
+	g := newTestGUI(t, fc)
+	g.cfg.ServerAddr = ""
+	g.cfg.ServerPin = ""
+
+	g.showLogin()
+	content := g.win.Content()
+	if !containsText(content, "配置服务器") {
+		t.Fatalf("未配置时应显示配置页: %v", allTexts(content))
+	}
+	if findButton(content, "登录") != nil {
+		t.Fatal("未配置时不应出现登录按钮")
+	}
+
+	test.Tap(findButton(content, "保存并继续"))
+	if !containsText(content, "服务器地址和证书指纹都要填") {
+		t.Fatalf("缺配置没有提示: %v", allTexts(content))
+	}
+
+	formEntry(t, content, "服务器").SetText("not-an-addr")
+	formEntry(t, content, "指纹").SetText(strings.Repeat("ab", 32))
+	test.Tap(findButton(content, "保存并继续"))
+	if !containsText(content, "服务器地址格式不对") {
+		t.Fatalf("坏地址没有提示: %v", allTexts(content))
+	}
+
+	formEntry(t, content, "服务器").SetText("10.0.0.8:8443")
+	formEntry(t, content, "指纹").SetText("not-a-pin")
+	test.Tap(findButton(content, "保存并继续"))
+	if !containsText(content, "指纹格式不对") {
+		t.Fatalf("坏指纹没有提示: %v", allTexts(content))
+	}
+
+	formEntry(t, content, "指纹").SetText(strings.Repeat("ab", 32))
+	test.Tap(findButton(content, "保存并继续"))
+	content = g.win.Content()
+	if findButton(content, "登录") == nil {
+		t.Fatalf("配置完成后应进入登录页: %v", allTexts(content))
+	}
+	if !containsText(content, "指纹已配置") {
+		t.Fatalf("配置后应折叠为已配置摘要: %v", allTexts(content))
+	}
+
+	b, err := os.ReadFile(filepath.Join(os.Getenv("ZZ_STATE_DIR"), "client.yaml"))
+	if err != nil {
+		t.Fatalf("配置未落盘: %v", err)
+	}
+	if !strings.Contains(string(b), "server_addr: 10.0.0.8:8443") ||
+		!strings.Contains(string(b), "server_pin: "+strings.Repeat("ab", 32)) {
+		t.Fatalf("配置内容 = %s", b)
 	}
 }
 
@@ -1149,5 +1278,81 @@ func TestUIConfigStateDirOverride(t *testing.T) {
 	// 指纹解析:规范形态可被接受
 	if _, err := transport.ParsePin(strings.Repeat("ab", 32)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestUpdateSourceResolution 覆盖更新源解析:仓库优先、地址回退、内置兜底与格式校验。
+func TestUpdateSourceResolution(t *testing.T) {
+	src, err := updateSourceFromValues("https://console.example.com", "o/r")
+	if err != nil || src.GitHub == nil || src.GitHub.Owner != "o" || src.GitHub.Repo != "r" {
+		t.Fatalf("仓库优先解析失败: src=%+v err=%v", src, err)
+	}
+	src, err = updateSourceFromValues("https://console.example.com/", "")
+	if err != nil || src.GitHub != nil || src.BaseURL != "https://console.example.com" {
+		t.Fatalf("地址解析失败: src=%+v err=%v", src, err)
+	}
+	if _, err := updateSourceFromValues("", "bad"); err == nil {
+		t.Fatal("非法仓库格式应报错")
+	}
+	if _, err := updateSourceFromValues("ftp://x", ""); err == nil {
+		t.Fatal("非 http(s) 地址应报错")
+	}
+	src, err = updateSourceFromValues("", "")
+	if err != nil || src.GitHub == nil {
+		t.Fatalf("空配置应回落到内置仓库: src=%+v err=%v", src, err)
+	}
+}
+
+// TestUISettingsUpdateSourceEditable 验证设置里可编辑并保存更新源。
+func TestUISettingsUpdateSourceEditable(t *testing.T) {
+	g := newTestGUI(t, newFakeClient())
+	g.cfg.UpdateURL = ""
+	g.cfg.UpdateGitHubRepo = ""
+	g.showMain()
+	g.showSettings()
+	top := topOverlay(g)
+	if top == nil {
+		t.Fatal("设置对话框未打开")
+	}
+	formEntry(t, top, "GitHub 仓库").SetText("zchjeff/proxy_replace_vpn")
+	formEntry(t, top, "更新地址").SetText("")
+	test.Tap(findButton(top, "保存"))
+
+	if g.cfg.UpdateGitHubRepo != "zchjeff/proxy_replace_vpn" {
+		t.Fatalf("内存配置未更新: %+v", g.cfg)
+	}
+	b, err := os.ReadFile(filepath.Join(os.Getenv("ZZ_STATE_DIR"), "client.yaml"))
+	if err != nil {
+		t.Fatalf("配置未落盘: %v", err)
+	}
+	if !strings.Contains(string(b), "update_github_repo: zchjeff/proxy_replace_vpn") {
+		t.Fatalf("更新源未写入 client.yaml: %s", b)
+	}
+}
+
+// TestUISettingsUpdateNoSourceDisablesCheck 验证无更新源时按钮置灰且不再弹模态。
+func TestUISettingsUpdateNoSourceDisablesCheck(t *testing.T) {
+	old := builtinUpdateGitHubRepo
+	builtinUpdateGitHubRepo = ""
+	t.Cleanup(func() { builtinUpdateGitHubRepo = old })
+
+	g := newTestGUI(t, newFakeClient())
+	g.cfg.UpdateURL = ""
+	g.cfg.UpdateGitHubRepo = ""
+	g.showMain()
+	g.showSettings()
+	top := topOverlay(g)
+	if top == nil {
+		t.Fatal("设置对话框未打开")
+	}
+	btn := findButton(top, "检查更新")
+	if btn == nil {
+		t.Fatal("缺少检查更新按钮")
+	}
+	if !btn.Disabled() {
+		t.Fatal("无更新源时检查更新应置灰")
+	}
+	if !containsText(top, "未配置更新源") {
+		t.Fatalf("缺少未配置提示: %v", allTexts(top))
 	}
 }

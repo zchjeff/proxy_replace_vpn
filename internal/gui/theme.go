@@ -84,13 +84,24 @@ func stateDotColor(s clientcore.State) color.Color {
 }
 
 // statusTint 返回整条状态色带的底色:在线浅绿、连接/重连浅琥珀、离线浅灰。
+// 暗色模式下改用深色底,保证药丸内的浅色文字仍然清晰。
 func statusTint(s clientcore.State) color.Color {
+	dark := currentVariant() == theme.VariantDark
 	switch s {
 	case clientcore.StateConnected:
+		if dark {
+			return color.NRGBA{R: 24, G: 51, B: 35, A: 255}
+		}
 		return colGreenTint
 	case clientcore.StateConnecting, clientcore.StateReconnecting:
+		if dark {
+			return color.NRGBA{R: 58, G: 44, B: 15, A: 255}
+		}
 		return colAmberTint
 	default:
+		if dark {
+			return color.NRGBA{R: 42, G: 47, B: 56, A: 255}
+		}
 		return colGrayTint
 	}
 }

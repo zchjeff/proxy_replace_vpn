@@ -26,7 +26,6 @@ import (
 
 	"zz/internal/clientcore"
 	"zz/internal/proto"
-	"zz/internal/transport"
 )
 
 // clientAPI 是 GUI 依赖的客户端内核能力。生产实现是 *clientcore.Client;
@@ -97,7 +96,7 @@ type gui struct {
 }
 
 type cardView struct {
-	card            *fyne.Container
+	card            fyne.CanvasObject
 	title           *widget.Label
 	addr            *canvas.Text // 本地地址,独立成行、加粗(清晰可读)
 	meta            *canvas.Text // 协议 · 状态 · 会话/速率
@@ -173,196 +172,38 @@ func (g *gui) presentWindow(content fyne.CanvasObject, size fyne.Size, hideOnClo
 	g.win.RequestFocus()
 }
 
-func (g *gui) showLogin() {
-	server := widget.NewEntry()
-	server.SetText(g.cfg.ServerAddr)
-	server.SetPlaceHolder("ZZ 服务器内网地址,如 10.0.0.8:8443")
-	pin := widget.NewEntry()
-	pin.SetText(g.cfg.ServerPin)
-	pin.SetPlaceHolder("服务器证书指纹(SHA-256)")
-	// 安装包预置:指纹命中内置值时置灰只读,员工核对无误直接登录即可;
-	// 需要换服务器/换证时点「修改指纹」解锁手填。用户自己填过的值绝不覆盖。
-	pinPreset := pinMatchesPreset(g.cfg.ServerPin)
-	if pinPreset {
-		pin.Disable()
-	}
-	user := widget.NewEntry()
-	if g.cfg.RememberUser {
-		user.SetText(g.cfg.User)
-	}
-	pass := widget.NewPasswordEntry()
-	remember := widget.NewCheck("记住账号", func(b bool) { g.cfg.RememberUser = b })
-	remember.SetChecked(g.cfg.RememberUser)
-
-	msg := widget.NewLabel(g.forceMsg)
-	msg.Wrapping = fyne.TextWrapWord
-	if g.forceMsg != "" {
-		msg.Importance = widget.DangerImportance
-	}
-
-	// 预置提示:说明指纹来源,避免员工以为「填不了」是故障。
-	hintText := ""
-	if pinPreset {
-		hintText = "服务器与指纹已预置,核对无误后直接输入账号密码登录;如需更换服务器,点「修改指纹」。"
-	} else if presetPin() != "" && strings.TrimSpace(g.cfg.ServerPin) != "" {
-		hintText = "注意:安装包内置指纹与上次保存的不同,请向管理员确认后再登录。"
-	}
-	hint := widget.NewLabel(hintText)
-	hint.Wrapping = fyne.TextWrapWord
-	hint.Importance = widget.LowImportance
-	// 没有提示文字时不占位,避免登录表单中间出现大块空白。
-	if hintText == "" {
-		hint.Hide()
-	}
-	// 无强制登出等原因时同样不占位。
-	if g.forceMsg == "" {
-		msg.Hide()
-	}
-
-	// busy 防重复点击;登录期间禁用按钮并内联提示,替代模态"登录中"弹窗。
-	var busy bool
-	loginBtn := widget.NewButton("登录", nil)
-	login := func() {
-		if busy {
-			return
-		}
-		addr := strings.TrimSpace(server.Text)
-		pinText := strings.TrimSpace(pin.Text)
-		name := strings.TrimSpace(user.Text)
-		if addr == "" || pinText == "" || name == "" || pass.Text == "" {
-			dialog.ShowInformation("缺少信息", "服务器、指纹、账号、密码都要填。", g.win)
-			return
-		}
-		p, err := transport.ParsePin(pinText)
-		if err != nil {
-			dialog.ShowError(fmt.Errorf("指纹格式不对: %w", err), g.win)
-			return
-		}
-		g.cfg.ServerAddr, g.cfg.ServerPin = addr, pinText
-		if g.cfg.RememberUser {
-			g.cfg.User = name
-		} else {
-			g.cfg.User = ""
-		}
-		_ = saveClientConfig(g.cfg)
-		if g.client != nil {
-			g.client.Close()
-		}
-		g.client = nil
-		cl, err := g.buildClient(clientcore.Options{
-			ServerAddr: addr, AltServer: g.cfg.AltServer, ServerPin: p, StateDir: stateDir(),
-			PortMin: g.cfg.PortMin, PortMax: g.cfg.PortMax,
-			OnEvent: g.onEvent,
-		})
-		if err != nil {
-			g.diag.add("登录失败: " + err.Error())
-			dialog.ShowError(errors.New(humanErr(err)), g.win)
-			return
-		}
-		g.client = cl
-		busy = true
-		loginBtn.Disable()
-		msg.Show()
-		msg.Importance = widget.LowImportance
-		msg.SetText("正在连接 ZZ 服务器…")
-		go func() {
-			// 登录整体限时 30s:避免主备各 8s 叠加后界面长时间无响应;
-			// 必须传非 nil ctx——内核 dial() 会 context.WithTimeout(ctx,...)。
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if err := g.client.Login(ctx, name, pass.Text); err != nil {
-				he := humanErr(err)
-				// 登录在后台 goroutine 跑,界面更新回主线程。
-				fyne.Do(func() {
-					msg.Importance = widget.DangerImportance
-					msg.SetText(he)
-					dialog.ShowError(errors.New(he), g.win)
-					busy = false
-					loginBtn.Enable()
-				})
-				// 最后再写 diag:它是测试/调用方观察"登录失败"的信号,
-				// 放到所有 UI 变更之后可避免与遍历控件树的数据竞争。
-				g.diag.add("登录失败: " + err.Error())
-				return
-			}
-			g.diag.add("登录成功: " + name)
-			go func() {
-				if err := g.client.EnrollDevice(); err != nil {
-					g.diag.add("设备证书: " + err.Error())
-				} else {
-					g.diag.add("设备证书已签发/已加载")
-				}
-			}()
-			fyne.Do(g.onLoginDone)
-		}()
-	}
-	loginBtn.OnTapped = login
-	pass.OnSubmitted = func(string) { login() }
-
-	// 仅当指纹来自安装包预置时,才给出「修改指纹」解锁入口。
-	var editPin *widget.Button
-	editPin = widget.NewButton("修改指纹", func() {
-		pin.Enable()
-		pin.Refresh()
-		editPin.Hide()
-		hint.SetText("请向管理员索取最新指纹后手动填写;填写后将不再使用安装包预置值。")
-		hint.Show()
-	})
-	if !pinPreset {
-		editPin.Hide()
-	}
-
-	loginBtn.Importance = widget.HighImportance
-
-	// C1:品牌头(固定方形标志 + 标题/副标题),把"这是公司的内网通道客户端"说清楚。
-	title := canvas.NewText("登录内网通道", colTextPrimary)
-	title.TextSize = 20
-	title.TextStyle = fyne.TextStyle{Bold: true}
-	subtitle := widget.NewLabelWithStyle("用公司账号登录,自动拉取你有权限的通道", fyne.TextAlignLeading, fyne.TextStyle{})
-	subtitle.Importance = widget.LowImportance
-	headText := container.NewVBox(title, subtitle)
-	header := container.NewBorder(nil, nil,
-		container.NewPadded(brandBadge(40)), nil,
-		headText,
-	)
-
-	form := container.NewVBox(
-		header,
-		widget.NewSeparator(),
-		widget.NewForm(
-			widget.NewFormItem("服务器", server),
-			widget.NewFormItem("指纹", pin),
-			widget.NewFormItem("账号", user),
-			widget.NewFormItem("密码", pass),
-		),
-		hint,
-		editPin,
-		remember,
-		msg,
-		loginBtn,
-		widget.NewLabel("首次登录自动签发设备证书(每账号最多 2 台);登录失败 5 次锁定 10 分钟。"),
-	)
-	g.presentWindow(container.NewPadded(form), fyne.NewSize(440, 470), false)
-}
-
 func (g *gui) onLoginDone() {
 	g.forceMsg = ""
 	g.showMain()
 }
 
 func (g *gui) showMain() {
-	// 应用头:白色应用栏 + 固定尺寸品牌角标 + 标题 + 账号 + 常显操作入口。
+	// 登录页固定尺寸;主窗口可缩放,重新进入主界面时解除固定。
+	if g.win != nil {
+		g.win.SetFixedSize(false)
+	}
+	// 登录页关掉了画布内边距(品牌栏贴边),主界面恢复默认留白。
+	if g.win != nil {
+		g.win.SetPadded(true)
+	}
+	// 应用头:白色应用栏 + 固定尺寸品牌角标 + 标题 + 账号头像 + 常显操作入口。
 	// 品牌角标用 brandBadge(固定尺寸),否则放进 Border 左侧会被挤成窄条。
-	logo := brandBadge(38)
-	titleText := canvas.NewText("ZZ 通道", colTextPrimary)
-	titleText.TextSize = 17
+	logo := brandBadge(32)
+	titleText := canvas.NewText("ZZ 通道", textPrimaryColor())
+	titleText.TextSize = 16
 	titleText.TextStyle = fyne.TextStyle{Bold: true}
-	subText := canvas.NewText("内网服务接入", colTextMuted)
+	subText := canvas.NewText("内网服务接入", textMutedColor())
 	subText.TextSize = 11
 	titleBox := container.NewVBox(titleText, subText)
-	userLabel := widget.NewLabel("")
+	userName := g.cfg.User
+	if g.client != nil && g.client.User() != "" {
+		userName = g.client.User()
+	}
+	userLabel := widget.NewLabel(short(userName, 16))
+	userLabel.TextStyle = fyne.TextStyle{Bold: true}
 	// 用户名用上下 Spacer 撑满行高并垂直居中,避免与右侧按钮文字基线错位(HBox 会把子项拉满整行高,标签默认顶对齐)。
-	userBox := container.NewVBox(layout.NewSpacer(), userLabel, layout.NewSpacer())
+	userBox := container.NewVBox(layout.NewSpacer(),
+		container.NewHBox(avatarBadge(24, initialOf(userName)), userLabel), layout.NewSpacer())
 	// 顶部把常用入口平铺显示(设置 / 修改密码 / 诊断 / 退出登录),不再藏进「⋯」。
 	// 全部用 LowImportance 的文字按钮,安静不抢眼,也不会把左侧标题挤变形。
 	setBtn := widget.NewButton("设置", g.showSettings)
@@ -376,22 +217,30 @@ func (g *gui) showMain() {
 	headerInner := container.NewBorder(nil, nil,
 		container.NewHBox(logo, titleBox),
 		container.NewHBox(userBox, setBtn, passBtn, diagHdr, logoutBtn), nil)
-	headerBg := canvas.NewRectangle(colSurface)
+	headerBg := canvas.NewRectangle(surfaceColor())
 	header := container.NewStack(headerBg,
-		container.New(layout.NewCustomPaddedLayout(10, 10, 14, 14), headerInner))
+		container.New(layout.NewCustomPaddedLayout(8, 8, 14, 14), headerInner))
 
-	// 状态条:圆角色块说清全局(在线/重连/离线各一色),左右一行放下,不折行。
+	// 状态条:白底细边卡片 + 一枚按状态着色的药丸(在线绿 / 重连琥珀 / 离线灰),
+	// 右侧是对通道数量摘要。相比整条铺色更轻,页面层次也干净。
 	status := widget.NewLabel("连接中…")
 	status.TextStyle = fyne.TextStyle{Bold: true}
 	statusDot := canvas.NewText("●", stateDotColor(clientcore.StateConnecting))
 	statusDot.TextSize = 12
 	statusBg := canvas.NewRectangle(statusTint(clientcore.StateConnecting))
-	statusBg.CornerRadius = 10
-	count := widget.NewLabel("")
+	statusBg.CornerRadius = 99
+	pill := container.NewStack(statusBg, container.New(layout.NewCustomPaddedLayout(1, 1, 9, 9),
+		container.NewHBox(statusDot, status)))
+	// 初始就给出完整占位文案,让 Border 在第一次布局时按真实宽度预留,避免刷新后文字被右侧裁掉。
+	count := widget.NewLabel("可用 0 条 · 监听 0 条")
 	count.TextStyle = fyne.TextStyle{Bold: true}
-	stripInner := container.NewBorder(nil, nil, container.NewHBox(statusDot, status), count, nil)
-	statusStrip := container.NewPadded(container.NewStack(statusBg,
-		container.New(layout.NewCustomPaddedLayout(8, 8, 12, 12), stripInner)))
+	stripBg := canvas.NewRectangle(surfaceColor())
+	stripBg.CornerRadius = 10
+	stripBg.StrokeColor = paneBorderColor()
+	stripBg.StrokeWidth = 1
+	stripInner := container.NewBorder(nil, nil, pill, count, nil)
+	statusStrip := container.New(layout.NewCustomPaddedLayout(2, 2, 14, 14), container.NewStack(stripBg,
+		container.New(layout.NewCustomPaddedLayout(4, 4, 12, 12), stripInner)))
 
 	search := widget.NewEntry()
 	search.SetPlaceHolder("搜索通道 / 云 / channel_id")
@@ -403,7 +252,10 @@ func (g *gui) showMain() {
 		}
 		g.refresh(true)
 	})
-	searchRow := container.NewPadded(container.NewBorder(nil, nil, nil, refreshBtn, search))
+	searchIcon := container.New(layout.NewCustomPaddedLayout(0, 0, 12, 8), widget.NewIcon(theme.SearchIcon()))
+	// 刷新按钮锁 40×40,与输入框同高,避免原来按钮偏小、一高一矮。
+	searchRow := container.New(layout.NewCustomPaddedLayout(0, 2, 14, 14), container.NewBorder(nil, nil, searchIcon,
+		container.NewGridWrap(fyne.NewSize(38, 38), refreshBtn), search))
 
 	banner := widget.NewLabel("")
 	banner.Wrapping = fyne.TextWrapWord
@@ -427,12 +279,13 @@ func (g *gui) showMain() {
 	top := container.NewVBox(header, widget.NewSeparator(), statusStrip, noticeWrap, bannerWrap, searchRow)
 
 	enableBtn := widget.NewButton("全部启用常用", func() { g.enableAll() })
+	enableBtn.Importance = widget.HighImportance
 	stopBtn := widget.NewButton("全部停止", func() { g.stopAll() })
 	footerInner := container.NewBorder(nil, nil,
 		container.NewHBox(enableBtn, stopBtn), nil, nil)
-	footerBg := canvas.NewRectangle(colSurface)
+	footerBg := canvas.NewRectangle(surfaceColor())
 	footer := container.NewVBox(widget.NewSeparator(), container.NewStack(footerBg,
-		container.New(layout.NewCustomPaddedLayout(8, 8, 14, 14), footerInner)))
+		container.New(layout.NewCustomPaddedLayout(7, 7, 14, 14), footerInner)))
 
 	g.mu.Lock()
 	g.cardViews = map[string]*cardView{}
@@ -456,7 +309,7 @@ func (g *gui) showMain() {
 	g.searchEntry = search
 	g.cardsBox = cards
 	// 关闭窗口 = 隐藏到托盘,不退出。
-	g.presentWindow(container.NewBorder(top, footer, nil, nil, scroll), fyne.NewSize(900, 780), true)
+	g.presentWindow(container.NewBorder(top, footer, nil, nil, scroll), fyne.NewSize(800, 700), true)
 
 	// 首次进入:恢复上次启用的通道(新通道默认不启用)。
 	g.restoreEnabled()
@@ -485,6 +338,8 @@ func (g *gui) showMain() {
 			}
 		}
 	}()
+	// 登录后按设置静默检查一次更新(有新版才弹提示;测试里 autoCheckUpdateFn 被替换为空实现)。
+	autoCheckUpdateFn(g)
 	if g.onMainShown != nil {
 		g.onMainShown()
 	}
@@ -685,7 +540,7 @@ func (g *gui) refresh(force bool) {
 		g.bannerWrap.Refresh()
 	}
 	g.userLabel.SetText(c.User())
-	g.countLabel.SetText(fmt.Sprintf("可用 %d 条(监听 %d 条)", len(chans), listening))
+	g.countLabel.SetText(fmt.Sprintf("可用 %d 条 · 监听 %d 条", len(chans), listening))
 	g.detectRevoked(chans)
 	g.rebuildCards()
 	for _, ch := range chans {
@@ -753,6 +608,8 @@ func (g *gui) rebuildCards() {
 		return list[i].View.ChannelID < list[j].View.ChannelID
 	})
 	var key strings.Builder
+	// 加上布局版本前缀:空列表时 key 也不会等于初始的 "",保证首次与空态都会重建。
+	key.WriteString("v2;")
 	for _, ch := range list {
 		key.WriteString(ch.View.ChannelID)
 		key.WriteByte('|')
@@ -765,6 +622,10 @@ func (g *gui) rebuildCards() {
 	g.orderKey = key.String()
 	g.cardsBox.RemoveAll()
 	g.cloudBox = map[string]*fyne.Container{}
+	if len(list) == 0 {
+		g.addEmptyState(q)
+		return
+	}
 
 	counts := map[string]int{}
 	for _, ch := range list {
@@ -776,7 +637,7 @@ func (g *gui) rebuildCards() {
 	}
 
 	var cur string
-	var box *fyne.Container
+	var rows *fyne.Container
 	for _, ch := range list {
 		cloud := ch.View.CloudDisplay
 		if cloud == "" {
@@ -784,27 +645,54 @@ func (g *gui) rebuildCards() {
 		}
 		if cloud != cur {
 			cur = cloud
-			cols := g.cols
-			if cols < 1 {
-				cols = 1
-			}
-			box = container.NewGridWithColumns(cols)
-			g.cloudBox[cloud] = box
+			// 行容器间距为 0,行与行之间用细分隔线隔开;整组套一张圆角面板。
+			rows = container.New(layout.NewCustomPaddedVBoxLayout(0))
+			g.cloudBox[cloud] = rows
 			cloudDot := canvas.NewText("●", colBrand)
 			cloudDot.TextSize = 9
 			head := container.NewBorder(nil, nil,
 				container.NewHBox(cloudDot, widget.NewLabelWithStyle(cloud, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})),
 				container.NewCenter(newChip(fmt.Sprintf("%d 条", counts[cloud]), colTextMuted, colGrayTint)), nil)
-			g.cardsBox.Add(container.NewPadded(head))
-			g.cardsBox.Add(box)
+			g.cardsBox.Add(container.New(layout.NewCustomPaddedLayout(10, 4, 2, 2), head))
+
+			panelBg := canvas.NewRectangle(surfaceColor())
+			panelBg.CornerRadius = 12
+			panelBg.StrokeColor = paneBorderColor()
+			panelBg.StrokeWidth = 1
+			panelBg.Shadow = canvas.Shadow{
+				Color:      color.NRGBA{R: 16, G: 24, B: 40, A: 18},
+				BlurRadius: 10,
+				Offset:     fyne.NewPos(0, 2),
+				Variant:    canvas.BoxShadow,
+			}
+			g.cardsBox.Add(container.NewStack(panelBg,
+				container.New(layout.NewCustomPaddedLayout(2, 2, 0, 0), rows)))
 		}
 		cv, ok := g.cardViews[ch.View.ChannelID]
 		if !ok {
 			cv = g.newCard(ch.View)
 			g.cardViews[ch.View.ChannelID] = cv
 		}
-		box.Add(container.NewPadded(cv.card))
+		if len(rows.Objects) > 0 {
+			rows.Add(widget.NewSeparator())
+		}
+		rows.Add(cv.card)
 	}
+}
+
+// addEmptyState 在列表为空时给出占位说明:区分「没有通道」与「搜索无结果」。
+func (g *gui) addEmptyState(q string) {
+	title := "暂无可用通道"
+	desc := "请联系管理员为你的账号授权通道"
+	if q != "" {
+		title = "没有匹配的通道"
+		desc = "换个关键词试试,或清空搜索"
+	}
+	t := widget.NewLabelWithStyle(title, fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
+	d := widget.NewLabelWithStyle(desc, fyne.TextAlignCenter, fyne.TextStyle{})
+	d.Importance = widget.LowImportance
+	wrapper := container.NewCenter(container.NewVBox(vSpace(32), t, d))
+	g.cardsBox.Add(wrapper)
 }
 
 // desiredCols 根据当前窗口宽度决定通道橱窗的列数(1..3)。
@@ -849,46 +737,31 @@ func (g *gui) newCard(v proto.ChannelView) *cardView {
 	if g.isHighRisk(v) {
 		chips.Add(newChip("高危", colError, colRedTint))
 	}
-	sw := newSwitchToggle(false, func(on bool) { g.onToggle(v.ChannelID, on) })
-	// 标题行:左侧状态点,中间名称(占满剩余宽度,过长才省略为 …),右侧协议胶囊与开关。
-	// 注意:名称必须放在 Border 的 center,放进 HBox 会被压成「…」。
-	top := container.NewBorder(nil, nil, dot, container.NewHBox(chips, sw), title)
+	sw := newSwitchToggleSized(42, 23, false, func(on bool) { g.onToggle(v.ChannelID, on) })
+	// 第一行:左状态点 + 名称(占满中间),右协议/高危胶囊 + 开关。
+	titleLine := container.NewBorder(nil, nil, dot, container.NewHBox(chips, sw), title)
 
-	// 地址独立成行、加粗深色,是卡片里最先要看清的信息。
-	addr := canvas.NewText("127.0.0.1:—", colTextPrimary)
-	addr.TextSize = 13
+	// 第二行:本地地址(等宽加粗)+ 协议/状态摘要,右端状态点、状态文字与两个操作入口。
+	addr := canvas.NewText("127.0.0.1:—", textPrimaryColor())
+	addr.TextSize = 12.5
 	addr.TextStyle = fyne.TextStyle{Bold: true}
-	// 次行说明:协议 · 状态 · 会话/速率,用可读的次级灰,不再挤进地址行。
-	meta := canvas.NewText(protoName+" · 已停止", colTextMuted)
-	meta.TextSize = 10
-	// 底栏:彩点 + 状态文字,右侧两个操作按钮。
+	meta := canvas.NewText(protoName+" · 已停止", textMutedColor())
+	meta.TextSize = 12
 	stateDot := canvas.NewText("●", colFaint)
 	stateDot.TextSize = 7
-	status := canvas.NewText("未连接", colFaint)
-	status.TextSize = 10
-	open := widget.NewButton("连接串", func() { g.showConnString(v.ChannelID) })
-	open.Importance = widget.LowImportance
-	copyBtn := widget.NewButton("复制地址", func() { g.copyPort(v.ChannelID) })
-	copyBtn.Importance = widget.LowImportance
-	footer := container.NewBorder(nil, nil,
-		container.NewHBox(stateDot, status), container.NewHBox(copyBtn, open), nil)
+	status := canvas.NewText("已停止", colFaint)
+	status.TextSize = 11
+	copyBtn := newLinkButton("复制", theme.ContentCopyIcon(), func() { g.copyPort(v.ChannelID) })
+	open := newLinkButton("连接串", theme.ListIcon(), func() { g.showConnString(v.ChannelID) })
+	// 状态词并入 meta(如「TCP · 监听中 · 3 会话」)并按状态着色,避免第二行重复出现两次状态。
+	line2 := container.NewBorder(nil, nil,
+		container.NewHBox(addr, hSpace(12), stateDot, hSpace(6), meta),
+		container.NewHBox(copyBtn, open), nil)
 
-	body := container.New(layout.NewCustomPaddedVBoxLayout(4), top, addr, meta, widget.NewSeparator(), footer)
-	inner := container.New(layout.NewCustomPaddedLayout(10, 10, 12, 12), body)
-
-	// 卡片背景:白底 + 圆角 + 细描边 + 轻投影。widget.Card 的底色取主题 Background
-	// (#F7F8FA)与页面同色,卡片会“融进”背景、没有白卡层次,所以这里自绘。
-	bg := canvas.NewRectangle(colSurface)
-	bg.CornerRadius = 12
-	bg.StrokeColor = colBorder
-	bg.StrokeWidth = 1
-	bg.Shadow = canvas.Shadow{
-		Color:      color.NRGBA{R: 16, G: 24, B: 40, A: 20},
-		BlurRadius: 12,
-		Offset:     fyne.NewPos(0, 3),
-		Variant:    canvas.BoxShadow,
-	}
-	card := container.NewStack(bg, inner)
+	body := container.New(layout.NewCustomPaddedVBoxLayout(2), titleLine, line2)
+	inner := container.New(layout.NewCustomPaddedLayout(5, 5, 12, 12), body)
+	// 行背景:白底,悬停时轻微提亮;整组的面板负责外框与组级投影。
+	card := newHoverRow(inner, surfaceColor(), rowHoverColor())
 	return &cardView{card: card, title: title, addr: addr, meta: meta, status: status, stateDot: stateDot, toggle: sw, dot: dot}
 }
 
@@ -936,6 +809,16 @@ func (g *gui) updateCard(cv *cardView, ch *clientcore.ChannelStatus) {
 	}
 	if cv.meta != nil {
 		cv.meta.Text = protoName + " · " + word + tail
+		metaColor := textMutedColor()
+		switch {
+		case ch.Error != "":
+			metaColor = colError
+		case ch.Listening && online:
+			metaColor = colSuccess
+		case ch.Listening:
+			metaColor = colWarning
+		}
+		cv.meta.Color = metaColor
 		cv.meta.Refresh()
 	}
 	if cv.status != nil {

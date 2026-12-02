@@ -75,7 +75,7 @@ build-client:
 ifeq ($(GUI_OS),windows)
 build-gui:
 	mkdir -p dist
-	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version "$(GUI_VERSION)" -Build $(BUILD_NUMBER) -ExeOnly -Server "$(ZZ_DEFAULT_SERVER)" -Pin "$(ZZ_DEFAULT_PIN)"
+	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version "$(GUI_VERSION)" -Build $(BUILD_NUMBER) -ExeOnly -Server "$(ZZ_DEFAULT_SERVER)" -Pin "$(ZZ_DEFAULT_PIN)" -UpdateUrl "$(ZZ_DEFAULT_UPDATE_URL)" -UpdateRepo "$(ZZ_DEFAULT_UPDATE_GITHUB_REPO)"
 else
 build-gui:
 	mkdir -p dist

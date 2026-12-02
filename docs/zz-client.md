@@ -5,14 +5,16 @@
 ## 登录
 
 - 服务器填 ZZ 内网地址,指纹填 ZZ 控制面证书 SHA-256。
+- **无预置且本机未配置时,首次启动先进入「配置服务器」页**(CI/GitHub Actions 构建没有安装包预置):填服务器地址与指纹,校验通过并写入 `client.yaml` 后才进入登录页;之后启动直接登录。
 - 首次登录自动生成 Ed25519 设备密钥并向 ZZ 申请设备证书;证书最多 2 张,由管理员在控制台吊销。
 - 记住账号只保存账号,不保存密码。
 
 ## 预置与分发
 
 - 发布安装包时用 `make build-gui ZZ_DEFAULT_SERVER=10.0.0.8:7000 ZZ_DEFAULT_PIN=<64位hex>` 把服务器地址与指纹编进 `zz-gui`(-ldflags `-X`)。
-- 登录页读取优先级:**本机 `client.yaml` > 安装包预置 > 空**。指纹命中预置值时输入框置灰只读,员工核对后直接登录;需要换服务器时点「修改指纹」手填,自填值永不被预置覆盖。
-- 预置只影响默认值,不改变校验:握手仍严格比对指纹。换证后把新指纹告知员工手填,或重发安装包。
+- 登录页读取优先级:**本机 `client.yaml` > 安装包预置 > 空**。指纹已配置时折叠为摘要行(服务器地址 + 「✓ 指纹已配置 / ✓ 指纹已预置」),点「更换」展开后才可改服务器与指纹;自填值永不被预置覆盖。
+- 预置来源会写进 `client.yaml`(`server_addr_from_preset` / `server_pin_from_preset`):员工没手改过的预置值,升级到新预置包时自动跟随;手改过的值保持优先。老配置没有这两个标记时按手填处理,预置不一致会默认展开,并提供「使用安装包预置」一键切换。
+- 预置只影响默认值,不改变校验:握手仍严格比对指纹。换证后把新指纹告知员工,在登录页点「更换」手填,或重发安装包。
 - 安装包不含任何用户专属内容;员工账号在首次登录时自动签发设备证书。控制台「用户 → 编辑 → 下载接入配置」可生成该员工的纯文本接入说明(地址、两种指纹形态、安装包与 sha256、三步操作)。
 - 多端安装包在各自平台原生构建(Fyne/cgo 不能交叉编译):macOS `make package-macos`、Windows `make package-windows`、Linux `make package-linux`;产物连同 `SHA256SUMS` 上传到 `server.yaml` 的 `console.client_release_dir`,控制台 `/download` 列出并下载。
 
@@ -69,6 +71,11 @@ Windows 的 GUI job 里各跑一次;无头 Linux 上 Fyne 原生构建依赖 X11
   `https://github.com/<owner>/<repo>/releases/latest/download/latest.json`,安装包取
   `.../releases/latest/download/<名字>`。非空时优先于 `update_url`,且只支持正式版(忽略 beta 通道)。
   要求该 Release 里已上传 `latest.json` 与各平台安装包(发布流水线已生成)。
+- `update_url` 与 `update_github_repo` 都为空时,回落到源码内 `builtinUpdateGitHubRepo`
+  (默认 `zchjeff/proxy_replace_vpn`),因此不带参数打包也开箱可检查更新;私有化部署可用
+  `-ldflags -X zz/internal/gui.builtinUpdateGitHubRepo=<owner/repo>` 覆盖,置空则关闭兜底。
+- 「设置 → 软件更新」可直接编辑「更新地址 / GitHub 仓库」,保存后写入 `client.yaml`;
+  「自动检查更新」(默认开)控制登录后是否静默检查一次。未配置更新源时「检查更新」置灰并提示。
 - 「设置 → 软件更新」:选择稳定版/测试版,点「检查更新」。客户端向
   `<update_url>/updates/latest.json?channel=stable|beta` 取清单,按当前 `GOOS/GOARCH` 选包,
   版本比当前新才提示。

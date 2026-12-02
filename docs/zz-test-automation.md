@@ -159,6 +159,20 @@ make test-gui
 覆盖：登录校验、主窗状态/通道卡、连接串、设置、诊断、强制下线回登录、托盘三态。
 优点：无需显示器、稳定、快。缺点：不验证打包产物、签名、安装器、真实网络。
 
+登录页(C1)专项，对应 `internal/gui/login.go` 与 `gui_ui_test.go` 的五条用例：
+
+| 用例 | 断言要点 |
+| --- | --- |
+| `TestUILoginValidateAndEnterMain` | 空密码/坏指纹时**不弹窗**，右侧内容区出现内联横幅（「服务器、指纹、账号、密码都要填」「指纹格式不对」）；已配置指纹折叠为「指纹已配置」、点「更换」可编辑；登录成功后进主窗口，`client.yaml` 不含密码 |
+| `TestUILoginFailureKeepsLoginScreen` | 失败后停留登录页、无 overlay，横幅含错误码（如 E1003），不生成状态栏 |
+| `TestUILoginPresetCollapsesFingerprint` | 预置指纹时摘要行含「指纹已预置」、指纹框默认禁用；点「更换」后展开且指纹框可编辑 |
+| `TestUILoginPresetMismatchCanAdopt` | 预置与本机保存值不一致时默认展开并提示，点「使用安装包预置」后指纹变回预置值 |
+| `TestUILoginSetupWithoutPreset` | 无预置且 `client.yaml` 为空时先显示「配置服务器」页、无「登录」按钮；缺项/坏地址/坏指纹有内联提示；保存后回登录页、折叠为「指纹已配置」，`server_addr`/`server_pin` 已落盘 |
+
+配置层另有 `TestConfigPresetFollowsUpgrade`（未手改的预置值随新包自动更新、手改值不被覆盖）与 `TestConfigLegacyNoMarkerStaysPut`（无来源标记的老配置保守保留，不静默覆盖）。
+
+真机核对项（打包/离屏测试覆盖不到）：窗口固定 660×560 且蓝栏贴边；**无预置首次启动展示「配置服务器」页，保存后进登录页并折叠**；预置包首启折叠为「指纹已预置」；忙碌态表单禁用、蓝色「正在连接 ZZ 服务器…」条 + 进度条；失败态密码框红边 + 红底横幅；暗色主题下左栏蓝底白字与右栏对比度正常。
+
 ### 5.2 打包后：按平台做 UI 自动化
 
 | 平台 | 工具 | 建议用例 |
