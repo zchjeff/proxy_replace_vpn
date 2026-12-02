@@ -15,8 +15,8 @@
 - 登录页读取优先级:**本机 `client.yaml` > 安装包预置 > 空**。指纹已配置时折叠为摘要行(服务器地址 + 「✓ 指纹已配置 / ✓ 指纹已预置」),点「更换」展开后才可改服务器与指纹;自填值永不被预置覆盖。
 - 预置来源会写进 `client.yaml`(`server_addr_from_preset` / `server_pin_from_preset`):员工没手改过的预置值,升级到新预置包时自动跟随;手改过的值保持优先。老配置没有这两个标记时按手填处理,预置不一致会默认展开,并提供「使用安装包预置」一键切换。
 - 预置只影响默认值,不改变校验:握手仍严格比对指纹。换证后把新指纹告知员工,在登录页点「更换」手填,或重发安装包。
-- 安装包不含任何用户专属内容;员工账号在首次登录时自动签发设备证书。控制台「用户 → 编辑 → 下载接入配置」可生成该员工的纯文本接入说明(地址、两种指纹形态、安装包与 sha256、三步操作)。
-- 多端安装包在各自平台原生构建(Fyne/cgo 不能交叉编译):macOS `make package-macos`、Windows `make package-windows`、Linux `make package-linux`;产物连同 `SHA256SUMS` 上传到 `server.yaml` 的 `console.client_release_dir`,控制台 `/download` 列出并下载。
+- 安装包不含任何用户专属内容;员工账号在首次登录时自动签发设备证书。控制台「用户 → 编辑 → 下载接入配置」可生成该员工的纯文本接入说明(服务器地址、两种指纹形态、安装包下载地址、三步操作);配置了 `console.client_download_url` 时下载地址就是该外链(如 GitHub Release 页),未配置则指向控制台 `/download` 并附带发布目录里各安装包的文件名与 sha256。
+- 多端安装包在各自平台原生构建(Fyne/cgo 不能交叉编译):macOS `make package-macos`、Windows `make package-windows`、Linux `make package-linux`;产物连同 `SHA256SUMS` 上传到 `server.yaml` 的 `console.client_release_dir`,控制台 `/download` 列出并下载;或只发布到 GitHub Release,把 `console.client_download_url` 指向该页面。
 
 ## 主窗口
 

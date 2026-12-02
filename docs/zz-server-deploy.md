@@ -68,6 +68,9 @@ log:
 console:
     listen: 127.0.0.1:7001     # 空 = 不启动控制台
     package_dir: /var/lib/zz/packages   # 建议显式填绝对路径
+    client_addr: 10.0.0.8:7000 # 员工端接入地址(写进接入配置);留空 = 按访问控制台的主机名 + 网关端口推导
+    client_download_url: https://github.com/<owner>/<repo>/releases/latest  # 员工端安装包下载页;空 = 控制台 /download
+    client_release_dir: /var/lib/zz/client-releases  # 控制台托管的安装包目录;空 = <data_dir>/client-releases
     agent_image: registry.example/zz/zz-agent  # agent 镜像仓库;写进物料 compose.yaml;空 = registry.example 占位
     agent_build: false         # true = 出源码自建物料(Dockerfile + src/,无需镜像仓库)
     agent_source: ""           # 源码归档路径;空 = /usr/share/zz/agent-src.tgz 或可执行文件同目录
@@ -75,13 +78,14 @@ notify:
     webhook: ""                # 企业微信机器人 webhook（告警外推）
 ```
 
-**四个坑（实测踩过）：**
+**常见坑（实测踩过）：**
 
-- `init` 生成的 yaml **默认没有 `console` 段**，直接 `run` 控制台不会启动，必须手工补 `console.listen`；
+- `init` 生成的 yaml **默认没有 `console` 段**，直接 `run` 控制台不会启动，必须手工补 `console.listen`（init 结束时会把该段的示例打印出来）；
 - `console.package_dir` 为空时安装物料曾写到**进程工作目录**（实测污染当前目录）——**已修复**：留空默认 `<data_dir>/packages`；仍建议显式配置；
 - `console.agent_image` 是 agent 镜像仓库地址（如 `registry.example/zz/zz-agent`），写进安装物料的 `compose.yaml` 与 agent 页展示；留空 = `registry.example` 占位。镜像先 `make build-agent-image VERSION=<tag> && make push-agent-image` 发布；
 - 私有 registry 不可达时开 `console.agent_build: true`：物料额外带 `Dockerfile`/`.dockerignore`/`src/`（`make agent-src` 生成的源码子集，`build-server` 已自动生成；容器镜像内置 `/usr/share/zz/agent-src.tgz`），目标机 `docker compose up -d --build` 现场构建。归档不在约定位置时用 `console.agent_source` 指定；首次构建需能拉 golang/alpine 基础镜像（`build.args` 可覆盖）；
 - `listen` 默认 `0.0.0.0:7000`，7000 端口在部分网络环境可能被占（无关紧要，但测试机上注意）。
+- 控制台「用户 → 编辑 → 下载接入配置」里的**服务器地址**取自 `console.client_addr`；留空时按"访问控制台的主机名 + 网关端口"推导（从 `192.168.5.40:7001` 打开 → `192.168.5.40:7000`）。控制台与网关不同机、或控制台挂在反代/域名后时必须显式配置，否则员工拿到的是控制台地址。安装包下载地址取 `console.client_download_url`，留空才回落到控制台 `/download`。
 
 ## 5. docker compose 部署
 
@@ -143,6 +147,8 @@ docker compose -f deploy/compose.server.yaml logs -f zz-server
   再调用系统安装器。
 - 在 GitHub 仓库变量 `ZZ_UPDATE_URL` 填控制台对外基址，构建安装包时经 `-X` 编入
   `defaultUpdateURL`，员工端开箱即用；否则用户需在设置里手填 `update_url`。
+- 只把安装包发布到 GitHub Release 也可以：安装说明里的下载地址由 `console.client_download_url`
+  指定（如 `https://github.com/<owner>/<repo>/releases/latest`）；留空才用控制台 `/download`。
 - 也可直接让客户端从 GitHub Release 取更新：在 `client.yaml` 配 `update_github_repo: <owner>/<repo>`
   （公开仓库），或打包时用 `-X zz/internal/gui.defaultUpdateGitHubRepo=<owner>/<repo>` 预置
   （`make build-gui ZZ_DEFAULT_UPDATE_GITHUB_REPO=<owner>/<repo>`）。它优先于 `update_url`，

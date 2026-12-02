@@ -39,13 +39,14 @@ type ServerConfig struct {
 		File  string `yaml:"file"`
 	} `yaml:"log"`
 	Console struct {
-		Listen           string `yaml:"listen"`             // 如 127.0.0.1:7001;空 = 不启控制台
-		PackageDir       string `yaml:"package_dir"`        // 安装物料生成目录
-		AgentImage       string `yaml:"agent_image"`        // agent 镜像仓库,如 registry.example/zz/zz-agent;空 = registry.example 占位
-		AgentBuild       bool   `yaml:"agent_build"`        // 出源码自建物料(包内带 Dockerfile 与源码子集,无需镜像仓库)
-		AgentSource      string `yaml:"agent_source"`       // 源码归档路径;空 = /usr/share/zz/agent-src.tgz 或可执行文件同目录
-		ClientAddr       string `yaml:"client_addr"`        // 员工端 ZZ 接入地址(如 10.0.0.8:7000),用于接入配置;空 = 取 listen
-		ClientReleaseDir string `yaml:"client_release_dir"` // 员工端安装包发布目录;空 = 数据目录下 client-releases
+		Listen            string `yaml:"listen"`              // 如 127.0.0.1:7001;空 = 不启控制台
+		PackageDir        string `yaml:"package_dir"`         // 安装物料生成目录
+		AgentImage        string `yaml:"agent_image"`         // agent 镜像仓库,如 registry.example/zz/zz-agent;空 = registry.example 占位
+		AgentBuild        bool   `yaml:"agent_build"`         // 出源码自建物料(包内带 Dockerfile 与源码子集,无需镜像仓库)
+		AgentSource       string `yaml:"agent_source"`        // 源码归档路径;空 = /usr/share/zz/agent-src.tgz 或可执行文件同目录
+		ClientAddr        string `yaml:"client_addr"`         // 员工端 ZZ 接入地址(如 10.0.0.8:7000),用于接入配置;空 = 由请求主机 + 网关端口推导
+		ClientDownloadURL string `yaml:"client_download_url"` // 员工端安装包下载地址(如 GitHub Release 页);空 = 用控制台 /download
+		ClientReleaseDir  string `yaml:"client_release_dir"`  // 员工端安装包发布目录;空 = 数据目录下 client-releases
 	} `yaml:"console"`
 	Notify struct {
 		Webhook string `yaml:"webhook"` // 企业微信机器人 webhook;空 = 不告警
@@ -178,6 +179,8 @@ func serverInit(args []string) error {
 	fmt.Printf("已初始化: 配置 %s\n           密钥 %s\n           数据 %s\n", *cfgPath, cfg.KeysDir, cfg.DataDir)
 	fmt.Printf("ZZ 隧道证书指纹(装到各 agent 的 zz.sha256):\n  %s\n", sg.TunnelPin().Colons())
 	fmt.Printf("配置签名公钥(agent policy.yaml 的 zz.sign_pubkey):\n  %s\n", sg.ConfigPubHex())
+	fmt.Printf("控制台默认未启用:在 %s 补 console 段,例如\n", *cfgPath)
+	fmt.Print("  console:\n    listen: <内网 IP>:7001            # 空 = 不启控制台\n    client_addr: <内网 IP>:7000        # 员工端接入地址;留空 = 按访问控制台的主机名 + 网关端口推导\n    client_download_url: <安装包下载页> # 如 GitHub Release;留空 = 用控制台 /download\n")
 	fmt.Printf("初始管理员: %s / %s(只显示这一次,请立即保存)\n", *adminUser, pw)
 	return nil
 }
@@ -270,10 +273,11 @@ func serverRun(args []string) error {
 		StateDir:   cfg.DataDir,
 		Notify:     notify.New(cfg.Notify.Webhook),
 		Console: server.ConsoleConfig{
-			Listen:           cfg.Console.Listen,
-			PackageDir:       cfg.Console.PackageDir,
-			ClientAddr:       cfg.Console.ClientAddr,
-			ClientReleaseDir: cfg.Console.ClientReleaseDir,
+			Listen:            cfg.Console.Listen,
+			PackageDir:        cfg.Console.PackageDir,
+			ClientAddr:        cfg.Console.ClientAddr,
+			ClientDownloadURL: cfg.Console.ClientDownloadURL,
+			ClientReleaseDir:  cfg.Console.ClientReleaseDir,
 		},
 		AgentImage:  cfg.Console.AgentImage,
 		AgentBuild:  cfg.Console.AgentBuild,

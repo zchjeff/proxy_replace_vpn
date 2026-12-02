@@ -1,6 +1,6 @@
 {{define "content"}}
 <h1>下载</h1>
-<p class="sub">安装物料按云生成,一次性链接 24 小时有效;客户端安装包由发布流程上传到发布页。</p>
+<p class="sub">安装物料按云生成,一次性链接 24 小时有效;客户端安装包由发布流程上传到发布页,或由 server.yaml 配置的外部地址(如 GitHub Release)分发。</p>
 
 <div class="grid k2">
   <div class="card">
@@ -17,10 +17,13 @@
     <h2>员工客户端</h2>
     <p>客户端用于建立本地监听端口并接入 ZZ;安装包内置服务器地址与指纹,员工装好核对后直接登录,首次登录自动签发设备证书(每账号最多 2 张)。</p>
     <div class="kv">
-      <div class="k">接入地址</div><div class="mono">{{if .ClientAddr}}{{.ClientAddr}}{{else}}-{{end}}</div>
+      <div class="k">接入地址</div><div class="mono">{{if .ClientAddr}}{{.ClientAddr}}{{else}}未配置(在 server.yaml 设置 console.client_addr){{end}}</div>
       <div class="k">隧道指纹</div><div class="mono" style="word-break:break-all">{{.TunnelPin}}</div>
+      {{if .ClientDownloadURL}}<div class="k">安装包下载</div><div class="mono" style="word-break:break-all"><a href="{{.ClientDownloadURL}}">{{.ClientDownloadURL}}</a></div>{{end}}
     </div>
-    {{if .ClientPackages}}
+    {{if .ClientDownloadURL}}
+    <div class="hint">安装包由上述地址分发;员工在「用户 → 编辑 → 下载接入配置」拿到的说明里也是这个地址。</div>
+    {{else if .ClientPackages}}
     <div class="table-wrap" style="margin-top:12px"><table>
       <thead><tr><th>安装包</th><th>平台</th><th>大小</th><th>SHA-256</th><th></th></tr></thead>
       <tbody>
@@ -37,7 +40,7 @@
     </table></div>
     <p class="footer">发布流程把各平台安装包与 SHA256SUMS 上传到 server.yaml 的 <span class="mono">console.client_release_dir</span>;每个员工在「用户 → 编辑 → 下载接入配置」拿到自己的账号与地址。</p>
     {{else}}
-    <div class="hint">尚未上传安装包:把 macOS/Windows 安装包放到 <span class="mono">console.client_release_dir</span>(默认数据目录下 client-releases)后刷新本页即可下载。</div>
+    <div class="hint">尚未上传安装包:把 macOS/Windows 安装包放到 <span class="mono">console.client_release_dir</span>(默认数据目录下 client-releases)后刷新本页即可下载;也可在 server.yaml 配置 <span class="mono">console.client_download_url</span> 指向外部下载页(如 GitHub Release)。</div>
     {{end}}
   </div>
 </div>

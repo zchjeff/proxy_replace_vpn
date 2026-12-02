@@ -95,20 +95,19 @@ type LiveSession struct {
 
 // Console 是控制台 HTTP 服务。
 type Console struct {
-	st               *store.Store
-	sg               *signer.Signer
-	hooks            Hooks
-	notify           *notify.Notifier
-	log              *slog.Logger
-	lim              *authn.Limiter
-	pkgDir           string
-	agentImage       string // 镜像仓库地址(展示用;空 = registry.example 占位)
-	agentBuild       bool   // 默认出源码自建物料(展示用)
-	clientAddr       string // 员工端 ZZ 接入地址(接入配置展示用;空 = 取控制台 listen)
-	clientReleaseDir string // 员工端安装包发布目录(空 = 不托管)
-	mu               sync.Mutex
-	sessions         map[string]*session
-	tpl              map[string]*template.Template
+	st         *store.Store
+	sg         *signer.Signer
+	hooks      Hooks
+	notify     *notify.Notifier
+	log        *slog.Logger
+	lim        *authn.Limiter
+	pkgDir     string
+	agentImage string       // 镜像仓库地址(展示用;空 = registry.example 占位)
+	agentBuild bool         // 默认出源码自建物料(展示用)
+	client     ClientConfig // 员工端接入信息(接入配置与下载页展示用)
+	mu         sync.Mutex
+	sessions   map[string]*session
+	tpl        map[string]*template.Template
 }
 
 type session struct {
@@ -117,11 +116,22 @@ type session struct {
 	lastSeen  time.Time
 }
 
+// ClientConfig 是员工端接入信息,接入配置文本与 /download 页据此生成。
+type ClientConfig struct {
+	// Addr 是员工端 ZZ 接入地址(如 10.0.0.8:7000);空 = 由请求主机 + 网关端口推导。
+	Addr string
+	// GatewayListen 是 ZZ 网关监听地址(如 0.0.0.0:7000),仅用于推导接入地址的端口。
+	GatewayListen string
+	// DownloadURL 是安装包下载地址(如 GitHub Release 页);空 = 用控制台 /download。
+	DownloadURL string
+	// ReleaseDir 是控制台托管的安装包发布目录;空 = 不托管。
+	ReleaseDir string
+}
+
 // New 构造控制台并解析模板。agentImage 是镜像仓库地址(空 = registry.example
 // 占位),agentBuild 表示默认出源码自建物料;两者仅用于 agent 页展示。
-// clientAddr 是员工端接入地址(空 = 取控制台监听地址展示),clientReleaseDir 是
-// 员工端安装包发布目录(空 = /download 显示回退文案)。
-func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, pkgDir, agentImage string, agentBuild bool, clientAddr, clientReleaseDir string, logger *slog.Logger) (*Console, error) {
+// client 是员工端接入信息(地址/下载源/发布目录)。
+func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, pkgDir, agentImage string, agentBuild bool, client ClientConfig, logger *slog.Logger) (*Console, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -131,7 +141,7 @@ func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, p
 	c := &Console{
 		st: st, sg: sg, hooks: hooks, notify: nf, log: logger,
 		lim: authn.NewLimiter(), pkgDir: pkgDir, agentImage: agentImage, agentBuild: agentBuild,
-		clientAddr: clientAddr, clientReleaseDir: clientReleaseDir,
+		client:   client,
 		sessions: make(map[string]*session),
 		tpl:      make(map[string]*template.Template),
 	}
@@ -186,6 +196,29 @@ func New(st *store.Store, sg *signer.Signer, hooks Hooks, nf *notify.Notifier, p
 		c.tpl[page] = t
 	}
 	return c, nil
+}
+
+// clientAddrFor 返回员工端 ZZ 接入地址:显式配置优先;未配置时用管理员/员工
+// 实际打开控制台的主机名 + 网关端口推导(如从 192.168.5.40:7001 访问 →
+// 192.168.5.40:7000)。经反代部署、控制台与网关不同机时须显式配置
+// console.client_addr,推导值只覆盖「同机不同端口」的常见情形。
+func (c *Console) clientAddrFor(r *http.Request) string {
+	if addr := strings.TrimSpace(c.client.Addr); addr != "" {
+		return addr
+	}
+	host := strings.TrimSpace(r.Host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	_, port, err := net.SplitHostPort(strings.TrimSpace(c.client.GatewayListen))
+	if host == "" || err != nil || port == "" {
+		return ""
+	}
+	if strings.Contains(host, ":") { // IPv6 字面量须保留方括号
+		return "[" + host + "]:" + port
+	}
+	return host + ":" + port
 }
 
 // Handler 挂载全部路由。

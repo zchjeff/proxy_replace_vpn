@@ -18,6 +18,8 @@
 #
 # network_mode: host 直通宿主端口:7000(tcp+udp)网关、7001 控制台
 # (server.yaml 的 console.listen 仍建议 127.0.0.1 或内网 IP)。
+# 员工端接入配置的地址来自 console.client_addr(留空 = 按访问控制台的主机名 + 网关端口推导,
+# 反代/跨机部署须显式填);安装包下载地址来自 console.client_download_url(留空 = 控制台 /download)。
 # 镜像内已带 zz 与 zz-agent-entrypoint:agent 装机走镜像分发(console.agent_image),本镜像即物料引用的镜像。
 
 name: zz-server

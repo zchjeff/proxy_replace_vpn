@@ -1982,13 +1982,13 @@ type clientPackage struct {
 	ModTime  time.Time
 }
 
-// listClientPackages 扫描发布目录(clientReleaseDir),列出可下载的安装包。
+// listClientPackages 扫描发布目录(client.ReleaseDir),列出可下载的安装包。
 // 目录为空/未配置时返回 nil,页面据此显示回退文案。
 func (c *Console) listClientPackages() []clientPackage {
-	if c.clientReleaseDir == "" {
+	if c.client.ReleaseDir == "" {
 		return nil
 	}
-	ents, err := os.ReadDir(c.clientReleaseDir)
+	ents, err := os.ReadDir(c.client.ReleaseDir)
 	if err != nil {
 		return nil
 	}
@@ -2020,12 +2020,12 @@ func (c *Console) listClientPackages() []clientPackage {
 // packageSHA 优先读同名 .sha256 旁注(发布流程生成为「<hex>  <file>」),
 // 没有再流式计算,避免每次渲染都全量读取大安装包。
 func (c *Console) packageSHA(name string) string {
-	if b, err := os.ReadFile(filepath.Join(c.clientReleaseDir, name+".sha256")); err == nil {
+	if b, err := os.ReadFile(filepath.Join(c.client.ReleaseDir, name+".sha256")); err == nil {
 		if f := strings.Fields(string(b)); len(f) > 0 {
 			return strings.ToLower(f[0])
 		}
 	}
-	f, err := os.Open(filepath.Join(c.clientReleaseDir, name))
+	f, err := os.Open(filepath.Join(c.client.ReleaseDir, name))
 	if err != nil {
 		return ""
 	}
@@ -2053,10 +2053,11 @@ func platformOf(name string) string {
 
 func (c *Console) pageDownload(w http.ResponseWriter, r *http.Request, user string) {
 	c.render(w, r, "download", map[string]any{
-		"User":           user,
-		"ClientPackages": c.listClientPackages(),
-		"ClientAddr":     c.clientAddr,
-		"TunnelPin":      c.sg.TunnelPin().Colons(),
+		"User":              user,
+		"ClientPackages":    c.listClientPackages(),
+		"ClientAddr":        c.clientAddrFor(r),
+		"ClientDownloadURL": strings.TrimSpace(c.client.DownloadURL),
+		"TunnelPin":         c.sg.TunnelPin().Colons(),
 	})
 }
 
@@ -2068,11 +2069,11 @@ func (c *Console) getClientFile(w http.ResponseWriter, r *http.Request, _ string
 // getUpdateManifest 公开返回自更新清单 latest.json;未发布则 404。
 // 清单与安装包都从 client_release_dir 读出,由发布流程写入。
 func (c *Console) getUpdateManifest(w http.ResponseWriter, r *http.Request) {
-	if c.clientReleaseDir == "" {
+	if c.client.ReleaseDir == "" {
 		http.NotFound(w, r)
 		return
 	}
-	b, err := os.ReadFile(filepath.Join(c.clientReleaseDir, "latest.json"))
+	b, err := os.ReadFile(filepath.Join(c.client.ReleaseDir, "latest.json"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -2089,7 +2090,7 @@ func (c *Console) getUpdateFile(w http.ResponseWriter, r *http.Request) {
 
 // serveClientFile 校验文件名并输出发布目录下的单个文件(filepath.Base 防路径穿越)。
 func (c *Console) serveClientFile(w http.ResponseWriter, r *http.Request, name string) {
-	if c.clientReleaseDir == "" || name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
+	if c.client.ReleaseDir == "" || name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
 		http.NotFound(w, r)
 		return
 	}
@@ -2105,7 +2106,7 @@ func (c *Console) serveClientFile(w http.ResponseWriter, r *http.Request, name s
 		http.NotFound(w, r)
 		return
 	}
-	path := filepath.Join(c.clientReleaseDir, name)
+	path := filepath.Join(c.client.ReleaseDir, name)
 	f, err := os.Open(path)
 	if err != nil {
 		http.NotFound(w, r)

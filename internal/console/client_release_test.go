@@ -22,7 +22,7 @@ func TestClientReleaseListAndDownload(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "zz-1.0.0-win.exe"), []byte("exe"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	c := &Console{clientReleaseDir: dir}
+	c := &Console{client: ClientConfig{ReleaseDir: dir}}
 
 	pkgs := c.listClientPackages()
 	if len(pkgs) != 2 {
@@ -58,12 +58,12 @@ func TestClientReleaseListAndDownload(t *testing.T) {
 // TestUserBundleText 校验接入配置纯文本包含地址、指纹与下载入口。
 func TestUserBundleText(t *testing.T) {
 	c, _, _, _ := newTestConsole(t)
-	c.clientAddr = "10.0.0.8:7000"
+	c.client.Addr = "10.0.0.8:7000"
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "zz-1.0.0-win.exe"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	c.clientReleaseDir = dir
+	c.client.ReleaseDir = dir
 
 	r := httptest.NewRequest("GET", "/users/bundle?name=boss", nil)
 	w := httptest.NewRecorder()
@@ -85,12 +85,12 @@ func TestUserBundleText(t *testing.T) {
 // TestDownloadAndUserEditRender 校验下载页与用户编辑页(含接入配置入口)可正常渲染。
 func TestDownloadAndUserEditRender(t *testing.T) {
 	c, _, _, _ := newTestConsole(t)
-	c.clientAddr = "10.0.0.8:7000"
+	c.client.Addr = "10.0.0.8:7000"
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "zz-1.0.0-mac.dmg"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	c.clientReleaseDir = dir
+	c.client.ReleaseDir = dir
 
 	w := httptest.NewRecorder()
 	c.pageDownload(w, httptest.NewRequest("GET", "/download", nil), "boss")
@@ -102,5 +102,57 @@ func TestDownloadAndUserEditRender(t *testing.T) {
 	c.pageUserEdit(w, httptest.NewRequest("GET", "/users/edit?name=boss", nil), "boss")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "/users/bundle?name=boss") {
 		t.Fatalf("用户编辑页缺少接入配置入口 code=%d", w.Code)
+	}
+}
+
+// TestUserBundleDerivedAddr 校验未配置 client_addr 时按请求主机 + 网关端口推导,
+// 且显式配置优先于推导。
+func TestUserBundleDerivedAddr(t *testing.T) {
+	c, _, _, _ := newTestConsole(t)
+	c.client.GatewayListen = "0.0.0.0:7000"
+
+	r := httptest.NewRequest("GET", "/users/bundle?name=boss", nil)
+	r.Host = "192.168.5.40:7001"
+	w := httptest.NewRecorder()
+	c.userBundle(w, r, "boss")
+	if body := w.Body.String(); !strings.Contains(body, "服务器地址: 192.168.5.40:7000") {
+		t.Fatalf("未按网关端口推导接入地址:\n%s", body)
+	}
+
+	// 显式配置优先:即使与控制台不同机也按配置展示。
+	c.client.Addr = "10.0.0.8:7000"
+	w = httptest.NewRecorder()
+	c.userBundle(w, httptest.NewRequest("GET", "/users/bundle?name=boss", nil), "boss")
+	if body := w.Body.String(); !strings.Contains(body, "服务器地址: 10.0.0.8:7000") {
+		t.Fatalf("显式配置的接入地址未生效:\n%s", body)
+	}
+}
+
+// TestUserBundleExternalDownload 校验配置外部下载地址后不再输出本地安装包清单,
+// 下载页也直接给该地址。
+func TestUserBundleExternalDownload(t *testing.T) {
+	c, _, _, _ := newTestConsole(t)
+	c.client.Addr = "10.0.0.8:7000"
+	c.client.DownloadURL = "https://github.com/zchjeff/proxy_replace_vpn/releases/latest"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "zz-1.0.0-win.exe"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c.client.ReleaseDir = dir
+
+	w := httptest.NewRecorder()
+	c.userBundle(w, httptest.NewRequest("GET", "/users/bundle?name=boss", nil), "boss")
+	body := w.Body.String()
+	if !strings.Contains(body, c.client.DownloadURL) {
+		t.Fatalf("接入配置缺少外部下载地址:\n%s", body)
+	}
+	if strings.Contains(body, "zz-1.0.0-win.exe") {
+		t.Fatalf("外部下载地址生效时不应列本地安装包:\n%s", body)
+	}
+
+	w = httptest.NewRecorder()
+	c.pageDownload(w, httptest.NewRequest("GET", "/download", nil), "boss")
+	if page := w.Body.String(); !strings.Contains(page, c.client.DownloadURL) || strings.Contains(page, "zz-1.0.0-win.exe") {
+		t.Fatalf("下载页未按外部地址渲染:\n%s", page)
 	}
 }
