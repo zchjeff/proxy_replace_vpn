@@ -30,3 +30,8 @@ var defaultUpdateGitHubRepo string
 // 这样「make build-gui」不带参数也能开箱检查更新。私有化部署/改仓库时用
 // -ldflags -X zz/internal/gui.builtinUpdateGitHubRepo=<owner/repo> 覆盖;显式置空即关闭该兜底。
 var builtinUpdateGitHubRepo = "zchjeff/proxy_replace_vpn"
+
+// defaultUpdateMirror 是安装包内置的下载加速镜像前缀(可选),由发布流程用
+// -ldflags -X zz/internal/gui.defaultUpdateMirror=... 注入(如 https://ghfast.top/);
+// 为空表示不预置,员工可在设置里自行填写。镜像仅加速安装包下载,清单仍直连 GitHub 校验。
+var defaultUpdateMirror string

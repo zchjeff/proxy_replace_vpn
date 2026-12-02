@@ -15,7 +15,8 @@ import (
 	"zz/internal/clientcore"
 )
 
-// showConnStringDialog 展示 C3:只给本地映射,不暴露 agent 地址与真实 target。
+// showConnStringDialog 展示通道详情:只给本地映射与本地运维动作,
+// 不再猜测后端服务(不生成 MySQL/JDBC 等连接串),不暴露 agent 地址与真实 target。
 func showConnStringDialog(g *gui, channelID string) {
 	ch := findChannel(g.client.Channels(), channelID)
 	if ch == nil {
@@ -32,20 +33,6 @@ func showConnStringDialog(g *gui, channelID string) {
 
 	addrEntry := widget.NewEntry()
 	addrEntry.SetText(host)
-
-	// TCP:给 MySQL/JDBC 连接串;UDP:UDP 无"连接串"概念,给 dig 示例。
-	mysql := fmt.Sprintf("mysql -h 127.0.0.1 -P %d -u <user> -p", port)
-	jdbc := fmt.Sprintf("jdbc:mysql://127.0.0.1:%d/<db>?useSSL=false&allowPublicKeyRetrieval=true", port)
-	dig := fmt.Sprintf("dig @127.0.0.1 -p %d your-host.internal", port)
-	if !listening {
-		mysql, jdbc, dig = "先启用通道后生成", "先启用通道后生成", "先启用通道后生成"
-	}
-	mysqlEntry := widget.NewEntry()
-	mysqlEntry.SetText(mysql)
-	jdbcEntry := widget.NewEntry()
-	jdbcEntry.SetText(jdbc)
-	digEntry := widget.NewEntry()
-	digEntry.SetText(dig)
 
 	copyBtn := func(text string) *widget.Button {
 		return widget.NewButton("复制", func() { g.win.Clipboard().SetContent(text) })
@@ -90,7 +77,7 @@ func showConnStringDialog(g *gui, channelID string) {
 		}
 		g.diag.add(fmt.Sprintf("换端口 %s → 127.0.0.1:%d", channelID, newPort))
 		g.refresh(false)
-		dialog.ShowInformation("已换端口", fmt.Sprintf("新端口 127.0.0.1:%d;请把客户端连接串改到新端口。", newPort), g.win)
+		dialog.ShowInformation("已换端口", fmt.Sprintf("新端口 127.0.0.1:%d;请把客户端连接改到新端口。", newPort), g.win)
 	})
 
 	disconnect := widget.NewButton("断开此通道", func() {
@@ -123,23 +110,12 @@ func showConnStringDialog(g *gui, channelID string) {
 		widget.NewSeparator(),
 		sectionLabel("本地地址"),
 		container.NewBorder(nil, nil, nil, copyBtn(host), addrEntry),
-		muted("连接串只指向 127.0.0.1;真实 target 与 agent 地址不会下发到客户端。"),
+		muted("本地地址只指向 127.0.0.1;真实 target 与 agent 地址不会下发到客户端。"),
 		widget.NewSeparator(),
 	}
-	if isUDP {
-		rows = append(rows,
-			sectionLabel("Dig 测试"),
-			container.NewBorder(nil, nil, nil, copyBtn(dig), digEntry),
-			muted("UDP 通道无「连接串」概念,可用 dig / nc -u 等 UDP 客户端访问本地端口。"),
-		)
-	} else {
-		rows = append(rows,
-			sectionLabel("MySQL"),
-			container.NewBorder(nil, nil, nil, copyBtn(mysql), mysqlEntry),
-			sectionLabel("JDBC"),
-			container.NewBorder(nil, nil, nil, copyBtn(jdbc), jdbcEntry),
-		)
-	}
+	rows = append(rows,
+		muted("ZZ 只把本地端口转发到隧道;后端具体是什么服务由该通道自身的协议决定。"),
+	)
 	rows = append(rows,
 		widget.NewSeparator(),
 		container.NewGridWithColumns(2, testBtn, switchPort),

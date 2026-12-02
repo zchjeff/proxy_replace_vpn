@@ -21,7 +21,8 @@ ZZ_DEFAULT_SERVER ?=
 ZZ_DEFAULT_PIN ?=
 ZZ_DEFAULT_UPDATE_URL ?=
 ZZ_DEFAULT_UPDATE_GITHUB_REPO ?=
-GUI_LDFLAGS := $(LDFLAGS) -X zz/internal/gui.defaultServerAddr=$(ZZ_DEFAULT_SERVER) -X zz/internal/gui.defaultServerPin=$(ZZ_DEFAULT_PIN) -X zz/internal/gui.defaultUpdateURL=$(ZZ_DEFAULT_UPDATE_URL) -X zz/internal/gui.defaultUpdateGitHubRepo=$(ZZ_DEFAULT_UPDATE_GITHUB_REPO)
+ZZ_DEFAULT_UPDATE_MIRROR ?=
+GUI_LDFLAGS := $(LDFLAGS) -X zz/internal/gui.defaultServerAddr=$(ZZ_DEFAULT_SERVER) -X zz/internal/gui.defaultServerPin=$(ZZ_DEFAULT_PIN) -X zz/internal/gui.defaultUpdateURL=$(ZZ_DEFAULT_UPDATE_URL) -X zz/internal/gui.defaultUpdateGitHubRepo=$(ZZ_DEFAULT_UPDATE_GITHUB_REPO) -X zz/internal/gui.defaultUpdateMirror=$(ZZ_DEFAULT_UPDATE_MIRROR)
 REGISTRY ?= registry.example
 ZZ_AGENT_BASE_IMAGE ?= alpine:3.20
 AGENT_IMAGE_CTX ?= .build/agent-image
@@ -75,7 +76,7 @@ build-client:
 ifeq ($(GUI_OS),windows)
 build-gui:
 	mkdir -p dist
-	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version "$(GUI_VERSION)" -Build $(BUILD_NUMBER) -ExeOnly -Server "$(ZZ_DEFAULT_SERVER)" -Pin "$(ZZ_DEFAULT_PIN)" -UpdateUrl "$(ZZ_DEFAULT_UPDATE_URL)" -UpdateRepo "$(ZZ_DEFAULT_UPDATE_GITHUB_REPO)"
+	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version "$(GUI_VERSION)" -Build $(BUILD_NUMBER) -ExeOnly -Server "$(ZZ_DEFAULT_SERVER)" -Pin "$(ZZ_DEFAULT_PIN)" -UpdateUrl "$(ZZ_DEFAULT_UPDATE_URL)" -UpdateRepo "$(ZZ_DEFAULT_UPDATE_GITHUB_REPO)" -UpdateMirror "$(ZZ_DEFAULT_UPDATE_MIRROR)"
 else
 build-gui:
 	mkdir -p dist

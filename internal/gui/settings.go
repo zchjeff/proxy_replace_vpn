@@ -85,6 +85,9 @@ func showSettingsDialog(g *gui) {
 	updateRepo := widget.NewEntry()
 	updateRepo.SetText(cfg.UpdateGitHubRepo)
 	updateRepo.SetPlaceHolder("owner/repo(留空则用内置仓库)")
+	updateMirror := widget.NewEntry()
+	updateMirror.SetText(cfg.UpdateMirror)
+	updateMirror.SetPlaceHolder("https://ghfast.top/(拼在 GitHub 地址前,留空则不加速)")
 	updateChip := canvas.NewText("未检查", colTextMuted)
 	updateChip.TextSize = 12
 	updateChip.TextStyle = fyne.TextStyle{Bold: true}
@@ -94,16 +97,18 @@ func showSettingsDialog(g *gui) {
 		if channelSel.Selected == "测试版" {
 			ch = "beta"
 		}
-		src, err := updateSourceFromValues(updateURL.Text, updateRepo.Text)
+		src, err := updateSourceFromValues(updateURL.Text, updateRepo.Text, updateMirror.Text)
 		if err != nil {
 			dialog.ShowError(err, g.win)
 			return
 		}
 		startUpdateCheck(g, src, ch, updateChip, update)
 	})
+	// 主操作按钮:用品牌色强调,避免落在表单里被拉成一条通栏空条、看不出是个按钮。
+	update.Importance = widget.HighImportance
 	// 更新源变化即时反馈:可解析则启用按钮,否则置灰并提示未配置/格式错误。
 	refreshUpdateSource := func() {
-		if _, err := updateSourceFromValues(updateURL.Text, updateRepo.Text); err != nil {
+		if _, err := updateSourceFromValues(updateURL.Text, updateRepo.Text, updateMirror.Text); err != nil {
 			update.Disable()
 			updateChip.Text = "未配置更新源"
 			updateChip.Color = colWarning
@@ -116,6 +121,7 @@ func showSettingsDialog(g *gui) {
 	}
 	updateURL.OnChanged = func(string) { refreshUpdateSource() }
 	updateRepo.OnChanged = func(string) { refreshUpdateSource() }
+	updateMirror.OnChanged = func(string) { refreshUpdateSource() }
 	refreshUpdateSource()
 
 	reissue := widget.NewButton("重新签发", func() {
@@ -206,9 +212,11 @@ func showSettingsDialog(g *gui) {
 			widget.NewFormItem("更新通道", channelSel),
 			widget.NewFormItem("更新地址", updateURL),
 			widget.NewFormItem("GitHub 仓库", updateRepo),
+			widget.NewFormItem("下载加速源", updateMirror),
 			widget.NewFormItem("", autoUpdate),
-			widget.NewFormItem("检查更新", update),
-			widget.NewFormItem("", muted("GitHub 仓库非空时优先从该仓库 Release 取更新,否则用更新地址指向的控制台;两者都留空则用安装包内置仓库。下载后按 sha256 校验,有通道正在使用时会提示先断开再安装。")),
+			// 按钮放进 HBox 里左对齐、保持紧凑;直接作为表单值会被 Form 拉伸成通栏空条。
+			widget.NewFormItem("检查更新", container.NewHBox(update)),
+			widget.NewFormItem("", muted("GitHub 仓库非空时优先从该仓库 Release 取更新,否则用更新地址指向的控制台;两者都留空则用安装包内置仓库。下载加速源是国内加速 GitHub 安装包下载的前缀,会拼在完整 GitHub 地址之前(如 https://ghfast.top/https://github.com/...);版本清单仍直连 GitHub 校验 sha256。有通道正在使用时会提示先断开再安装。")),
 		)},
 		{"关于", mkSection("关于",
 			widget.NewFormItem("日志目录", widget.NewLabel(stateDir()+" (保留 7 天)")),
@@ -292,8 +300,13 @@ func showSettingsDialog(g *gui) {
 			dialog.ShowInformation("设置", rerr.Error(), g.win)
 			return false, false
 		}
+		mirror, merr := normalizeUpdateMirror(updateMirror.Text)
+		if merr != nil {
+			dialog.ShowInformation("设置", merr.Error(), g.win)
+			return false, false
+		}
 		updateAddr := strings.TrimSpace(updateURL.Text)
-		if _, uerr := updateSourceFromValues(updateAddr, repo); uerr != nil {
+		if _, uerr := updateSourceFromValues(updateAddr, repo, mirror); uerr != nil {
 			dialog.ShowInformation("设置", uerr.Error(), g.win)
 			return false, false
 		}
@@ -303,6 +316,7 @@ func showSettingsDialog(g *gui) {
 			RefreshSecs: int(refresh.Value), PortMin: pmin, PortMax: pmax, AltServer: strings.TrimSpace(alt.Text),
 			UpdateURL:        updateAddr,
 			UpdateGitHubRepo: repo,
+			UpdateMirror:     mirror,
 			UpdateAutoCheck:  autoUpdate.Checked,
 			EnabledChannels:  cfg.EnabledChannels, // 保留已记住的启用集合,不被设置保存覆盖
 		}
@@ -494,19 +508,38 @@ func normalizeUpdateRepo(repo string) (string, error) {
 	return owner + "/" + name, nil
 }
 
-// updateSourceFromValues 依据界面上的「更新地址 / GitHub 仓库」构造更新源:
+// normalizeUpdateMirror 校验下载加速源前缀(可选):空串原样返回;非空须为 http(s):// 地址,
+// 去掉末尾斜杠。它只用于加速安装包下载(拼在完整 GitHub 地址前),清单仍直连 GitHub 校验。
+func normalizeUpdateMirror(mirror string) (string, error) {
+	raw := strings.TrimSpace(mirror)
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("下载加速源应为 http(s):// 开头的完整地址: %q", raw)
+	}
+	return strings.TrimRight(raw, "/"), nil
+}
+
+// updateSourceFromValues 依据界面上的「更新地址 / GitHub 仓库 / 下载加速源」构造更新源:
 // 仓库非空且合法时优先 GitHub;否则用更新地址;两者都为空时回落安装包内置仓库。
-func updateSourceFromValues(urlText, repoText string) (updater.Source, error) {
+// 下载加速源仅对 GitHub 源生效(拼在安装包地址前加速),控制台源不走加速。
+func updateSourceFromValues(urlText, repoText, mirrorText string) (updater.Source, error) {
 	repo, err := normalizeUpdateRepo(repoText)
 	if err != nil {
 		return updater.Source{}, err
+	}
+	mirror, merr := normalizeUpdateMirror(mirrorText)
+	if merr != nil {
+		return updater.Source{}, merr
 	}
 	if repo == "" && strings.TrimSpace(urlText) == "" {
 		repo = strings.TrimSpace(builtinUpdateGitHubRepo)
 	}
 	if repo != "" {
 		owner, name, _ := strings.Cut(repo, "/")
-		return updater.Source{GitHub: &updater.GitHubRepo{Owner: owner, Repo: name}}, nil
+		return updater.Source{GitHub: &updater.GitHubRepo{Owner: owner, Repo: name, Mirror: mirror}}, nil
 	}
 	raw := strings.TrimSpace(urlText)
 	u, perr := url.Parse(raw)
@@ -517,9 +550,9 @@ func updateSourceFromValues(urlText, repoText string) (updater.Source, error) {
 }
 
 // parseUpdateSource 依据配置决定更新源(update_github_repo 优先,其次 update_url,
-// 都为空时回落安装包内置仓库)。
+// 都为空时回落安装包内置仓库);update_mirror 是加速前缀,仅加速 GitHub 安装包下载。
 func parseUpdateSource(cfg ClientConfig) (updater.Source, error) {
-	return updateSourceFromValues(cfg.UpdateURL, cfg.UpdateGitHubRepo)
+	return updateSourceFromValues(cfg.UpdateURL, cfg.UpdateGitHubRepo, cfg.UpdateMirror)
 }
 
 // autoCheckUpdateFn 是登录后自动检查更新的实现入口;自动化 UI 测试会替换成空实现,

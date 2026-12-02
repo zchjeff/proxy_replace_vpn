@@ -77,6 +77,10 @@ func (m *Manifest) FileFor(goos, goarch string) (File, bool) {
 type GitHubRepo struct {
 	Owner string
 	Repo  string
+	// Mirror 是安装包下载加速源前缀(如 https://ghfast.top/),下载时拼在完整 GitHub 地址
+	// 之前(如 https://ghfast.top/https://github.com/...);仅用于安装包下载,版本清单仍直连
+	// GitHub 作为 sha256 校验基准,前缀无法篡改校验依据。空表示不加速。
+	Mirror string
 	// WebBase 覆盖站点基址,默认 https://github.com;仅供测试注入。
 	WebBase string
 }
@@ -104,6 +108,16 @@ func (r *GitHubRepo) manifestURL() string {
 // fileURL 指向最新正式版里的同名资产。
 func (r *GitHubRepo) fileURL(name string) string {
 	return r.webBase() + "/" + r.Owner + "/" + r.Repo + "/releases/latest/download/" + url.PathEscape(name)
+}
+
+// mirrorFileURL 把完整安装包地址套到加速源前缀之后(如 https://ghfast.top/ + GitHub 地址);
+// 未配置加速源时返回空串。仅用于安装包下载,清单仍直连 GitHub 作为校验基准。
+func (r *GitHubRepo) mirrorFileURL(name string) string {
+	m := strings.TrimRight(strings.TrimSpace(r.Mirror), "/")
+	if m == "" {
+		return ""
+	}
+	return m + "/" + r.fileURL(name)
 }
 
 // Source 是更新源:GitHub 非空时优先走 GitHub Release,否则用 BaseURL 指向的控制台。
@@ -337,6 +351,13 @@ func DownloadSource(ctx context.Context, hc *http.Client, src Source, f File, de
 			return "", err
 		}
 		u = src.GitHub.fileURL(f.Name)
+		// 配置了加速镜像时优先经镜像下载(通常更快),失败回退直连 GitHub;
+		// 两条路径都用清单里的 sha256 逐字节校验,镜像无法篡改校验基准。
+		if mu := src.GitHub.mirrorFileURL(f.Name); mu != "" {
+			if p, err := downloadURL(ctx, hc, mu, f, destDir); err == nil {
+				return p, nil
+			}
+		}
 	} else {
 		u = joinBase(src.BaseURL, path.Join("updates/file", url.PathEscape(f.Name)))
 	}

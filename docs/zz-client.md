@@ -25,13 +25,14 @@
 - 高危通道(名称或 channel_id 含 `ssh`/`jump`)默认不自动启用。
 - 「全部启用」跳过高危通道;「全部停止」关闭全部本地监听;「立即重试」跳过重连退避。
 
-## 连接串
+## 通道详情
 
-点通道卡片「连接串」:
+点通道卡片「详情」:
 
-- 提供 mysql 命令和 JDBC URL,一键复制。
-- 「测试」只检查本地监听端口是否可连;不接触真实后端。
-- 「端口冲突?换一个」按设置里的端口范围重新分配,并提示更新连接串。
+- 显示本地映射地址 `127.0.0.1:端口` 并一键复制;不猜测后端服务,不生成 MySQL/JDBC 等
+  连接串模板(后端具体是什么服务由该通道自身协议决定)。
+- 「测试本地端口」只检查本地监听端口是否可连;不接触真实后端。
+- 「端口冲突?换一个」按设置里的端口范围重新分配,并提示把客户端连接改到新端口。
 
 ## 设置
 
@@ -56,7 +57,7 @@ make test-gui            # = go test ./internal/gui -race -count=1
 ```
 
 覆盖 C1–C8:登录校验(缺字段/坏指纹/登录失败)、主窗口状态条与通道卡(分组/搜索/启停)、
-连接串(本地端口真连测试、不泄露后端)、设置(端口范围校验、保存生效、重签)、
+连接详情(本地端口真连测试、不生成连接串模板、不泄露后端)、设置(端口范围校验、保存生效、重签)、
 诊断(时间线/导出)、强制下线(停监听并回登录页)、托盘三态图标。CI 在 macOS 与
 Windows 的 GUI job 里各跑一次;无头 Linux 上 Fyne 原生构建依赖 X11/GL,不作为门槛。
 
@@ -71,15 +72,23 @@ Windows 的 GUI job 里各跑一次;无头 Linux 上 Fyne 原生构建依赖 X11
   `https://github.com/<owner>/<repo>/releases/latest/download/latest.json`,安装包取
   `.../releases/latest/download/<名字>`。非空时优先于 `update_url`,且只支持正式版(忽略 beta 通道)。
   要求该 Release 里已上传 `latest.json` 与各平台安装包(发布流水线已生成)。
+- 可配置 `update_mirror: <前缀>`(见 `ClientConfig.UpdateMirror`)给 GitHub 安装包下载加速。
+  它是一个**加速前缀**(类似 ghfast.top),拼在完整 GitHub 下载地址前面,而不是替换域名的镜像站:
+  例如前缀 `https://ghfast.top/` 时,安装包地址变成
+  `https://ghfast.top/https://github.com/<owner>/<repo>/releases/latest/download/<name>`。
+  加速**只作用于安装包大文件下载,且失败自动回退直连**;`latest.json` 清单始终直连 GitHub 获取,
+  两条下载路径都按清单里的 `sha256` 校验,前缀无法篡改校验基准。打包可用
+  `make build-gui ZZ_DEFAULT_UPDATE_MIRROR=https://ghfast.top/` 预置默认值(员工可在设置里改或清空)。
 - `update_url` 与 `update_github_repo` 都为空时,回落到源码内 `builtinUpdateGitHubRepo`
   (默认 `zchjeff/proxy_replace_vpn`),因此不带参数打包也开箱可检查更新;私有化部署可用
   `-ldflags -X zz/internal/gui.builtinUpdateGitHubRepo=<owner/repo>` 覆盖,置空则关闭兜底。
-- 「设置 → 软件更新」可直接编辑「更新地址 / GitHub 仓库」,保存后写入 `client.yaml`;
+- 「设置 → 软件更新」可直接编辑「更新地址 / GitHub 仓库 / 下载加速源」,保存后写入 `client.yaml`;
   「自动检查更新」(默认开)控制登录后是否静默检查一次。未配置更新源时「检查更新」置灰并提示。
 - 「设置 → 软件更新」:选择稳定版/测试版,点「检查更新」。客户端向
   `<update_url>/updates/latest.json?channel=stable|beta` 取清单,按当前 `GOOS/GOARCH` 选包,
   版本比当前新才提示。
-- 确认更新后,下载 `<update_url>/updates/file/<name>` 到临时目录,按清单里的 `sha256`(和 size)
+- 确认更新后,下载安装包(控制台源 `<update_url>/updates/file/<name>`;GitHub 源经下载加速源前缀优先、
+  失败回退直连,见上文 `update_mirror`)到临时目录,按清单里的 `sha256`(和 size)
   校验通过才调用系统安装器(`open` / `start` / `xdg-open`)。有通道正在监听时先提示停止再装。
 - 二进制走服务端公开只读端点,不需要登录;`latest.json` 由发布流水线生成,随安装包一起发布。
 - 平台均未签名/公证:Windows 走 `setup.exe` 覆盖安装、macOS 走 `.pkg` 覆盖安装,均由用户在系统

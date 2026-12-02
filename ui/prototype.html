@@ -278,7 +278,7 @@
     <h5>ZZ 员工客户端（桌面）</h5>
     <button data-go="c-login" data-f="client">C1 登录 / 首次签发证书</button>
     <button data-go="c-main" data-f="client">C2 主窗口 · 通道列表</button>
-    <button data-go="c-detail" data-f="client">C3 连接串与测试</button>
+    <button data-go="c-detail" data-f="client">C3 通道详情与测试</button>
     <button data-go="c-retry" data-f="client">C4 断链重连中</button>
     <button data-go="c-tray" data-f="client">C5 托盘菜单</button>
     <button data-go="c-settings" data-f="client">C6 设置 / 设备与安全</button>
@@ -438,7 +438,7 @@
       </ol>
       <h3>需要你拍板</h3>
       <ul>
-        <li class="q">是否需要「复制连接串」快捷操作？我倾向放在详情页而不是列表，防止随手贴错库。</li>
+        <li class="q">是否需要「复制本地地址」快捷操作？我倾向放在详情页而不是列表，防止随手贴错库。</li>
       </ul>
     </div>
   </article>
@@ -940,9 +940,9 @@
     </div>
   </article>
 
-  <!-- ================= C3 连接串弹层 ================= -->
+  <!-- ================= C3 通道详情弹层 ================= -->
   <article class="screen" id="c-detail" data-f="client">
-    <div class="scr-head"><span class="scr-no">C3</span><h2>通道详情 · 连接串</h2><span class="scr-tag">点通道名打开</span></div>
+    <div class="scr-head"><span class="scr-no">C3</span><h2>通道详情</h2><span class="scr-tag">点通道名打开</span></div>
     <div class="win" style="max-width:820px;margin:0 auto">
       <div class="ovl">
         <div class="bg">
@@ -954,10 +954,10 @@
           <div class="mb">
             <div style="font-size:11.5px;color:#6b7280;margin-bottom:6px">本地映射（只在本机有效）</div>
             <div class="cmd">127.0.0.1:13306　→　a-prod-mysql-ro（A 云）<div style="font-size:10.5px;color:#9aa1ab;margin-top:3px">agent 地址与后端 target 不对客户端展示：员工只需要“本地端口 + 通道名 + 所属云”</div></div>
-            <div style="font-size:11.5px;color:#6b7280;margin:10px 0 6px">连接命令</div>
-            <div class="cmd">mysql -h 127.0.0.1 -P 13306 -u zhangchanghong -p</div>
-            <div class="cmd" style="margin-top:5px">jdbc:mysql://127.0.0.1:13306/db?sslMode=REQUIRED</div>
-            <div class="tb" style="margin:8px 0 0"><button class="btn sm pri">复制命令</button><button class="btn sm">测试连接</button><span class="st ok" style="align-self:center">握手成功 · 12ms</span></div>
+            <div style="font-size:11.5px;color:#6b7280;margin:10px 0 6px">本地端口</div>
+            <div class="cmd">127.0.0.1:13306</div>
+            <div style="font-size:10.5px;color:#9aa1ab;margin-top:6px">不猜测后端服务、不生成 MySQL/JDBC 连接串模板；后端具体是什么，由该通道自身协议决定。</div>
+            <div class="tb" style="margin:8px 0 0"><button class="btn sm pri">复制地址</button><button class="btn sm">测试本地端口</button><span class="st ok" style="align-self:center">本地监听可连 · 12ms</span></div>
             <div class="alert warn" style="margin:12px 0 0"><div><b>本地端口 13306 已被占用</b><br>（另一个实例/本地 MySQL 占着）<br><a style="display:inline-block;margin-top:4px">改用 13310 并重开监听</a> · 只影响本机，不影响服务端</div></div>
             <div style="font-size:11.5px;color:#6b7280;margin:12px 0 6px">当前业务连接 3</div>
             <table class="tbl">
@@ -972,10 +972,10 @@
     <div class="notes">
       <h3>交互说明</h3>
       <ol>
-        <li>连接串<b>默认只展示 127.0.0.1 形态</b>，不要把 A_IP 当成推荐值——一旦员工开始直连公网 IP，整个准入设计就白做了。</li>
+        <li>详情<b>只展示 127.0.0.1 形态</b>，不要把 A_IP 当成推荐值——一旦员工开始直连公网 IP，整个准入设计就白做了。</li>
         <li>端口冲突用“一键换端口重开监听”，不要退回设置页手动改。</li>
-        <li>“测试连接”是客户端自己做 TCP 握手 + 协议探测，失败提示区分：本地未监听 / 隧道断 / 后端拒绝 / 鉴权失败。</li>
-        <li>UDP 通道不展示 mysql / jdbc 示例，改用该协议自己的命令（如 <code>dig @127.0.0.1 -p 15353</code>），并在页内注明“抛包不重传”。</li>
+        <li>“测试本地端口”只验证本地监听是否可连，不去猜后端协议、不生成 MySQL/JDBC 等连接串模板；后端是什么服务由通道自身协议决定。</li>
+        <li>不提供 mysql / jdbc / dig 之类预置命令——后端服务不确定，写死模板反而会造成误会。</li>
       </ol>
       <h3>已定</h3>
       <ul><li>客户端<b>不展示</b>后端 target 与 agent 地址：只给“本地端口 + 通道名 + 所属云”，排障信息全在 C7 诊断包与服务端 S5。</li></ul>

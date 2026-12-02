@@ -30,6 +30,10 @@ type ClientConfig struct {
 	// UpdateGitHubRepo 是 GitHub 仓库(owner/repo)。非空时优先直接从 GitHub Release
 	// 最新正式版取更新(覆盖 UpdateURL);为空则走 UpdateURL 指向的控制台。
 	UpdateGitHubRepo string `yaml:"update_github_repo"`
+	// UpdateMirror 是 GitHub Release 安装包的下载加速源前缀(如 https://ghfast.top/),
+	// 下载时拼在完整 GitHub 地址之前(如 https://ghfast.top/https://github.com/...)。
+	// 仅用于加速安装包下载;版本清单始终直连 GitHub 获取,校验 sha256 来自该清单。为空不加速。
+	UpdateMirror string `yaml:"update_mirror"`
 	// UpdateAutoCheck 表示登录后自动静默检查一次更新(有新版才弹提示)。默认开启。
 	UpdateAutoCheck bool `yaml:"update_auto_check"`
 	// EnabledChannels 记住上次启用的通道(通道 ID),下次启动据此恢复本地监听;
@@ -65,6 +69,9 @@ func defaultConfig() ClientConfig {
 	}
 	if defaultUpdateGitHubRepo != "" {
 		c.UpdateGitHubRepo = defaultUpdateGitHubRepo
+	}
+	if defaultUpdateMirror != "" {
+		c.UpdateMirror = defaultUpdateMirror
 	}
 	return c
 }
@@ -156,6 +163,9 @@ func loadClientConfig() ClientConfig {
 	}
 	if strings.TrimSpace(c.UpdateGitHubRepo) == "" && defaultUpdateGitHubRepo != "" {
 		c.UpdateGitHubRepo = defaultUpdateGitHubRepo
+	}
+	if strings.TrimSpace(c.UpdateMirror) == "" && defaultUpdateMirror != "" {
+		c.UpdateMirror = defaultUpdateMirror
 	}
 	// 最后兜底:包内未预置更新源、也没有用户配置时,回落到内置 GitHub 仓库,
 	// 保证开箱即可检查更新(见 defaults.go)。

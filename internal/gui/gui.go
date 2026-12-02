@@ -1,6 +1,6 @@
 //go:build cgo
 
-// Package gui 是员工客户端桌面端(Fyne)。C1–C8:登录、主窗口、连接串、
+// Package gui 是员工客户端桌面端(Fyne)。C1–C8:登录、主窗口、通道详情、
 // 断线重连、托盘、设置、本地诊断、权限吊销。
 package gui
 
@@ -752,11 +752,11 @@ func (g *gui) newCard(v proto.ChannelView) *cardView {
 	status := canvas.NewText("已停止", colFaint)
 	status.TextSize = 11
 	copyBtn := newLinkButton("复制", theme.ContentCopyIcon(), func() { g.copyPort(v.ChannelID) })
-	open := newLinkButton("连接串", theme.ListIcon(), func() { g.showConnString(v.ChannelID) })
+	detail := newLinkButton("详情", theme.InfoIcon(), func() { g.showConnString(v.ChannelID) })
 	// 状态词并入 meta(如「TCP · 监听中 · 3 会话」)并按状态着色,避免第二行重复出现两次状态。
 	line2 := container.NewBorder(nil, nil,
 		container.NewHBox(addr, hSpace(12), stateDot, hSpace(6), meta),
-		container.NewHBox(copyBtn, open), nil)
+		container.NewHBox(copyBtn, detail), nil)
 
 	body := container.New(layout.NewCustomPaddedVBoxLayout(2), titleLine, line2)
 	inner := container.New(layout.NewCustomPaddedLayout(5, 5, 12, 12), body)
@@ -1005,7 +1005,7 @@ func humanErr(err error) string {
 	hint := map[string]string{
 		"E1001": "连不上服务器:请确认已连公司内网/VPN,并核对服务器地址与指纹。",
 		"E1003": "账号或密码不对,或尝试过于频繁被临时锁定;请稍后再试或联系管理员。",
-		"E2002": "本机端口被占用:可在「连接串」里点「端口冲突?换一个」自动顺延。",
+		"E2002": "本机端口被占用:可在「详情」里点「端口冲突?换一个」自动顺延。",
 		"E2010": "云端 agent 暂无可用配置:等控制台重新下发后再试。",
 		"E2011": "通道目标超出白名单被 agent 拒绝:请联系管理员调整 allowed/cap。",
 		"E3001": "连不上云端 agent:请稍后重试,或在控制台查看隧道状态。",

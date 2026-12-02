@@ -1,7 +1,7 @@
 //go:build cgo
 
 // GUI 自动化 UI 测试:用 Fyne 自带的 test driver 在内存里真实构建 C1–C8
-// 界面(离屏、不需要显示器),用假客户端内核驱动登录、通道卡、连接串、
+// 界面(离屏、不需要显示器),用假客户端内核驱动登录、通道卡、通道详情、
 // 设置、诊断与强制下线流程。生产实现仍走 clientcore,测试不碰网络。
 package gui
 
@@ -888,7 +888,7 @@ func TestUIEnableAllStopsEverything(t *testing.T) {
 	}
 }
 
-// ---- C3 连接串 ----
+// ---- C3 通道详情 ----
 
 func TestUIConnStringDialog(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -909,20 +909,18 @@ func TestUIConnStringDialog(t *testing.T) {
 	g.showConnString("ch-a-01")
 	top := topOverlay(g)
 	if top == nil {
-		t.Fatal("连接串对话框未打开")
+		t.Fatal("通道详情对话框未打开")
 	}
 	local := fmt.Sprintf("127.0.0.1:%d", port)
 	if !containsText(top, local) {
-		t.Fatalf("连接串缺少本地地址 %s: %v", local, allTexts(top))
+		t.Fatalf("通道详情缺少本地地址 %s: %v", local, allTexts(top))
 	}
-	if !containsText(top, "mysql -h 127.0.0.1 -P "+fmt.Sprint(port)) {
-		t.Fatalf("缺少 MySQL 连接串: %v", allTexts(top))
-	}
-	if !containsText(top, fmt.Sprintf("jdbc:mysql://127.0.0.1:%d/", port)) {
-		t.Fatalf("缺少 JDBC 连接串: %v", allTexts(top))
+	// 不再猜测后端服务:详情里不生成 MySQL/JDBC 等连接串模板。
+	if containsText(top, "jdbc:mysql://") || containsText(top, "mysql -h") {
+		t.Fatalf("通道详情不应再生成 MySQL/JDBC 连接串: %v", allTexts(top))
 	}
 	if containsText(top, "3306") {
-		t.Fatal("连接串不得暴露真实后端端口")
+		t.Fatal("通道详情不得暴露真实后端端口")
 	}
 
 	// 「测试本地端口」真连一次本机监听 → 通过
@@ -1281,25 +1279,32 @@ func TestUIConfigStateDirOverride(t *testing.T) {
 	}
 }
 
-// TestUpdateSourceResolution 覆盖更新源解析:仓库优先、地址回退、内置兜底与格式校验。
+// TestUpdateSourceResolution 覆盖更新源解析:仓库优先、地址回退、内置兜底与格式校验,以及下载加速源透传。
 func TestUpdateSourceResolution(t *testing.T) {
-	src, err := updateSourceFromValues("https://console.example.com", "o/r")
+	src, err := updateSourceFromValues("https://console.example.com", "o/r", "")
 	if err != nil || src.GitHub == nil || src.GitHub.Owner != "o" || src.GitHub.Repo != "r" {
 		t.Fatalf("仓库优先解析失败: src=%+v err=%v", src, err)
 	}
-	src, err = updateSourceFromValues("https://console.example.com/", "")
+	src, err = updateSourceFromValues("https://console.example.com/", "", "")
 	if err != nil || src.GitHub != nil || src.BaseURL != "https://console.example.com" {
 		t.Fatalf("地址解析失败: src=%+v err=%v", src, err)
 	}
-	if _, err := updateSourceFromValues("", "bad"); err == nil {
+	if _, err := updateSourceFromValues("", "bad", ""); err == nil {
 		t.Fatal("非法仓库格式应报错")
 	}
-	if _, err := updateSourceFromValues("ftp://x", ""); err == nil {
+	if _, err := updateSourceFromValues("ftp://x", "", ""); err == nil {
 		t.Fatal("非 http(s) 地址应报错")
 	}
-	src, err = updateSourceFromValues("", "")
+	if _, err := updateSourceFromValues("", "o/r", "ftp://mirror"); err == nil {
+		t.Fatal("非 http(s) 下载加速源应报错")
+	}
+	src, err = updateSourceFromValues("", "", "")
 	if err != nil || src.GitHub == nil {
 		t.Fatalf("空配置应回落到内置仓库: src=%+v err=%v", src, err)
+	}
+	src, err = updateSourceFromValues("", "o/r", "https://ghfast.top/")
+	if err != nil || src.GitHub == nil || src.GitHub.Mirror != "https://ghfast.top" {
+		t.Fatalf("下载加速源应透传并去尾斜杠: src=%+v err=%v", src, err)
 	}
 }
 

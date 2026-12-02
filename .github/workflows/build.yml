@@ -78,9 +78,12 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}
           ZZ_DEFAULT_UPDATE_URL: ${{ vars.ZZ_UPDATE_URL }}
           ZZ_DEFAULT_UPDATE_GITHUB_REPO: ${{ vars.ZZ_UPDATE_GITHUB_REPO }}
+          # 下载加速源前缀：仓库变量 ZZ_UPDATE_MIRROR 可覆盖，未设置时内置 ghfast.top。
+          ZZ_DEFAULT_UPDATE_MIRROR: ${{ vars.ZZ_UPDATE_MIRROR || 'https://ghfast.top/' }}
         run: |
           make build-gui GUI_OS=darwin GUI_VERSION="$VERSION" VERSION="$VERSION" BUILD_NUMBER="$BUILD_NUMBER" \
-            ZZ_DEFAULT_UPDATE_URL="$ZZ_DEFAULT_UPDATE_URL" ZZ_DEFAULT_UPDATE_GITHUB_REPO="$ZZ_DEFAULT_UPDATE_GITHUB_REPO"
+            ZZ_DEFAULT_UPDATE_URL="$ZZ_DEFAULT_UPDATE_URL" ZZ_DEFAULT_UPDATE_GITHUB_REPO="$ZZ_DEFAULT_UPDATE_GITHUB_REPO" \
+            ZZ_DEFAULT_UPDATE_MIRROR="$ZZ_DEFAULT_UPDATE_MIRROR"
           sh scripts/packaging/macos/build-dmg.sh "$VERSION" "${{ matrix.arch }}"
           ./dist/zz.app/Contents/MacOS/zz-gui --version
       - uses: actions/upload-artifact@v4
@@ -129,7 +132,7 @@ jobs:
       - name: 构建 Windows GUI 与安装包
         shell: pwsh
         run: |
-          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version "${{ steps.ver.outputs.version }}" -Build ${{ github.run_number }} -UpdateUrl "${{ vars.ZZ_UPDATE_URL }}" -UpdateRepo "${{ vars.ZZ_UPDATE_GITHUB_REPO }}"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/packaging/windows/build.ps1 -Version "${{ steps.ver.outputs.version }}" -Build ${{ github.run_number }} -UpdateUrl "${{ vars.ZZ_UPDATE_URL }}" -UpdateRepo "${{ vars.ZZ_UPDATE_GITHUB_REPO }}" -UpdateMirror "${{ vars.ZZ_UPDATE_MIRROR || 'https://ghfast.top/' }}"
       - name: 可选 Authenticode 签名
         if: ${{ env.WINDOWS_CERT_PFX_BASE64 != '' }}
         shell: pwsh
