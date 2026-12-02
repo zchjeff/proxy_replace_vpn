@@ -33,15 +33,16 @@ jobs:
       - run: CGO_ENABLED=0 go vet ./...
 
   # macOS 员工端：.app 打包成 DMG + PKG（Fyne 依赖 OpenGL，不做交叉编译）。
-  # 分别在 Apple Silicon(macos-14/arm64) 与 Intel(macos-15-intel/amd64) 原生构建，
+  # 分别在 Apple Silicon(macos-15/arm64) 与 Intel(macos-15-intel/amd64) 原生构建，
   # 产物文件名带架构，latest.json 用精确平台键 darwin/arm64、darwin/amd64，
-  # 避免 Intel 机器拿到 arm64 包。（旧 macos-13 已于 2025-12 退役。）
+  # 避免 Intel 机器拿到 arm64 包。（旧 macos-13 已于 2025-12 退役；
+  # 旧 macos-14 镜像已于 2026-11-02 退役，arm64 改用 macos-15。）
   gui-macos:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14        # Apple Silicon
+          - runner: macos-15        # Apple Silicon
             arch: arm64
           - runner: macos-15-intel  # Intel(x86_64)
             arch: amd64

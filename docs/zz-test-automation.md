@@ -235,7 +235,7 @@ macOS 由 `scripts/packaging/macos/build-dmg.sh <版本> <架构>` 生成 DMG（
 ## 6. CI 接入
 
 - `test` job：`CGO_ENABLED=0 go test ./...` + `go vet`（只测无 GUI 内核，不产出 zz/agent 二进制）。
-- `gui-macos`：矩阵 job，Apple Silicon（`macos-14`/arm64）与 Intel（`macos-15-intel`/amd64）各原生构建一次；每次 `go test ./internal/gui -race`；`make build-gui GUI_OS=darwin` + `build-dmg.sh <版本> <架构>`；按 `zz-gui-macos-<arch>` 上传 `.dmg`/`.pkg`。
+- `gui-macos`：矩阵 job，Apple Silicon（`macos-15`/arm64）与 Intel（`macos-15-intel`/amd64）各原生构建一次；每次 `go test ./internal/gui -race`；`make build-gui GUI_OS=darwin` + `build-dmg.sh <版本> <架构>`；按 `zz-gui-macos-<arch>` 上传 `.dmg`/`.pkg`。
 - ~~`gui-linux`~~：已移除（Linux 打包在 GitHub runner 上不稳定）。如确需 Linux 包，用 `make package-linux` 在 Linux 原生环境自行构建。
 - `gui-windows`：运行 GUI 测试；安装 MinGW 与 Inno Setup 6；用 `pwsh` 执行 `build.ps1` 产出 setup/exe（脚本以 UTF-8 BOM 保存，避免 Windows PowerShell 5.1 按 GBK 读取中文导致语法错乱）；有签名 secrets 时执行 Authenticode；静默安装两次（覆盖）→ `--version` → 静默卸载并检查残留；上传两者。
 - **版本与发布**：版本唯一来源是 git 标签 `vX.Y.Z`。push/PR 不触发本流水线；在 GitHub「Create a new release」发布该标签的 Release（`release: published`）或手动 `workflow_dispatch` 时触发。发布 Release 后 `release` job 汇总 macOS/Windows 产物并生成 `SHA256SUMS` 附加到该 Release（发布入口是 Release 页面，而非 `git push` 标签）；手动构建用 `0.0.<run_number>` 占位、不发布。zz 服务端与 agent 不在本流水线构建/发布。
