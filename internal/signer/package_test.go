@@ -127,6 +127,55 @@ func TestBuildAgentPackageSourceMode(t *testing.T) {
 	if manifest["mode"] != "source" || manifest["version"] != "v1.2.3" {
 		t.Fatalf("manifest 形态不符: %v", manifest)
 	}
+	// 未指定 ListenPort 时保持默认 443(policy / compose / manifest 三处一致)。
+	if pkg.ListenAddr != "0.0.0.0:443" {
+		t.Fatalf("默认监听地址应为 0.0.0.0:443, got %q", pkg.ListenAddr)
+	}
+	if !strings.Contains(files["zz-agent-a/etc/zz/policy.yaml"], `listen: "0.0.0.0:443"`) {
+		t.Fatal("policy.yaml 默认 listen 应为 0.0.0.0:443")
+	}
+	if !strings.Contains(compose, "安全组放行 443") {
+		t.Fatal("compose 注释应提示默认端口 443")
+	}
+	if manifest["listen"] != "0.0.0.0:443" {
+		t.Fatalf("manifest listen 应为 0.0.0.0:443, got %v", manifest["listen"])
+	}
+}
+
+// endpoint 端口非 443 时,物料 policy/compose/manifest 必须同步,否则
+// agent 听 443 而 ZZ 拨 4096,隧道永远连不上。
+func TestBuildAgentPackageListenPort(t *testing.T) {
+	dir := t.TempDir()
+	sg, err := Init(filepath.Join(dir, "keys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := sg.BuildAgentPackage(filepath.Join(dir, "out"), AgentPackageOptions{
+		CloudID:    "b",
+		CapCIDRs:   []string{"10.0.0.0/8"},
+		Tag:        "v9.9.9",
+		ListenPort: 4096,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pkg.ListenAddr != "0.0.0.0:4096" {
+		t.Fatalf("ListenAddr 应为 0.0.0.0:4096, got %q", pkg.ListenAddr)
+	}
+	files := archiveFiles(t, pkg.ArchivePath)
+	if !strings.Contains(files["zz-agent-b/etc/zz/policy.yaml"], `listen: "0.0.0.0:4096"`) {
+		t.Fatalf("policy.yaml 未写 endpoint 端口:\n%s", files["zz-agent-b/etc/zz/policy.yaml"])
+	}
+	if !strings.Contains(files["zz-agent-b/compose.yaml"], "安全组放行 4096") {
+		t.Fatalf("compose 注释未同步端口:\n%s", files["zz-agent-b/compose.yaml"])
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal([]byte(files["zz-agent-b/manifest.json"]), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest["listen"] != "0.0.0.0:4096" {
+		t.Fatalf("manifest listen 应为 0.0.0.0:4096, got %v", manifest["listen"])
+	}
 }
 
 // 源码归档含路径穿越时整包拒绝。

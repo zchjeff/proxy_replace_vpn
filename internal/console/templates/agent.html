@@ -57,7 +57,7 @@
           <div class="field"><label>显示名(登记时定)</label><input type="text" value="{{.Cloud.Display}}" disabled></div>
           <div class="field"><label>阿里云账号(可选,用于对账)</label><input type="text" name="account" value="{{.Cloud.Account}}" placeholder="账号 / 别名"></div>
         </div>
-        <div class="field"><label>agent endpoint(公网 IP:port)</label><input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443"></div>
+        <div class="field"><label>agent endpoint(公网 IP:port;agent 监听同一端口)</label><input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443"></div>
         <div class="field"><label>cap(VPC 网段;allowed 只能是它的子集)</label><input type="text" name="cap" value="{{join .Cap ", "}}" placeholder="如 172.31.11.0/24, 逗号分隔"></div>
         <button class="btn" type="submit">保存元数据</button>
       </form>
@@ -201,13 +201,13 @@
       </div>
       <form method="post" action="/agent/{{.Cloud.ID}}/package">
         {{if .AgentBuild}}<div class="field"><label>版本号(写入二进制;升级填新版本)</label><input type="text" name="tag" value="{{.AgentVersion}}" placeholder="{{.AgentVersion}}"></div>{{else}}<div class="field"><label>镜像 tag(默认 = 当前 agent 版本;升级填新 tag)</label><input type="text" name="tag" value="{{.AgentVersion}}" placeholder="{{.AgentVersion}}"></div>{{end}}
-        <div class="field"><label>endpoint(ZZ 拨号用公网 IP:port)</label>
+        <div class="field"><label>endpoint(ZZ 拨号用公网 IP:port;agent 监听同一端口)</label>
           <div class="row"><input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443" required style="flex:1"><button class="btn" type="submit" formaction="/agent/{{.Cloud.ID}}/probe">探测可达</button></div>
         </div>
         <div class="field"><label>接收人(留痕用)</label><input type="text" name="recipient" placeholder="如 ops-liu"></div>
         <button class="btn primary" type="submit">生成安装物料</button>
       </form>
-      <p class="footer">白名单不在出物料表单里:在「白名单」tab 维护(唯一编辑处),agent 上线后由 ZZ 推送签名配置下发。装机前置(仅首次):目标机已装 Docker + compose 插件;{{if .AgentBuild}}首次构建需拉 golang/alpine 基础镜像(内网可用 <span class="mono">--build-arg ZZ_AGENT_GO_IMAGE=...</span> 指定);{{else}}<span class="mono">docker login</span> 镜像仓库一次;{{end}}安全组放行 443/tcp+udp。</p>
+      <p class="footer">白名单不在出物料表单里:在「白名单」tab 维护(唯一编辑处),agent 上线后由 ZZ 推送签名配置下发。装机前置(仅首次):目标机已装 Docker + compose 插件;{{if .AgentBuild}}首次构建需拉 golang/alpine 基础镜像(内网可用 <span class="mono">--build-arg ZZ_AGENT_GO_IMAGE=...</span> 指定);{{else}}<span class="mono">docker login</span> 镜像仓库一次;{{end}}安全组放行 {{.AgentPort}}/tcp+udp(agent 监听端口,与 endpoint 一致)。</p>
 
       {{if .Pkg}}
       <div class="notice">
@@ -221,6 +221,7 @@
       <div class="kv">
         <div class="k">agent_id</div><div class="mono">{{.Pkg.AgentID}}</div>
         <div class="k">证书指纹</div><div class="mono" style="word-break:break-all">{{.Pkg.Fingerprint}}</div>
+        <div class="k">监听</div><div class="mono">{{.Pkg.Listen}}(tcp+udp;与 endpoint 端口一致)</div>
         <div class="k">manifest sha256</div><div class="mono" style="word-break:break-all">{{.Pkg.Manifest}}</div>
         <div class="k">过期</div><div>{{.Pkg.Expires}}</div>
       </div>

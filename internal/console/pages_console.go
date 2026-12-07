@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -114,7 +115,7 @@ func (c *Console) pageDashboard(w http.ResponseWriter, r *http.Request, user str
 		{Label: "今日告警", Value: fmt.Sprintf("%d", alertsToday), Sub: fmt.Sprintf("未处理 %d", len(openAlerts)), Tone: alertTone(len(openAlerts)), Href: "/conns?tab=alerts"},
 	}
 	four := []struct{ Layer, Detail, State string }{
-		{"① 安全组入向", "仅 ZZ 出口 IP → 443;不开放 22/管理端口", "ok"},
+		{"① 安全组入向", "仅 ZZ 出口 IP → agent 监听端口(与 endpoint 一致,默认 443);不开放 22/管理端口", "ok"},
 		{"② 隧道指纹", "ZZ ↔ agent 双向证书 pin;单活,错指纹握手即拒", "ok"},
 		{"③ agent 目标白名单", "allowed_cidrs / allowed_ports ⊆ 本机 cap;目标逐通道校验", "ok"},
 		{"④ 安全组出向", "仅后端 IP:端口;新后端需逐条放行", "ok"},
@@ -1331,14 +1332,17 @@ func (c *Console) renderCloudWizard(w http.ResponseWriter, r *http.Request, user
 	pol, _ := c.st.GetCloudPolicy(ctx, cloudID)
 	var caps []string
 	agentID, image := "", c.agentImage
+	agentPort := "443"
 	if cloud != nil {
 		caps = cloud.CapCIDRs
 		agentID = cloudAgentID(cloudID)
+		agentPort = endpointPort(cloud.Endpoint)
 	}
 	var pkg *packageResult
 	if tok := formValue(r, "token"); tok != "" && cloud != nil {
 		pkg = &packageResult{Token: tok, Archive: formValue(r, "archive"),
-			Manifest: formValue(r, "manifest"), Link: "/package/" + tok, Expires: "24 小时"}
+			Manifest: formValue(r, "manifest"), Link: "/package/" + tok, Expires: "24 小时",
+			Listen: "0.0.0.0:" + agentPort}
 		if agent != nil {
 			pkg.AgentID = cloudAgentID(cloudID)
 			pkg.Fingerprint = agent.CertFP
@@ -1349,6 +1353,7 @@ func (c *Console) renderCloudWizard(w http.ResponseWriter, r *http.Request, user
 		"Stats": statsOf(agent), "Policy": pol, "Cap": caps, "Pkg": pkg,
 		"Step": step, "AgentID": agentID, "AgentVersion": buildinfo.Version,
 		"Image": image, "Errors": map[string]string{}, "AgentBuild": c.agentBuild,
+		"AgentPort": agentPort,
 	}
 	for k, v := range extra {
 		data[k] = v
@@ -1446,9 +1451,15 @@ func (c *Console) doWizardNetwork(w http.ResponseWriter, r *http.Request, user s
 		return
 	}
 	if endpoint != "" {
-		if host, port, err := net.SplitHostPort(endpoint); err != nil || host == "" || port == "0" {
+		if host, _, err := net.SplitHostPort(endpoint); err != nil || host == "" {
 			c.renderCloudWizard(w, r, user, id, 2, map[string]any{
 				"Errors": map[string]string{"endpoint": "endpoint 格式应为 公网IP:端口"},
+			})
+			return
+		}
+		if _, ok := parseEndpointPort(endpoint); !ok {
+			c.renderCloudWizard(w, r, user, id, 2, map[string]any{
+				"Errors": map[string]string{"endpoint": "endpoint 端口应为 1-65535"},
 			})
 			return
 		}
@@ -1722,7 +1733,29 @@ func (c *Console) doCloudTest(w http.ResponseWriter, r *http.Request, user strin
 type packageResult struct {
 	Token, Archive, Manifest, Link string
 	AgentID, Fingerprint           string
+	Listen                         string // agent 监听地址(0.0.0.0:<port>)
 	Expires                        string
+}
+
+// parseEndpointPort 解析 endpoint 的端口;非法或 0 返回 ok=false。
+func parseEndpointPort(endpoint string) (uint16, bool) {
+	_, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		return 0, false
+	}
+	return uint16(n), true
+}
+
+// endpointPort 返回页面应显示的 agent 监听端口:与 endpoint 一致,缺省 443。
+func endpointPort(endpoint string) string {
+	if p, ok := parseEndpointPort(endpoint); ok {
+		return strconv.Itoa(int(p))
+	}
+	return "443"
 }
 
 // agentChannelRow 云详情页内嵌的该云通道行(白名单影响面 / 命名与清理阻断项)。
@@ -1808,9 +1841,11 @@ func (c *Console) renderAgentPage(w http.ResponseWriter, r *http.Request, user, 
 		}
 	}
 	var pkg *packageResult
+	agentPort := endpointPort(cloud.Endpoint)
 	if tok := formValue(r, "token"); tok != "" {
 		pkg = &packageResult{Token: tok, Archive: formValue(r, "archive"),
-			Manifest: formValue(r, "manifest"), Link: "/package/" + tok, Expires: "24 小时"}
+			Manifest: formValue(r, "manifest"), Link: "/package/" + tok, Expires: "24 小时",
+			Listen: "0.0.0.0:" + agentPort}
 		if agent != nil {
 			pkg.AgentID = cloudAgentID(cloudID)
 			pkg.Fingerprint = agent.CertFP
@@ -1835,6 +1870,7 @@ func (c *Console) renderAgentPage(w http.ResponseWriter, r *http.Request, user, 
 		"AgentID": cloudAgentID(cloudID), "AgentVersion": buildinfo.Version,
 		"Image":        c.agentImage,
 		"AgentBuild":   c.agentBuild,
+		"AgentPort":    agentPort,
 		"Tab":          tabOf(r, "overview"),
 		"ChChannels":   chRows,
 		"ConfirmEmpty": formValue(r, "confirm_empty") != "",

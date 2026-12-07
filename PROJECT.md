@@ -22,7 +22,7 @@
 | 云（A / B / …） | 每朵云一个固定公网 IP；A、B 同 region，但属不同阿里云账号、不同 VPC；后续可能新增 C |
 | 云之间 | 不做任何网络互联，ZZ 分别与每朵云建隧道 |
 | 部署形态 | 所有云同构：同一套 agent、同一套配置模板 |
-| 入向端口 | 每朵云**只开一个入向端口（443，UDP+TCP 同端口双栈）**，可换成任意端口 |
+| 入向端口 | 每朵云**只开一个入向端口（默认 443，UDP+TCP 同端口双栈）**；出物料时按 endpoint 端口生成，监听口与 endpoint 必须一致 |
 | 云数量 | **可变**：新增云 = 云登记表加一行 + 生成一份安装包，ZZ 与客户端都不改代码 |
 | 在线规模 | 20-30 人 |
 | 通道范围 | 不只数据库，任意 TCP / UDP 端口服务 |
@@ -81,7 +81,7 @@ zz client / zz server / zz agent 是同一套代码的三种角色，便于统�
 | 约束 | 时间段 / 最大并发 / 带宽 | 用于收缩暴露面 |
 | 状态 | 正常 / 停用 / 下发中 / 漂移 | 停用＝保留配置但不下发、拒新连接；漂移＝agent 实际配置与通道表不一致 |
 
-**通道身份 = `channel_id`，不是端口。** A 侧只有一个 443，端口不再区分钟道，也不会再出现「同端口无法分流」的约束。
+**通道身份 = `channel_id`，不是端口。** A 侧只有一个入向端口（默认 443），端口不再区分钟道，也不会再出现「同端口无法分流」的约束。
 
 ## 端口规划
 
@@ -89,7 +89,7 @@ zz client / zz server / zz agent 是同一套代码的三种角色，便于统�
 | --- | --- | --- | --- |
 | 员工电脑 | `127.0.0.1:13000+` | 客户端本地映射（TCP / UDP 各自监听，同号可共存） | 客户端自动分配，冲突顺延 |
 | ZZ 服务端 | `:7000` | 客户端接入（QUIC/TLS） | 固定 |
-| 每朵云 | `:443` | agent 隧道监听（唯一入向） | **新增通道 / 新增云永不涉及已装云的端口** |
+| 每朵云 | `:443`（默认，与 endpoint 一致） | agent 隧道监听（唯一入向） | **新增通道 / 新增云永不涉及已装云的端口** |
 | agent → 后端 | `3306` / `6379` / `22` / `53:udp` | 出向连接，受安全组与白名单双重限制 | 新增后端需加安全组出方向（UDP 单独放行） |
 
 ## 通道与授权规划
@@ -219,7 +219,7 @@ A、B 各跑一个常驻进程，是数据面唯一的执行器。
 
 agent 收到 `OPEN_STREAM(channel_id)` 后，查本地映射表并主动连接后端。原 DNAT 的「一个监听端口对应一个目标」约束随之消失。
 
-**方向：ZZ 主动连 agent。** 每朵云有固定公网 IP，ZZ 在办公室内网无公网入口，因此 agent 是 server（监听 443），ZZ 是 client（主动连接），对**每朵云各维护一条** QUIC 长连接。
+**方向：ZZ 主动连 agent。** 每朵云有固定公网 IP，ZZ 在办公室内网无公网入口，因此 agent 是 server（监听 endpoint 端口，默认 443），ZZ 是 client（主动连接），对**每朵云各维护一条** QUIC 长连接。
 
 ```
 ZZ ──QUIC──▶ A_IP:443（agent 监听）
@@ -331,7 +331,7 @@ policy:
 
 agent **不需要知道 ZZ 的地址**（方向是 ZZ 连入），配置里只保留 `zz.sha256` 用于校验连入方身份。CHANGELOG 中遗留的 `zz.endpoint` 字段不再存在。
 
-端口 443 仅为降低被防火墙拦截的概率，可换成任意端口。指纹固定比 CA 体系更严格：CA 签发的任何证书都会被信任，指纹固定只信任这一张。
+端口默认 443（仅为降低被防火墙拦截的概率），也可用任意端口；**物料 `policy.yaml` 的监听口按出物料时的 endpoint 端口生成，两者必须一致**。指纹固定比 CA 体系更严格：CA 签发的任何证书都会被信任，指纹固定只信任这一张。
 
 实际装机时不需要手敲上面这段 `openssl`：`zz agent package` 内部就是它——生成 agent 证书、取 ZZ 自己的指纹、把两侧指纹分别写进包内 `policy.yaml` 与 ZZ 的 `agents[]`。
 
@@ -500,7 +500,7 @@ ZZ 的隧道表、客户端的云标签都由登记表驱动，**加云不改代
 以 A 为例，Ubuntu 22.04 / Alibaba Cloud Linux 3 均可，1C1G 起，需已装 Docker 与 compose 插件。装机**纯手动，无 install.sh**：物料解压即 compose 项目，目标机三条命令：
 
 ```bash
-# 0.（仅镜像分发）登录镜像仓库；安全组放行 443/tcp+udp（源仅 ZZ 出口 IP）
+# 0.（仅镜像分发）登录镜像仓库；安全组放行 agent 监听端口/tcp+udp（与 endpoint 一致，默认 443；源仅 ZZ 出口 IP）
 docker login <registry>
 
 # 1. 传物料（管理机；下载链接一次性，过期自毁）
@@ -516,7 +516,7 @@ ssh root@A_IP 'cd /opt/zz-agent-a && docker compose ps && docker compose logs -f
 
 源码自建形态**不需要第 0 步**：镜像在目标机由包内 `Dockerfile + src/` 构建（`docker compose up -d --build`），适合私有 registry 不可达的云。首次构建需要能拉 `golang:1.27-alpine` / `alpine:3.20`（或改 `build.args` 指向内网镜像）。
 
-容器入口（镜像内 `/usr/local/bin/zz-agent-entrypoint`）依次完成：校验 `/etc/zz/{certs/agent.crt, certs/agent.key, policy.yaml, cap.yaml}` 齐套 → `selfcheck`（试绑 443，未全绿容器退出）→ 前台 `agent run`。装好后**无需回控制台点任何按钮**：ZZ 下一轮拨号（≤15s，平拍不退避）命中即自动上线并推配置。
+容器入口（镜像内 `/usr/local/bin/zz-agent-entrypoint`）依次完成：校验 `/etc/zz/{certs/agent.crt, certs/agent.key, policy.yaml, cap.yaml}` 齐套 → `selfcheck`（试绑 policy.yaml 中的监听端口，未全绿容器退出）→ 前台 `agent run`。装好后**无需回控制台点任何按钮**：ZZ 下一轮拨号（≤15s，平拍不退避）命中即自动上线并推配置。
 
 ```yaml
 # /etc/zz/policy.yaml —— 包里预填，之后可在本机改；白名单不接受下发
@@ -525,7 +525,7 @@ zz:
   sign_pubkey: "..."                # ZZ 配置签名公钥（验下发配置包）
                                     # 注意：这里没有 zz.endpoint，方向是 ZZ 连入
 tunnel:
-  listen: 0.0.0.0:443               # QUIC / UDP
+  listen: 0.0.0.0:443               # 与 ZZ 拨号的 endpoint 端口一致(默认 443)
 policy:
   allowed_cidrs: ["192.168.11.0/24"]    # 本云服务子网；B 侧换 192.168.20.0/24
   allowed_ports: [3306, 6379, 22, 53]
@@ -540,7 +540,7 @@ log:
 包内 compose 物料（就位 `/opt/zz-agent` 后 `docker compose up -d`；源码自建形态另有 `--build`）：
 
 ```yaml
-# compose.yaml（节选）—— host 网络直接占用宿主 443（tcp+udp），证书/配置挂载包内 ./etc/zz
+# compose.yaml（节选）—— host 网络直接占用宿主上 policy.yaml 的监听端口（默认 443，tcp+udp），证书/配置挂载包内 ./etc/zz
 name: zz-agent
 services:
   zz-agent:
@@ -627,7 +627,7 @@ cd /opt/zz-agent-a && docker compose pull && docker compose up -d
 
 | 现象 | 真实原因 |
 | --- | --- |
-| `ss` 看到监听，ZZ 侧握手超时 | 安全组只放了 TCP 443、没放 UDP 443。双端口都要开（QUIC 走 UDP，fallback 走 TCP），源仅 ZZ 出口 IP |
+| `ss` 看到监听，ZZ 侧握手超时 | 安全组只放了 TCP 监听口、没放 UDP 同端口。双端口都要开（QUIC 走 UDP，fallback 走 TCP），源仅 ZZ 出口 IP |
 | 指纹校验失败但指纹看起来一样 | 控制台与本地一个用冒号分隔一个用裸 hex，或大小写不一致；统一由控制台规范化 |
 | 包丢了想重下 | 安装物料是一次性凭据，下载链接 24h 过期且私钥已从 ZZ 销毁；只能重新生成（会得到新身份与新指纹） |
 | 证书报错 `certificate is not yet valid` | 服务器时间漂移，装 chrony |
@@ -779,7 +779,7 @@ stateDiagram-v2
 ## 落地前需补齐的信息
 
 1. **QUIC 库选型**：Go 用 `quic-go`，或 C/Rust 用 `msquic`/`quinn`——取决于 zz 三端的实现语言
-2. **UDP 放行确认（已定：一期实现）**：双栈常开——agent 与 ZZ 同端口同时监听 UDP（QUIC）与 TCP（fallback）；拨号 QUIC 优先（3s 超时自动回退 TCP + TLS + 多连接池，last-good 记忆 1h），安全组入方向 UDP:443 与 TCP:443 两条都要开
+2. **UDP 放行确认（已定：一期实现）**：双栈常开——agent 与 ZZ 同端口同时监听 UDP（QUIC）与 TCP（fallback）；拨号 QUIC 优先（3s 超时自动回退 TCP + TLS + 多连接池，last-good 记忆 1h），安全组入方向按 endpoint 端口各开 UDP 与 TCP 两条（默认 443:443）
 3. **证书轮换策略（已定口径）**：自签 10 年有效；轮换走双指纹并存——先在两端同时接受新旧两张指纹，观察 ≥24h 且旧指纹无握手后再删除旧指纹，任何时刻至少有一张能连上
 4. **通道表存储（已定）**：SQLite——30 人规模、写入单点、元数据量小，WAL + 每日 `VACUUM INTO` 备份足够；不引入 PostgreSQL 的运维面
 5. **控制台形态（已定）**：做 Web 控制台，按 `ui/prototype.html` 的 S1–S11 落地；第一期做 S1–S6 + S10 + S11（登录 / 总览 / 通道列表 / 新增编辑 / 详情 / 删除 / 云登记 / 生成安装物料），S7–S9 先用 CLI 与 YAML 顶住——S10、S11 必须在一期，否则第一次装机还得敲命令

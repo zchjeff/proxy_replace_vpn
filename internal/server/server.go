@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/metrics"
+	"strconv"
 	"sync"
 	"time"
 
@@ -261,7 +262,7 @@ func (srv *Server) purgeOnce(ctx context.Context) {
 // agent 证书,因此必须同步更新 agents.cert_fp 并重开隧道,否则新机一装
 // 就因指纹不匹配被拒绝。物料不含 allowed:白名单由 ZZ 在 agent 上线后
 // 推送签名配置下发,出物料不改 policy(白名单唯一编辑处 = 白名单 tab
-// 与向导步3)。
+// 与向导步3)。物料 policy.yaml 的 tunnel.listen 端口与 endpoint 端口一致。
 func (srv *Server) BuildAgentPackage(cloudID, tag, endpoint string) (token, archivePath, manifestSHA string, err error) {
 	ctx := context.Background()
 	name := "zz-" + cloudID + "-01" // agent_id 由系统派生,一云一个
@@ -291,8 +292,13 @@ func (srv *Server) BuildAgentPackage(cloudID, tag, endpoint string) (token, arch
 	if endpoint == "" {
 		return "", "", "", fmt.Errorf("缺少 endpoint:请填写该云 agent 的公网 IP:端口(如 1.2.3.4:443)")
 	}
-	if host, port, e := net.SplitHostPort(endpoint); e != nil || host == "" || port == "0" {
+	host, portStr, e := net.SplitHostPort(endpoint)
+	if e != nil || host == "" {
 		return "", "", "", fmt.Errorf("endpoint 格式应为 公网IP:端口: %q", endpoint)
+	}
+	listenPort, e := strconv.ParseUint(portStr, 10, 16)
+	if e != nil || listenPort == 0 {
+		return "", "", "", fmt.Errorf("endpoint 端口应为 1-65535: %q", endpoint)
 	}
 
 	// 重新出包前作废旧链接:一次性归档里的私钥不应长期留在磁盘。
@@ -316,11 +322,12 @@ func (srv *Server) BuildAgentPackage(cloudID, tag, endpoint string) (token, arch
 		srv.log.Info("agent package source", "path", srcPath, "bytes", len(sourceTar))
 	}
 	pkg, err := srv.cfg.Signer.BuildAgentPackage(outDir, signer.AgentPackageOptions{
-		CloudID:   cloudID,
-		CapCIDRs:  cloud.CapCIDRs,
-		Image:     srv.cfg.AgentImage,
-		Tag:       tag,
-		SourceTar: sourceTar,
+		CloudID:    cloudID,
+		CapCIDRs:   cloud.CapCIDRs,
+		Image:      srv.cfg.AgentImage,
+		Tag:        tag,
+		SourceTar:  sourceTar,
+		ListenPort: uint16(listenPort),
 	})
 	if err != nil {
 		return "", "", "", err

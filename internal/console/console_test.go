@@ -1033,6 +1033,28 @@ func TestPackageDownloadUsesTokenHash(t *testing.T) {
 		t.Fatalf("一次性链接应 410, got %d", resp2.StatusCode)
 	}
 }
+
+// endpoint 端口即物料监听端口:装机脚注必须回显该端口,不能写死 443。
+func TestAgentPageShowsEndpointPort(t *testing.T) {
+	c, st, user, pass := newTestConsole(t)
+	if err := st.SetCloudMeta(context.Background(), "a", "", "10.1.1.1:4096"); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(c.Handler())
+	defer ts.Close()
+	sess := login(t, ts, user, pass)
+	code, body := getWith(t, ts, sess, "/agent/a?tab=package")
+	if code != 200 {
+		t.Fatalf("agent 页应 200, got %d", code)
+	}
+	if !strings.Contains(body, "安全组放行 4096") {
+		t.Fatalf("脚注未回显 endpoint 端口 4096: %s", body)
+	}
+	if strings.Contains(body, "安全组放行 443") {
+		t.Fatal("endpoint 端口为 4096 时不应再提示 443")
+	}
+}
+
 func TestSessionIdleLock(t *testing.T) {
 	c, _, user, pass := newTestConsole(t)
 	ts := httptest.NewServer(c.Handler())

@@ -263,7 +263,7 @@ macOS 由 `scripts/packaging/macos/build-dmg.sh <版本> <架构>` 生成 DMG（
 | 宿主机 7000 被占 | Compose 已映射到 17000，内部仍用 7000 |
 | 客户端连不上 | 先 `docker compose ps` 看 server healthy；再确认 `test.env` 的 `ZZ_PIN` |
 | 重复跑客户端后设备证书满 | 客户端 state 已用命名卷持久化；不要每次 `down -v` 后又用同一账号反复登记；测试账号每账号最多 2 张 |
-| agent 443 绑定失败 | 容器内需 root 或 `CAP_NET_BIND_SERVICE`；非 root 改高端口并同步 endpoint |
+| agent 监听端口绑定失败 | 端口 <1024 时容器内需 root 或 `CAP_NET_BIND_SERVICE`；出物料时 endpoint 端口即监听口，换端口须重出物料并同步安全组 |
 | UDP/QUIC 在 macOS Docker 不稳 | 以 Linux CI/预发为准；本地可先用 TCP fallback 验证业务 |
 
 ## 8. 结果记录

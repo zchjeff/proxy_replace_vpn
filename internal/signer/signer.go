@@ -187,6 +187,7 @@ type AgentPackage struct {
 	AgentID      string // zz-<cloud>-01
 	Mode         string // "image"(镜像分发) 或 "source"(目标机源码自建)
 	ImageRef     string // 镜像模式为完整镜像引用;源码模式为本地镜像名 zz-agent:<cloud>
+	ListenAddr   string // agent 监听地址(0.0.0.0:<port>,与 ZZ 拨号的 endpoint 端口一致)
 	AgentCertFP  transport.Pin
 	CertNotAfter time.Time // agent 证书到期时间(S9 展示/轮换)
 }
@@ -200,6 +201,9 @@ type AgentPackageOptions struct {
 	// SourceTar 非空表示源码自建物料:归档解到包内 src/,并额外写
 	// Dockerfile 与 .dockerignore,compose.yaml 用 build: 现场构建镜像。
 	SourceTar []byte
+	// ListenPort 是 agent 监听端口,写进 policy.yaml 的 tunnel.listen。
+	// 必须与 ZZ 拨号的 endpoint 端口一致;0 表示默认 443。
+	ListenPort uint16
 }
 
 // BuildAgentPackage 为云上 agent 生成一次性安装物料:
@@ -217,13 +221,18 @@ type AgentPackageOptions struct {
 //
 // agent 证书对只在物料内出现,ZZ 侧打包后即删私钥文件。capCIDRs 来自
 // 云登记表,预填进物料 cap.yaml(装机后只能上机改)。
-// listen 恒为 0.0.0.0:443(host 网络)。
+// listen 默认 0.0.0.0:443;opt.ListenPort 非 0 时改用该端口(与 endpoint 一致)。
 func (s *Signer) BuildAgentPackage(outDir string, opt AgentPackageOptions) (*AgentPackage, error) {
 	cloudID := opt.CloudID
 	tag := opt.Tag
 	if tag == "" {
 		tag = buildinfo.Version
 	}
+	listenPort := opt.ListenPort
+	if listenPort == 0 {
+		listenPort = 443
+	}
+	listenAddr := fmt.Sprintf("0.0.0.0:%d", listenPort)
 	sourceMode := len(opt.SourceTar) > 0
 	imageRef := "zz-agent:" + cloudID // 源码模式的本地镜像名
 	mode := "source"
@@ -256,7 +265,7 @@ zz:
   sha256: "%s"
   sign_pubkey: "%s"
 tunnel:
-  listen: "0.0.0.0:443"
+  listen: "0.0.0.0:%d"
   cert: /etc/zz/certs/agent.crt
   key: /etc/zz/certs/agent.key
 state:
@@ -266,7 +275,7 @@ log:
   level: info
   file: ""
 cap: /etc/zz/cap.yaml
-`, s.TunnelPin(), s.ConfigPubHex())
+`, s.TunnelPin(), s.ConfigPubHex(), listenPort)
 	if err := os.WriteFile(filepath.Join(root, "etc/zz/policy.yaml"), []byte(policyYAML), 0o600); err != nil {
 		return nil, err
 	}
@@ -286,7 +295,7 @@ cap: /etc/zz/cap.yaml
 		return nil, err
 	}
 	// compose.yaml + 源码形态的构建文件
-	compose := agentCompose(cloudID, imageRef)
+	compose := agentCompose(cloudID, imageRef, listenPort)
 	if sourceMode {
 		if err := writeSourceTree(root, opt.SourceTar); err != nil {
 			return nil, fmt.Errorf("signer: 展开源码归档: %w", err)
@@ -297,7 +306,7 @@ cap: /etc/zz/cap.yaml
 		if err := writeFileStr(filepath.Join(root, ".dockerignore"), agentDockerignore, 0o644); err != nil {
 			return nil, err
 		}
-		compose = agentComposeBuild(cloudID, tag)
+		compose = agentComposeBuild(cloudID, tag, listenPort)
 	}
 	if err := writeFileStr(filepath.Join(root, "compose.yaml"), compose, 0o644); err != nil {
 		return nil, err
@@ -311,6 +320,7 @@ cap: /etc/zz/cap.yaml
 		"zz_tunnel_sha256": s.TunnelPin().String(),
 		"mode":             mode,
 		"image":            imageRef,
+		"listen":           listenAddr,
 		"version":          tag,
 		"created_at":       time.Now().UTC().Format(time.RFC3339),
 	}
@@ -339,6 +349,7 @@ cap: /etc/zz/cap.yaml
 		AgentID:      agentID,
 		Mode:         mode,
 		ImageRef:     imageRef,
+		ListenAddr:   listenAddr,
 		AgentCertFP:  transport.Fingerprint(cert.Certificate[0]),
 		CertNotAfter: cert.Leaf.NotAfter,
 	}, nil

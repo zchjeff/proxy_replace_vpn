@@ -8,7 +8,7 @@
     <p>agent 物料按云生成(内含该云证书、cap 与 policy,解压即 docker compose 项目)。到 <a href="/clouds">云登记</a> 选择云,再点「agent 与安装」生成;镜像先 <span class="mono">make build-agent-image && make push-agent-image</span> 发布。</p>
     <div class="kv">
       <div class="k">装机三步</div><div class="mono">curl -fL &lt;一次性链接&gt; -o zz-agent-a.tgz && scp zz-agent-a.tgz root@A:/opt/<br>tar xzf /opt/zz-agent-a.tgz -C /opt/ && cd /opt/zz-agent-a && docker compose up -d<br>docker compose ps && docker compose logs -f zz-agent</div>
-      <div class="k">仅首次</div><div><span class="mono">docker login</span> 镜像仓库一次;安全组放行 443/tcp+udp</div>
+      <div class="k">仅首次</div><div><span class="mono">docker login</span> 镜像仓库一次;安全组放行 agent 监听端口(与 endpoint 一致,默认 443)tcp+udp</div>
       <div class="k">安装后</div><div>compose 常驻(容器内自检);ZZ 拨号命中即自动上线(≤15s),无需回控制台</div>
       <div class="k">有效期</div><div>24 小时,一次性;下载后归档删除</div>
     </div>

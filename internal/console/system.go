@@ -109,7 +109,7 @@ func (c *Console) pageSystem(w http.ResponseWriter, r *http.Request, user string
 		metrics = c.hooks.SystemMetrics()
 	}
 	four := []struct{ Layer, Detail, State string }{
-		{"① 安全组入向", "仅 ZZ 出口 IP → 443;不开放 22/管理端口", "ok"},
+		{"① 安全组入向", "仅 ZZ 出口 IP → agent 监听端口(与 endpoint 一致,默认 443);不开放 22/管理端口", "ok"},
 		{"② 隧道指纹", "ZZ ↔ agent 双向证书 pin;错指纹握手即拒", "ok"},
 		{"③ agent 目标白名单", "allowed_cidrs / allowed_ports ⊆ 本机 cap;目标逐通道校验", "ok"},
 		{"④ 安全组出向", "仅后端 IP:端口;新后端需逐条放行", "ok"},
@@ -118,7 +118,7 @@ func (c *Console) pageSystem(w http.ResponseWriter, r *http.Request, user string
 		"User": user, "Metrics": metrics, "Cards": cards,
 		"Agents": agents, "Alerts": alerts, "Waiting": waiting, "Clouds": len(clouds),
 		"AgentStatusJSON": c.agentStatusSnapshot(ctx),
-		"Four": four, "Now": time.Now(),
+		"Four":            four, "Now": time.Now(),
 	})
 }
 

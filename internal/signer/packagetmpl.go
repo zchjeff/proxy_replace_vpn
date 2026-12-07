@@ -18,15 +18,16 @@ import (
 // agentCompose 生成物料内 compose.yaml:解压即 docker compose 项目,
 // 镜像写死为出包时的完整引用 <registry>/zz-agent:<tag>(镜像只含二进制
 // 与入口脚本,无敏感物,由 make build-agent-image / push-agent-image
-// 预先发布到镜像仓库)。host 网络直接占用宿主 443(tcp+udp 同端口,
-// 免 NAT);证书 / cap / policy 在物料 etc/zz 下,相对路径挂载。
+// 预先发布到镜像仓库)。host 网络直接占用宿主 agent 监听端口(tcp+udp 同端口,
+// 默认 443;该端口由出物料时的 endpoint 决定,免 NAT);证书 / cap / policy
+// 在物料 etc/zz 下,相对路径挂载。
 // cap 上机改:编辑 etc/zz/cap.yaml,或
 //
 //	docker compose exec zz-agent zz-agent agent cap set <cidrs>
 //	docker compose restart
 const agentComposeTmpl = `# zz-agent 部署(解压即 compose 项目;装机:
 #   tar xzf zz-agent-%s.tgz -C /opt/ && cd /opt/zz-agent-%s && docker compose up -d)
-# 首次需 docker login <registry>(一次性),安全组放行 443 tcp+udp。
+# 首次需 docker login <registry>(一次性),安全组放行 %d tcp+udp。
 name: zz-agent
 services:
   zz-agent:
@@ -39,9 +40,10 @@ services:
       - ./var/log/zz-agent:/var/log/zz-agent
 `
 
-// agentCompose 渲染物料 compose.yaml(imageRef 为完整镜像引用)。
-func agentCompose(cloudID, imageRef string) string {
-	return fmt.Sprintf(agentComposeTmpl, cloudID, cloudID, imageRef)
+// agentCompose 渲染物料 compose.yaml(imageRef 为完整镜像引用,port 为 agent
+// 监听端口,与 endpoint 一致)。
+func agentCompose(cloudID, imageRef string, port uint16) string {
+	return fmt.Sprintf(agentComposeTmpl, cloudID, cloudID, port, imageRef)
 }
 
 // agentComposeBuildTmpl 是源码自建形态的 compose.yaml:镜像在目标机由包内
@@ -52,6 +54,7 @@ const agentComposeBuildTmpl = `# zz-agent 部署(源码自建镜像,无需镜像
 #   tar xzf zz-agent-%s.tgz -C /opt/ && cd /opt/zz-agent-%s && docker compose up -d --build)
 # 首次构建需拉 golang/alpine 基础镜像并按 src/go.mod 下载依赖;内网可在
 # 有网机器上 docker compose build 后 docker save/load,或改 build.args 指向内网镜像。
+# 安全组放行 %d tcp+udp(agent 监听端口,与 endpoint 一致)。
 name: zz-agent
 services:
   zz-agent:
@@ -69,8 +72,8 @@ services:
 `
 
 // agentComposeBuild 渲染源码自建形态的 compose.yaml。
-func agentComposeBuild(cloudID, tag string) string {
-	return fmt.Sprintf(agentComposeBuildTmpl, cloudID, cloudID, tag, cloudID)
+func agentComposeBuild(cloudID, tag string, port uint16) string {
+	return fmt.Sprintf(agentComposeBuildTmpl, cloudID, cloudID, port, tag, cloudID)
 }
 
 // agentBuildDockerfile 是物料根目录的 Dockerfile:从 src/ 构建 agent

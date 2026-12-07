@@ -83,6 +83,9 @@ test('生成安装物料:结果卡展示一次性链接 / 指纹 / manifest 与�
   await expect(body).toContainText('manifest sha256');
   await expect(body).toContainText('docker compose up -d');
   await expect(body).toContainText('make build-agent-image');
+  // endpoint 端口即物料监听端口:结果卡/脚注必须回显 8443,不能写死 443。
+  await expect(body).toContainText('0.0.0.0:8443');
+  await expect(body).toContainText('安全组放行 8443');
   await shot(page, 'S9-package');
 });
 

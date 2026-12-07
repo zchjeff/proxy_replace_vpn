@@ -1,6 +1,6 @@
 {{define "content"}}
 <h1>通道</h1>
-<p class="sub">channel_id 是身份,端口只是入口;入向 443 唯一。共 {{.Total}} 条(含停用,不含已删除)。</p>
+<p class="sub">channel_id 是身份,端口只是入口;入向仅 agent 监听端口(与 endpoint 一致,默认 443)。共 {{.Total}} 条(含停用,不含已删除)。</p>
 
 <div class="card tight">
   <form class="row" method="get" action="/channels">

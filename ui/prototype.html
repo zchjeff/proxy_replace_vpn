@@ -365,7 +365,7 @@
               <div class="alert warn"><div><b>心跳超时</b><br>zhangchanghong 的客户端连续 3 次无响应，已判定断链<div class="tm">09:55</div></div></div>
               <h4 style="margin-top:14px">四层防护</h4>
               <table class="tbl">
-                <tr><td>安全组入：仅 ZZ 出口 IP → 443</td><td><span class="st ok">已生效</span></td></tr>
+                <tr><td>安全组入：仅 ZZ 出口 IP → agent 监听端口（默认 443）</td><td><span class="st ok">已生效</span></td></tr>
                 <tr><td>QUIC 指纹固定（A / B）</td><td><span class="st ok">已生效</span></td></tr>
                 <tr><td>agent 目标白名单</td><td><span class="st ok">已生效</span></td></tr>
                 <tr><td>安全组出：仅后端 IP:端口</td><td><span class="st ok">已生效</span></td></tr>
@@ -406,7 +406,7 @@
           <div class="tb">
             <input class="inp ph" style="width:190px" value="搜索通道名 / 目标">
             <span class="chip">云：全部 ▾</span><span class="chip">组：全部 ▾</span><span class="chip">状态：全部 ▾</span>
-            <span class="grow"></span><span class="chip">入向端口 443（唯一）</span>
+            <span class="grow"></span><span class="chip">入向端口（唯一，默认 443）</span>
           </div>
           <table class="tbl s3">
             <tr><th>通道名</th><th>云</th><th>channel_id</th><th>目标</th><th>授权</th><th>限制</th><th>会话</th><th>状态</th><th>操作</th></tr>
@@ -420,7 +420,7 @@
             <tr class="clickable" data-go="s-detail"><td><b>b-redis-cache</b></td><td><span class="chip b">B</span></td><td><code>ch-b-03</code></td><td>192.168.20.30:6379</td><td>dev</td><td>—</td><td>7</td><td><span class="st ok" title="期望版本 v42 / agent 已应用 v42">已生效</span></td></tr>
             <tr class="clickable" data-go="s-detail"><td><b>b-ssh-jump</b></td><td><span class="chip b">B</span></td><td><code>ch-b-04</code></td><td>192.168.20.5:22</td><td>ops</td><td>3 并发</td><td>0</td><td><span class="st idle">已停用</span></td></tr>
           </table>
-          <p style="font-size:11.5px;color:#9aa1ab;margin:9px 0 0">通道身份是 <code>channel_id</code>，不是端口：A/B 只有一个入向 443，新增通道不开端口、不动安全组。</p>
+          <p style="font-size:11.5px;color:#9aa1ab;margin:9px 0 0">通道身份是 <code>channel_id</code>，不是端口：A/B 各只有一个入向端口（默认 443），新增通道不开端口、不动安全组。</p>
           <p style="font-size:11.5px;color:#9aa1ab;margin:4px 0 0">状态徽标下不再显示版本号：机器值（期望 v42 / 已应用 v41）收进悬停提示；「等待 agent 确认」= 配置已下发、等 agent 回 ACK。</p>
           <p style="font-size:11.5px;color:#9aa1ab;margin:4px 0 0">云白名单（allowed）已收至各云详情页的「白名单」标签：<a data-go="s-agent">云 A → 白名单</a>。本页不再编辑白名单。</p>
         </div>
@@ -463,7 +463,7 @@
               <div class="field"><label class="lbl">通道名 <b>*</b> 全局唯一，强制带云前缀</label><input class="inp" id="f-name" value="b-oa-mysq" placeholder="b-xxx"><div class="fielderr" id="f-name-err" style="display:none">通道名必须以云标识 b- 为前缀，且全局唯一（可用：b-oa-mysql）</div></div>
               <div class="row2">
                 <div class="field"><label class="lbl">所属云 <b>*</b></label><div class="tb" style="margin:0"><span class="chip a">A</span><span class="chip b sel" data-pick>B</span><span style="font-size:11px;color:#9aa1ab">决定走哪条隧道</span></div></div>
-                <div class="field"><label class="lbl">channel_id <b>*</b></label><input class="inp" value="ch-b-05（系统分配）" disabled><span style="font-size:11px;color:#9aa1ab">系统分配，不手填；A/B 统一 443，不再需要端口</span></div>
+                <div class="field"><label class="lbl">channel_id <b>*</b></label><input class="inp" value="ch-b-05（系统分配）" disabled><span style="font-size:11px;color:#9aa1ab">系统分配，不手填；A/B 各一个入向端口（默认 443），不再需要端口</span></div>
               </div>
               <div class="field"><label class="lbl">后端目标 <b>*</b> 必须在 agent 的 allowed_cidrs / ports 内</label><div class="tb" style="margin:0"><input class="inp" id="f-target" value="192.168.20.15:3306" style="flex:1;min-width:130px"><span class="st ok" style="align-self:center" id="f-target-st">失焦即检：白名单内 · TCP 可达 12ms</span></div><span style="font-size:11px;color:#9aa1ab">失焦即时校验（host:port 格式 · 白名单 · 可达），不再单独设「预检」按钮</span></div>
               <div class="row2">
@@ -1294,7 +1294,7 @@
                     <div class="field"><label class="lbl">初始 allowed ports</label><input class="inp" value="3306, 22"></div>
                     <div class="field"><label class="lbl">接收人（留痕用）</label><input class="inp" value="ops-liu"></div>
                     <div class="tb" style="margin:12px 0 0"><button class="btn sm pri" id="pkg-gen">生成安装物料</button></div>
-                    <div class="alert" style="margin:10px 0 0;border-color:#c7d9fb;background:#f2f7ff"><div><b>装机前置（仅首次）</b>：目标机已装 Docker + compose 插件；<code>docker login</code> 镜像仓库一次；安全组放行 443/tcp+udp。</div></div>
+                    <div class="alert" style="margin:10px 0 0;border-color:#c7d9fb;background:#f2f7ff"><div><b>装机前置（仅首次）</b>：目标机已装 Docker + compose 插件；<code>docker login</code> 镜像仓库一次；安全组放行 endpoint 端口（默认 443）/tcp+udp（监听口与 endpoint 一致）。</div></div>
                   </div>
                   <div class="card" id="pkg-empty">
                     <h4>装机命令 <span>生成后展示</span></h4>
@@ -1382,7 +1382,7 @@ cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -
         <li>本页按云进入，改为<b>四个标签</b>：概览（云信息 + 运行状态 + 该云通道 + 握手拒绝）、白名单（allowed 唯一编辑处）、安装与升级（出物料 / 升级 / 隧道固定）、命名与清理（命名规则 + 清理云）。高频动作（重新下发 / 生成新物料 / 连接测试）常驻页头，不藏在卡里。</li>
         <li>「白名单」标签是<b>全平台唯一</b>的 allowed 编辑处（通道页不再编辑白名单）：条目用 chips 逐条加减，CIDR 格式与 ⊆ cap 即时校验（坏条目标红、超 cap 标黄）；保存前显示 diff（新增绿 / 移除红）与影响面（移除会波及哪些通道，逐个列名）；<b>保存即下发</b>，随后出现下发进度等 agent ACK，不再有「记得下发」尾巴。</li>
         <li>提交空列表不设「确认清空」checkbox：就地出现确认卡，二次点击才清空——既防误操作，又不拦正常清空。</li>
-        <li>表单只填四样：镜像 tag、endpoint、初始白名单、接收人。<b>agent 名称与监听地址不再可填</b>（名称由 agent_id 派生；host 网络下监听恒 0.0.0.0:443）。</li>
+        <li>表单只填四样：镜像 tag、endpoint、初始白名单、接收人。<b>agent 名称与监听地址不再可填</b>（名称由 agent_id 派生；host 网络下监听 0.0.0.0:&lt;endpoint 端口&gt;，默认 443）。</li>
         <li>生成结果用<b>结果卡</b>承载（不再塞滚动横幅）：一次性链接单独一行可复制、三段装机命令逐条复制（传物料 curl+scp → 起容器 tar+compose up → 验证 ps+logs）、指纹 / manifest 校验信息折叠。装机纯手动，<b>无 install.sh</b>：物料解压即 compose 项目。</li>
         <li>装好后<b>无需回控制台点任何按钮</b>：ZZ 下一轮拨号（≤15s）命中即自动上线并推配置；等待装机期间每 15s 平拍重试。</li>
         <li>「探测可达」只验证 endpoint 的握手，不代表安全组已放行；未放行时先装后放行也来得及。</li>
@@ -1524,7 +1524,7 @@ cd /opt/zz-agent-a &amp;&amp; docker compose pull &amp;&amp; docker compose up -
             <div>
               <div class="card" style="padding:14px">
                 <div class="field"><label class="lbl">本云 VPC 网段 cap <b>*</b> 多个用逗号分隔</label><textarea class="inp" rows="2" style="resize:vertical">192.168.0.0/16</textarea><div class="fielderr" id="wiz-cap-err" style="display:none">cap 网段不是合法 CIDR：not-a-cidr —— 请填本云 VPC 网段（如 192.168.0.0/16）</div></div>
-                <div class="field"><label class="lbl">agent endpoint <b>*</b> 公网 IP:端口（agent 监听 443）</label><input class="inp" value="47.100.36.9:443"><div class="fielderr" id="wiz-ep-err" style="display:none">endpoint 格式应为 公网IP:端口</div></div>
+                <div class="field"><label class="lbl">agent endpoint <b>*</b> 公网 IP:端口（agent 监听同一端口）</label><input class="inp" value="47.100.36.9:443"><div class="fielderr" id="wiz-ep-err" style="display:none">endpoint 格式应为 公网IP:端口</div></div>
                 <div class="tb" style="margin:10px 0 0"><button class="btn pri" data-go="w-3">下一步：初始白名单</button><span style="font-size:11px;color:#9aa1ab;align-self:center"><a id="wiz-net-demo">试一试：填错 cap / endpoint</a></span></div>
               </div>
             </div>

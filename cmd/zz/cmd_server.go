@@ -579,8 +579,13 @@ func serverAdmin(args []string) error {
 		if endpoint == "" {
 			return fmt.Errorf("缺少 --endpoint:agent 的公网 IP:端口(如 --endpoint 1.2.3.4:443)")
 		}
-		if host, port, e := net.SplitHostPort(endpoint); e != nil || host == "" || port == "0" {
+		host, portStr, e := net.SplitHostPort(endpoint)
+		if e != nil || host == "" {
 			return fmt.Errorf("--endpoint 格式应为 公网IP:端口: %q", endpoint)
+		}
+		listenPort, e := strconv.ParseUint(portStr, 10, 16)
+		if e != nil || listenPort == 0 {
+			return fmt.Errorf("--endpoint 端口应为 1-65535: %q", endpoint)
 		}
 		// 同一云重新出物料即作废旧一次性链接,并删除旧归档(私钥随包销毁)。
 		if olds, e := st.DeletePackagesForCloud(ctx, cloud); e == nil {
@@ -589,11 +594,12 @@ func serverAdmin(args []string) error {
 			}
 		}
 		pkg, err := sg.BuildAgentPackage(out, signer.AgentPackageOptions{
-			CloudID:   cloud,
-			CapCIDRs:  capCIDRs,
-			Image:     cfg.Console.AgentImage,
-			Tag:       tag,
-			SourceTar: sourceTar,
+			CloudID:    cloud,
+			CapCIDRs:   capCIDRs,
+			Image:      cfg.Console.AgentImage,
+			Tag:        tag,
+			SourceTar:  sourceTar,
+			ListenPort: uint16(listenPort),
 		})
 		if err != nil {
 			return err

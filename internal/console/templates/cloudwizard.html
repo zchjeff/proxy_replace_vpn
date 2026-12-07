@@ -48,7 +48,7 @@
           <input type="text" name="cap" value="{{join .Cap ", "}}" placeholder="如 192.168.0.0/16" class="{{if index .Errors "cap"}}err{{end}}" required>
           {{if index .Errors "cap"}}<div class="fielderr">{{index .Errors "cap"}}</div>{{end}}
         </div>
-        <div class="field"><label>agent endpoint(公网 IP:port,ZZ 主动拨号用;可稍后在云详情填)</label>
+        <div class="field"><label>agent endpoint(公网 IP:port,ZZ 主动拨号用;agent 监听同一端口;可稍后在云详情填)</label>
           <input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443" class="{{if index .Errors "endpoint"}}err{{end}}">
           {{if index .Errors "endpoint"}}<div class="fielderr">{{index .Errors "endpoint"}}</div>{{end}}
         </div>
@@ -84,16 +84,17 @@
         <div class="k">云账号</div><div>{{if .Cloud.Account}}{{.Cloud.Account}}{{else}}-{{end}}</div>
         <div class="k">cap 网段上限</div><div class="mono">{{join .Cap ", "}}</div>
         <div class="k">endpoint</div><div class="mono">{{if .Cloud.Endpoint}}{{.Cloud.Endpoint}}{{else}}未填(装机前可在 云详情 补){{end}}</div>
+        <div class="k">agent 监听</div><div class="mono">0.0.0.0:{{.AgentPort}}(tcp+udp,与 endpoint 端口一致)</div>
         <div class="k">初始白名单</div><div class="mono">{{join .Policy.AllowedCIDRs ", "}}{{if .Policy.AllowedPorts}} · 端口 {{range $i,$p := .Policy.AllowedPorts}}{{if $i}},{{end}}{{$p}}{{end}}{{end}}</div>
       </div>
       <form method="post" action="/agent/{{.Cloud.ID}}/package">
         <input type="hidden" name="back" value="/clouds/new">
         <div class="field"><label>镜像 tag(默认 = 当前 agent 版本)</label><input type="text" name="tag" value="{{.AgentVersion}}" placeholder="{{.AgentVersion}}"></div>
-        <div class="field"><label>endpoint(ZZ 拨号用公网 IP:port)</label><input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443"></div>
+        <div class="field"><label>endpoint(ZZ 拨号用公网 IP:port;agent 监听同一端口)</label><input type="text" name="endpoint" value="{{.Cloud.Endpoint}}" placeholder="1.2.3.4:443"></div>
         <div class="field"><label>接收人(留痕用)</label><input type="text" name="recipient" placeholder="如 ops-liu"></div>
         <button class="btn primary" type="submit">生成安装物料</button>
       </form>
-      <p class="footer">物料 = 解压即用的 compose 项目(证书 / policy / cap / compose.yaml{{if .AgentBuild}} / Dockerfile / src{{end}}),不含 install.sh,也<b>不含 allowed 白名单</b>(agent 上线后由 ZZ 推送签名配置下发;初始白名单在步3 落库,后续在 云详情 → 白名单 调整)。装机前置:目标机装 Docker + compose 插件;{{if .AgentBuild}}源码自建首次构建需拉 golang/alpine 基础镜像;{{else}}docker login 镜像仓库一次;{{end}}安全组放行 443/tcp+udp。</p>
+      <p class="footer">物料 = 解压即用的 compose 项目(证书 / policy / cap / compose.yaml{{if .AgentBuild}} / Dockerfile / src{{end}}),不含 install.sh,也<b>不含 allowed 白名单</b>(agent 上线后由 ZZ 推送签名配置下发;初始白名单在步3 落库,后续在 云详情 → 白名单 调整)。装机前置:目标机装 Docker + compose 插件;{{if .AgentBuild}}源码自建首次构建需拉 golang/alpine 基础镜像;{{else}}docker login 镜像仓库一次;{{end}}安全组放行 {{.AgentPort}}/tcp+udp(agent 监听端口,与 endpoint 一致)。</p>
     </div>
   {{end}}
 
@@ -112,6 +113,7 @@
       <div class="kv">
         <div class="k">agent_id</div><div class="mono">{{.Pkg.AgentID}}</div>
         <div class="k">证书指纹</div><div class="mono" style="word-break:break-all">{{.Pkg.Fingerprint}}</div>
+        <div class="k">监听</div><div class="mono">{{.Pkg.Listen}}(tcp+udp;与 endpoint 端口一致)</div>
         <div class="k">manifest sha256</div><div class="mono" style="word-break:break-all">{{.Pkg.Manifest}}</div>
       </div>
       <p class="hint">1) 传物料(管理机)</p>
@@ -145,7 +147,7 @@
     <div class="card">
       <h2>未上线排查清单</h2>
       <div class="list">
-        <div class="item">安全组放行 443 <b>tcp + udp</b>(ZZ 从服务端主动拨号,方向是 ZZ → agent)</div>
+        <div class="item">安全组放行 {{.AgentPort}} <b>tcp + udp</b>(agent 监听端口,与 endpoint 一致;ZZ 从服务端主动拨号,方向是 ZZ → agent)</div>
         <div class="item">{{if .AgentBuild}}目标机首次 <span class="mono">docker compose up -d --build</span> 需能拉 golang/alpine 基础镜像(看 <span class="mono">docker compose logs</span>){{else}}目标机已 <span class="mono">docker login</span> 镜像仓库(拉不动镜像看 <span class="mono">docker compose logs</span>){{end}}</div>
         <div class="item">物料压缩包传到了<b>同一台目标机</b>且解压目录正确(<span class="mono">/opt/zz-agent-{{.Cloud.ID}}</span>)</div>
       </div>
