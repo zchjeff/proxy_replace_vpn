@@ -40,9 +40,9 @@ fail_dead() {
   exit 1
 }
 
-# 等 daemon 的 IPC socket 就绪。
+# 等 daemon 的 IPC socket 就绪(离线快照 running:false,必须等到真的 daemon 应答)。
 i=0
-until zz client status --json --state-dir "$S" >/dev/null 2>&1; do
+until zz client status --json --state-dir "$S" 2>/dev/null | grep -q '"running":true'; do
   alive || fail_dead
   i=$((i + 1))
   [ "$i" -lt 60 ] || { echo "daemon IPC 未就绪" >&2; cat "$LOG" >&2; exit 1; }
@@ -81,7 +81,7 @@ port_of() { # $1=通道 ID;打印本地监听端口(监听后调用)
     | sed -n 's/.*"local_port":\([0-9]*\).*/\1/p'
 }
 
-zz client enable "$tcpCh" "$udpCh" --state-dir "$S"
+zz client enable "$tcpCh" "$udpCh" --state-dir "$S" || { cat "$LOG" >&2; exit 1; }
 wait_listen "$tcpCh"
 wait_listen "$udpCh"
 tcpPort=$(port_of "$tcpCh")
@@ -89,20 +89,22 @@ udpPort=$(port_of "$udpCh")
 [ -n "$tcpPort" ] && [ -n "$udpPort" ] || { echo "未取到本地端口" >&2; exit 1; }
 echo "channels OK ($tcpCh=127.0.0.1:$tcpPort $udpCh=127.0.0.1:$udpPort)"
 
-# TCP/UDP 回声校验(agent/backend 就绪有滞后,带重试;nc -w 兜底空闲超时)。
+# TCP/UDP 回声校验(agent/backend 就绪有滞后,带重试)。
+# 注意:busybox nc 在 stdin EOF 后立即断开,回声还没回来连接就关了;
+# 用 sleep 保持 stdin 打开,发完数据再等一会儿,不依赖具体 nc 变体的 EOF 行为。
 i=0
-until echo "cli-tcp-ok" | nc -w 5 127.0.0.1 "$tcpPort" | grep -q cli-tcp-ok; do
+until { sleep 1; echo "cli-tcp-ok"; sleep 2; } | nc -w 10 127.0.0.1 "$tcpPort" | grep -q cli-tcp-ok; do
   alive || fail_dead
   i=$((i + 1))
-  [ "$i" -lt 15 ] || { echo "TCP 转发校验失败" >&2; exit 1; }
+  [ "$i" -lt 15 ] || { echo "TCP 转发校验失败" >&2; cat "$LOG" >&2; exit 1; }
   sleep 2
 done
 echo "TCP 转发 OK"
 i=0
-until echo "cli-udp-ok" | nc -u -w 5 127.0.0.1 "$udpPort" | grep -q cli-udp-ok; do
+until { sleep 1; echo "cli-udp-ok"; sleep 2; } | nc -u -w 10 127.0.0.1 "$udpPort" | grep -q cli-udp-ok; do
   alive || fail_dead
   i=$((i + 1))
-  [ "$i" -lt 15 ] || { echo "UDP 转发校验失败" >&2; exit 1; }
+  [ "$i" -lt 15 ] || { echo "UDP 转发校验失败" >&2; cat "$LOG" >&2; exit 1; }
   sleep 2
 done
 echo "UDP 转发 OK"
