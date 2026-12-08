@@ -76,17 +76,27 @@ func (c *Client) ConnectChannel(channelID string) (int, error) {
 }
 
 // DisconnectChannel 停止本地监听。
+// 锁内只做摘除,关闭动作放锁外:localUDP.close 经 sendUDPClose 会再拿
+// listenersMu 删 udpRefs,持锁调用等于同 goroutine 重入,必死锁。
 func (c *Client) DisconnectChannel(channelID string) {
 	c.listenersMu.Lock()
-	if lt := c.listeners[channelID]; lt != nil {
-		lt.closeOnce.Do(func() { lt.ln.Close() })
+	var lt *localTCP
+	if l := c.listeners[channelID]; l != nil {
+		lt = l
 		delete(c.listeners, channelID)
 	}
-	if lu := c.udps[channelID]; lu != nil {
-		lu.close()
+	var lu *localUDP
+	if l := c.udps[channelID]; l != nil {
+		lu = l
 		delete(c.udps, channelID)
 	}
 	c.listenersMu.Unlock()
+	if lt != nil {
+		lt.closeOnce.Do(func() { lt.ln.Close() })
+	}
+	if lu != nil {
+		lu.close()
+	}
 	c.sendListenAck(channelID, false, 0)
 	if ch := c.channel(channelID); ch != nil {
 		ch.Listening = false
