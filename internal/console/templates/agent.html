@@ -232,6 +232,8 @@
       <div class="copyline"><code id="cmd2">tar xzf /opt/zz-agent-{{.Cloud.ID}}.tgz -C /opt/ && cd /opt/zz-agent-{{.Cloud.ID}} && docker compose up -d{{if .AgentBuild}} --build{{end}}</code><button class="btn sm" type="button" data-copy="cmd2">复制</button></div>
       <p class="hint">3) 验证(容器 running = selfcheck 全绿)</p>
       <div class="copyline"><code id="cmd3">docker compose ps && docker compose logs -f zz-agent</code><button class="btn sm" type="button" data-copy="cmd3">复制</button></div>
+      <p class="hint">4) 权限修复(仅当自检报 <span class="mono">cap file ... must be 0600</span> 时;物料 tar 内权限本就正确,勿经 Windows / 图形工具解压中转——会丢 POSIX 权限把敏感文件变 777)</p>
+      <div class="copyline"><code id="cmd4">chmod 600 etc/zz/cap.yaml etc/zz/policy.yaml etc/zz/certs/agent.key && docker compose up -d</code><button class="btn sm" type="button" data-copy="cmd4">复制</button></div>
       <p class="footer">装好后无需回控制台点任何按钮:ZZ 下一轮拨号(≤15s)命中即自动上线并推配置。物料解压即 compose 项目(证书 / policy / cap / compose.yaml{{if .AgentBuild}} / Dockerfile / src 源码子集{{end}});私钥打包后即毁,归档下载一次即删。</p>
       {{end}}
 
