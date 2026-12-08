@@ -212,7 +212,7 @@ DISPLAY=:99 xdotool search --name "ZZ 客户端" windowactivate
 | --- | --- | --- |
 | 干净安装 | 干净 VM/新用户目录安装 | 首次启动、登录、设备登记成功 |
 | 升级安装 | 覆盖安装到同一路径 | 保留 `client.yaml`、`device.crt/key`；不新增设备证书 |
-| 卸载重装 | 卸载后保留/删除 state 两种 | 保留可直接登录；删除后可重新登记（注意每账号 2 张配额） |
+| 卸载重装 | 卸载后保留/删除 state 两种 | 保留可直接登录；删除后可重新登记（注意每账号证书配额，默认 3、可配） |
 | 单实例 | 连续启动两次 | 只出现一个窗口；第二次打印“已在运行”并退出 |
 | 自启 | 开关后重启 | macOS LaunchAgent；Linux XDG autostart；Windows HKCU Run |
 | 版本 | `--version` / 关于页 | 打印/显示 `buildinfo.Version`（已修 `--version`） |
@@ -262,7 +262,7 @@ macOS 由 `scripts/packaging/macos/build-dmg.sh <版本> <架构>` 生成 DMG（
 | `docker compose build` 卡在拉 `golang:1.27-alpine` | 网络/镜像不存在；确认 Docker Hub 有对应 tag，或改用本机 Go 构建产物做运行时镜像 |
 | 宿主机 7000 被占 | Compose 已映射到 17000，内部仍用 7000 |
 | 客户端连不上 | 先 `docker compose ps` 看 server healthy；再确认 `test.env` 的 `ZZ_PIN` |
-| 重复跑客户端后设备证书满 | 客户端 state 已用命名卷持久化；不要每次 `down -v` 后又用同一账号反复登记；测试账号每账号最多 2 张 |
+| 重复跑客户端后设备证书满 | 客户端 state 已用命名卷持久化；不要每次 `down -v` 后又用同一账号反复登记；测试账号每账号上限默认 3 张（可配） |
 | agent 监听端口绑定失败 | 端口 <1024 时容器内需 root 或 `CAP_NET_BIND_SERVICE`；出物料时 endpoint 端口即监听口，换端口须重出物料并同步安全组 |
 | UDP/QUIC 在 macOS Docker 不稳 | 以 Linux CI/预发为准；本地可先用 TCP fallback 验证业务 |
 
@@ -412,7 +412,7 @@ make test-ui-console
 | INS-001 | P0 | 干净 macOS/Windows/Linux 安装 | 首次启动、登录、设备登记、通道连接成功 | A（CI 安装/启动冒烟；业务登录待真机） |
 | INS-002 | P0 | 同路径覆盖升级 | `client.yaml`、`device.crt/key` 保留；设备证书数不增加 | A（CI 覆盖安装冒烟；业务 state 保留待真机） |
 | INS-003 | P1 | 卸载保留 state 后重装 | 直接登录，无需重新登记 | M |
-| INS-004 | P1 | 卸载删除 state 后重装 | 重新登记；受每账号 2 张配额限制 | M |
+| INS-004 | P1 | 卸载删除 state 后重装 | 重新登记；受每账号证书配额限制（默认 3、可配） | M |
 | INS-005 | P1 | 连续启动两次 | 只出现一个窗口；第二次提示“已在运行”并退出 | A（文件锁 + 单测） |
 | INS-006 | P1 | 开关自启后重启系统 | macOS LaunchAgent；Linux XDG autostart；Windows HKCU Run | A（实现 + Linux 单测；Windows CI 编译） |
 | INS-007 | P0 | `--version` / 关于页 | 输出/显示 `buildinfo.Version`，与安装包版本一致 | A |

@@ -6,7 +6,7 @@
 
 - 服务器填 ZZ 内网地址,指纹填 ZZ 控制面证书 SHA-256。
 - **无预置且本机未配置时,首次启动先进入「配置服务器」页**(CI/GitHub Actions 构建没有安装包预置):填服务器地址与指纹,校验通过并写入 `client.yaml` 后才进入登录页;之后启动直接登录。
-- 首次登录自动生成 Ed25519 设备密钥并向 ZZ 申请设备证书;证书最多 2 张,由管理员在控制台吊销。
+- 首次登录自动生成 Ed25519 设备密钥并向 ZZ 申请设备证书;每账号证书上限由服务端配置(`server.yaml` 的 `client_cert_quota`,默认 3 张,覆盖 win/mac GUI + Linux CLI 各一台),超限后换机需管理员在控制台吊销旧证书。
 - 记住账号只保存账号,不保存密码。
 
 ## 预置与分发
@@ -17,6 +17,7 @@
 - 预置只影响默认值,不改变校验:握手仍严格比对指纹。换证后把新指纹告知员工,在登录页点「更换」手填,或重发安装包。
 - 安装包不含任何用户专属内容;员工账号在首次登录时自动签发设备证书。控制台「用户 → 编辑 → 下载接入配置」可生成该员工的纯文本接入说明(服务器地址、两种指纹形态、安装包下载地址、三步操作);配置了 `console.client_download_url` 时下载地址就是该外链(如 GitHub Release 页),未配置则指向控制台 `/download` 并附带发布目录里各安装包的文件名与 sha256。
 - 多端安装包在各自平台原生构建(Fyne/cgo 不能交叉编译):macOS `make package-macos`、Windows `make package-windows`、Linux `make package-linux`;产物连同 `SHA256SUMS` 上传到 `server.yaml` 的 `console.client_release_dir`,控制台 `/download` 列出并下载;或只发布到 GitHub Release,把 `console.client_download_url` 指向该页面。
+- Linux 无头 CLI 走独立打包:纯 Go 可交叉编译(不受 Fyne/cgo 限制),`make build-client-linux` 交叉出 amd64/arm64 二进制,`make package-client-linux` 在 Linux 上产出 deb 与 RPM(内含用户级 systemd 单元);预置注入与 GUI 同源(`PRESET_LDFLAGS`,同一组 `ZZ_DEFAULT_*` 变量)。自更新清单 `latest.json` 的 `linux/amd64`、`linux/arm64` 键指向 zz-client 包,与 GUI 共用同一发布流程与 `SHA256SUMS`。
 
 ## 主窗口
 
@@ -46,6 +47,46 @@
 - 诊断面板保存最近 500 条时间线(登录、连接、断开、重连、错误、强制下线),可复制或导出到日志目录。
 - 账号禁用/设备证书吊销/授权撤销时,ZZ 推送强制下线:客户端立即停止全部监听、断开存量、回到登录页并显示原因。
 - 普通断线不会退出:客户端保留本地监听端口,按 3s→10s→30s→60s 退避重连,恢复后继续转发。
+
+## Linux 无头 CLI(zz client)
+
+Linux 员工端不依赖桌面环境,用 `zz client` 子命令(安装包名 `zz-client`);与桌面 GUI 共享
+`clientcore` 内核与 `clientconfig` 配置语义,但 **state 目录独立**(CLI 用 `~/.config/zz-cli`,
+GUI 用 `~/.config/zz`),两种形态在同一台机器可并存、互不干扰。`--state-dir` 参数与
+`ZZ_STATE_DIR` 环境变量可覆盖目录位置(内含 `client.yaml`、`state.json`、`device.crt/key`
+与 IPC socket)。
+
+安装与常驻(deb/RPM 包内已带用户级 systemd 单元):
+
+```bash
+sudo dpkg -i zz-client_<版本>_<架构>.deb        # RPM 同理:rpm -Uvh zz-client-<版本>.<架构>.rpm
+systemctl --user enable --now zz-client         # 用户级服务,随登录启动
+loginctl enable-linger $USER                    # 未登录会话也保持常驻(按需)
+```
+
+子命令(用法详见 `zz client` 无参输出):
+
+| 子命令 | 说明 |
+| --- | --- |
+| `setup` | 写入服务器地址/指纹(`--server`、`--pin`,可选 `--alt-server`、端口范围等) |
+| `login` | 交互式输入密码(x/term 免回显;管道读一行);首登注册设备证书,登录态落 `state.json` |
+| `run` | 前台守护:恢复上次启用的通道并转发;`SIGTERM` 优雅退出 |
+| `status` / `channels` | 查看连接状态与通道表(`--json` 供脚本消费) |
+| `enable` / `disable <通道ID…>` | 启停通道;daemon 运行时经 IPC 实时生效,否则改配置下次 `run` 生效 |
+| `logout` | 退出登录并清除本机登录态(设备证书保留,重签可复用) |
+| `update check` / `download` | 自更新:检查提示;下载经 sha256 校验后**只打印** `dpkg -i` 等安装命令,不自动执行 |
+
+- 与 GUI 同语义的部分:启动时恢复「上次启用 ∩ 当前有权限」的通道(新通道默认不启用)、
+  恢复不过滤高危(高危=名称或 channel_id 含 `ssh`/`jump`)、断线退避重连 3s→10s→30s→60s、
+  端口范围默认 13000–13999。
+- IPC:daemon 在 state 目录的 `zz-cli.sock` 上监听(0600),`status`/`channels`/`enable`/
+  `disable`/`logout` 对运行中的 daemon 实时生效;高危通道 enable 时会打 ⚠ 提示但仍执行
+  (CLI 不提供「全部启用」,避免一键放开高危面)。
+- 退出码契约(`run`):`0` 正常停止;`1` 暂时性错误(网络抖动等,可自动重启);
+  `78` 需人工干预(未配置/未登录/认证失效/已登出)——systemd 单元据此
+  `RestartPreventExitStatus=78`,其余非零按 `Restart=on-failure` 自动拉起。
+- 自更新与 GUI 共用更新源(`update_url` / `update_github_repo` / `update_mirror`,配置在
+  CLI 自己的 `client.yaml`);CLI 的 `download` 不调起安装器,只下载校验并打印安装命令。
 
 ## 自动化 UI 测试
 

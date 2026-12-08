@@ -31,10 +31,11 @@ import (
 
 // ServerConfig 是 /etc/zz/server.yaml。
 type ServerConfig struct {
-	Listen  string `yaml:"listen"`
-	KeysDir string `yaml:"keys_dir"`
-	DataDir string `yaml:"data_dir"`
-	Log     struct {
+	Listen          string `yaml:"listen"`
+	KeysDir         string `yaml:"keys_dir"`
+	DataDir         string `yaml:"data_dir"`
+	ClientCertQuota int    `yaml:"client_cert_quota"` // 每账号设备证书上限;0 = 默认 3(win/mac GUI + Linux CLI)
+	Log             struct {
 		Level string `yaml:"level"`
 		File  string `yaml:"file"`
 	} `yaml:"log"`
@@ -179,6 +180,7 @@ func serverInit(args []string) error {
 	fmt.Printf("已初始化: 配置 %s\n           密钥 %s\n           数据 %s\n", *cfgPath, cfg.KeysDir, cfg.DataDir)
 	fmt.Printf("ZZ 隧道证书指纹(装到各 agent 的 zz.sha256):\n  %s\n", sg.TunnelPin().Colons())
 	fmt.Printf("配置签名公钥(agent policy.yaml 的 zz.sign_pubkey):\n  %s\n", sg.ConfigPubHex())
+	fmt.Printf("可选:在 %s 顶层补 client_cert_quota(每账号设备证书上限,默认 3)\n", *cfgPath)
 	fmt.Printf("控制台默认未启用:在 %s 补 console 段,例如\n", *cfgPath)
 	fmt.Print("  console:\n    listen: <内网 IP>:7001            # 空 = 不启控制台\n    client_addr: <内网 IP>:7000        # 员工端接入地址;留空 = 按访问控制台的主机名 + 网关端口推导\n    client_download_url: <安装包下载页> # 如 GitHub Release;留空 = 用控制台 /download\n")
 	fmt.Printf("初始管理员: %s / %s(只显示这一次,请立即保存)\n", *adminUser, pw)
@@ -282,6 +284,8 @@ func serverRun(args []string) error {
 		AgentImage:  cfg.Console.AgentImage,
 		AgentBuild:  cfg.Console.AgentBuild,
 		AgentSource: cfg.Console.AgentSource,
+
+		ClientCertQuota: cfg.ClientCertQuota,
 	})
 	if err != nil {
 		return err

@@ -265,7 +265,7 @@ func (c *Client) ReconnectInfo() (int, time.Time, string) {
 func (c *Client) EnrollDevice() error { return c.enroll("") }
 
 // ReissueDevice 用账号密码重新签发设备证书:服务端校验密码后吊销旧证书,
-// 再用本机同一私钥签发新证书(配额仍为每账号 2 张)。
+// 再用本机同一私钥签发新证书(每账号上限由服务端配置,默认 3 张)。
 func (c *Client) ReissueDevice(password string) error {
 	if password == "" {
 		return errors.New("clientcore: 重签需要账号密码")
