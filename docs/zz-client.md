@@ -79,9 +79,9 @@ Windows 的 GUI job 里各跑一次;无头 Linux 上 Fyne 原生构建依赖 X11
   加速**只作用于安装包大文件下载,且失败自动回退直连**;`latest.json` 清单始终直连 GitHub 获取,
   两条下载路径都按清单里的 `sha256` 校验,前缀无法篡改校验基准。打包可用
   `make build-gui ZZ_DEFAULT_UPDATE_MIRROR=https://ghfast.top/` 预置默认值(员工可在设置里改或清空)。
-- `update_url` 与 `update_github_repo` 都为空时,回落到源码内 `builtinUpdateGitHubRepo`
+- `update_url` 与 `update_github_repo` 都为空时,回落到源码内 `clientconfig.BuiltinUpdateGitHubRepo`
   (默认 `zchjeff/proxy_replace_vpn`),因此不带参数打包也开箱可检查更新;私有化部署可用
-  `-ldflags -X zz/internal/gui.builtinUpdateGitHubRepo=<owner/repo>` 覆盖,置空则关闭兜底。
+  `-ldflags -X zz/internal/clientconfig.BuiltinUpdateGitHubRepo=<owner/repo>` 覆盖,置空则关闭兜底。
 - 「设置 → 软件更新」可直接编辑「更新地址 / GitHub 仓库 / 下载加速源」,保存后写入 `client.yaml`;
   「自动检查更新」(默认开)控制登录后是否静默检查一次。未配置更新源时「检查更新」置灰并提示。
 - 「设置 → 软件更新」:选择稳定版/测试版,点「检查更新」。客户端向

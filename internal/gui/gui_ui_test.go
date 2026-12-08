@@ -23,6 +23,7 @@ import (
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 
+	"zz/internal/clientconfig"
 	"zz/internal/clientcore"
 	"zz/internal/proto"
 	"zz/internal/transport"
@@ -254,7 +255,7 @@ func newTestGUI(t *testing.T, fc *fakeClient) *gui {
 
 	a := test.NewApp()
 	g := &gui{
-		app: a, cfg: defaultConfig(), diag: newDiagLog(), client: fc,
+		app: a, cfg: clientconfig.DefaultConfig(), diag: newDiagLog(), client: fc,
 		cardViews: map[string]*cardView{}, cloudBox: map[string]*fyne.Container{},
 		enabled: map[string]bool{}, freq: map[string]int{},
 	}
@@ -586,13 +587,13 @@ func TestUILoginFailureKeepsLoginScreen(t *testing.T) {
 // TestUILoginPresetCollapsesFingerprint 验证预置指纹默认折叠:
 // 只显示「指纹已预置」摘要,指纹框只读;点「更换」后才展开可编辑。
 func TestUILoginPresetCollapsesFingerprint(t *testing.T) {
-	oldPin := defaultServerPin
-	defaultServerPin = strings.Repeat("cd", 32)
-	t.Cleanup(func() { defaultServerPin = oldPin })
+	oldPin := clientconfig.DefaultServerPin
+	clientconfig.DefaultServerPin = strings.Repeat("cd", 32)
+	t.Cleanup(func() { clientconfig.DefaultServerPin = oldPin })
 
 	fc := newFakeClient()
 	g := newTestGUI(t, fc)
-	g.cfg.ServerPin = defaultServerPin
+	g.cfg.ServerPin = clientconfig.DefaultServerPin
 
 	g.showLogin()
 	content := g.win.Content()
@@ -612,9 +613,9 @@ func TestUILoginPresetCollapsesFingerprint(t *testing.T) {
 // TestUILoginPresetMismatchCanAdopt 验证预置与本机保存值不一致时:
 // 默认展开提示,并提供「使用安装包预置」一键切换(老配置的升级路径)。
 func TestUILoginPresetMismatchCanAdopt(t *testing.T) {
-	oldPin := defaultServerPin
-	defaultServerPin = strings.Repeat("cd", 32)
-	t.Cleanup(func() { defaultServerPin = oldPin })
+	oldPin := clientconfig.DefaultServerPin
+	clientconfig.DefaultServerPin = strings.Repeat("cd", 32)
+	t.Cleanup(func() { clientconfig.DefaultServerPin = oldPin })
 
 	fc := newFakeClient()
 	g := newTestGUI(t, fc)
@@ -630,7 +631,7 @@ func TestUILoginPresetMismatchCanAdopt(t *testing.T) {
 		t.Fatal("预置不一致时应提供一键采用按钮")
 	}
 	test.Tap(adopt)
-	if !samePin(formEntry(t, content, "指纹").Text, defaultServerPin) {
+	if !samePin(formEntry(t, content, "指纹").Text, clientconfig.DefaultServerPin) {
 		t.Fatal("一键采用后指纹应为预置值")
 	}
 	if !containsText(content, "已切换为安装包预置") {
@@ -1259,7 +1260,7 @@ func TestUIConfigStateDirOverride(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("ZZ_STATE_DIR", dir)
 
-	cfg := defaultConfig()
+	cfg := clientconfig.DefaultConfig()
 	cfg.ServerAddr = "zz.internal:8443"
 	cfg.PortMin, cfg.PortMax = 15000, 15010
 	if err := saveClientConfig(cfg); err != nil {
@@ -1337,9 +1338,9 @@ func TestUISettingsUpdateSourceEditable(t *testing.T) {
 
 // TestUISettingsUpdateNoSourceDisablesCheck 验证无更新源时按钮置灰且不再弹模态。
 func TestUISettingsUpdateNoSourceDisablesCheck(t *testing.T) {
-	old := builtinUpdateGitHubRepo
-	builtinUpdateGitHubRepo = ""
-	t.Cleanup(func() { builtinUpdateGitHubRepo = old })
+	old := clientconfig.BuiltinUpdateGitHubRepo
+	clientconfig.BuiltinUpdateGitHubRepo = ""
+	t.Cleanup(func() { clientconfig.BuiltinUpdateGitHubRepo = old })
 
 	g := newTestGUI(t, newFakeClient())
 	g.cfg.UpdateURL = ""

@@ -23,6 +23,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"zz/internal/buildinfo"
+	"zz/internal/clientconfig"
 	"zz/internal/clientcore"
 	"zz/internal/transport"
 )
@@ -289,7 +290,7 @@ func (g *gui) showLogin() {
 	usePresetRow.Hide()
 	usePresetBtn.OnTapped = func() {
 		pin.SetText(presetPin())
-		if a := strings.TrimSpace(defaultServerAddr); a != "" {
+		if a := strings.TrimSpace(clientconfig.DefaultServerAddr); a != "" {
 			server.SetText(a)
 		}
 		pin.SetValidationError(nil)

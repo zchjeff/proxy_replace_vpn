@@ -58,11 +58,11 @@ $goflags = @(
     "-ldflags=-s",
     "-ldflags=-w",
     "-ldflags=-X=zz/internal/buildinfo.Version=$Version",
-    "-ldflags=-X=zz/internal/gui.defaultServerAddr=$Server",
-    "-ldflags=-X=zz/internal/gui.defaultServerPin=$Pin",
-    "-ldflags=-X=zz/internal/gui.defaultUpdateURL=$UpdateUrl",
-    "-ldflags=-X=zz/internal/gui.defaultUpdateGitHubRepo=$UpdateRepo",
-    "-ldflags=-X=zz/internal/gui.defaultUpdateMirror=$UpdateMirror"
+    "-ldflags=-X=zz/internal/clientconfig.DefaultServerAddr=$Server",
+    "-ldflags=-X=zz/internal/clientconfig.DefaultServerPin=$Pin",
+    "-ldflags=-X=zz/internal/clientconfig.DefaultUpdateURL=$UpdateUrl",
+    "-ldflags=-X=zz/internal/clientconfig.DefaultUpdateGitHubRepo=$UpdateRepo",
+    "-ldflags=-X=zz/internal/clientconfig.DefaultUpdateMirror=$UpdateMirror"
 )
 $env:GOFLAGS = $goflags -join " "
 

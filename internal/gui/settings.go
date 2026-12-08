@@ -27,6 +27,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"zz/internal/buildinfo"
+	"zz/internal/clientconfig"
 	"zz/internal/passpolicy"
 	"zz/internal/transport"
 	"zz/internal/updater"
@@ -535,7 +536,7 @@ func updateSourceFromValues(urlText, repoText, mirrorText string) (updater.Sourc
 		return updater.Source{}, merr
 	}
 	if repo == "" && strings.TrimSpace(urlText) == "" {
-		repo = strings.TrimSpace(builtinUpdateGitHubRepo)
+		repo = strings.TrimSpace(clientconfig.BuiltinUpdateGitHubRepo)
 	}
 	if repo != "" {
 		owner, name, _ := strings.Cut(repo, "/")

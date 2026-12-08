@@ -22,7 +22,7 @@ ZZ_DEFAULT_PIN ?=
 ZZ_DEFAULT_UPDATE_URL ?=
 ZZ_DEFAULT_UPDATE_GITHUB_REPO ?=
 ZZ_DEFAULT_UPDATE_MIRROR ?=
-GUI_LDFLAGS := $(LDFLAGS) -X zz/internal/gui.defaultServerAddr=$(ZZ_DEFAULT_SERVER) -X zz/internal/gui.defaultServerPin=$(ZZ_DEFAULT_PIN) -X zz/internal/gui.defaultUpdateURL=$(ZZ_DEFAULT_UPDATE_URL) -X zz/internal/gui.defaultUpdateGitHubRepo=$(ZZ_DEFAULT_UPDATE_GITHUB_REPO) -X zz/internal/gui.defaultUpdateMirror=$(ZZ_DEFAULT_UPDATE_MIRROR)
+GUI_LDFLAGS := $(LDFLAGS) -X zz/internal/clientconfig.DefaultServerAddr=$(ZZ_DEFAULT_SERVER) -X zz/internal/clientconfig.DefaultServerPin=$(ZZ_DEFAULT_PIN) -X zz/internal/clientconfig.DefaultUpdateURL=$(ZZ_DEFAULT_UPDATE_URL) -X zz/internal/clientconfig.DefaultUpdateGitHubRepo=$(ZZ_DEFAULT_UPDATE_GITHUB_REPO) -X zz/internal/clientconfig.DefaultUpdateMirror=$(ZZ_DEFAULT_UPDATE_MIRROR)
 REGISTRY ?= registry.example
 ZZ_AGENT_BASE_IMAGE ?= alpine:3.20
 AGENT_IMAGE_CTX ?= .build/agent-image

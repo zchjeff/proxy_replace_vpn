@@ -150,6 +150,6 @@ docker compose -f deploy/compose.server.yaml logs -f zz-server
 - 只把安装包发布到 GitHub Release 也可以：安装说明里的下载地址由 `console.client_download_url`
   指定（如 `https://github.com/<owner>/<repo>/releases/latest`）；留空才用控制台 `/download`。
 - 也可直接让客户端从 GitHub Release 取更新：在 `client.yaml` 配 `update_github_repo: <owner>/<repo>`
-  （公开仓库），或打包时用 `-X zz/internal/gui.defaultUpdateGitHubRepo=<owner>/<repo>` 预置
+  （公开仓库），或打包时用 `-X zz/internal/clientconfig.DefaultUpdateGitHubRepo=<owner>/<repo>` 预置
   （`make build-gui ZZ_DEFAULT_UPDATE_GITHUB_REPO=<owner>/<repo>`）。它优先于 `update_url`，
   仅取最新正式版；要求该 Release 已含 `latest.json` 与各平台安装包。
