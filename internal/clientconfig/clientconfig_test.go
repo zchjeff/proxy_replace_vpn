@@ -128,7 +128,9 @@ func TestLoadLegacyNoMarkerStaysPut(t *testing.T) {
 // TestLoadUpdateBuiltinFallback 验证更新源兜底链:用户配置 > 包内预置 > 内置仓库。
 func TestLoadUpdateBuiltinFallback(t *testing.T) {
 	oldURL, oldRepo, oldBuiltin := DefaultUpdateURL, DefaultUpdateGitHubRepo, BuiltinUpdateGitHubRepo
-	t.Cleanup(func() { DefaultUpdateURL, DefaultUpdateGitHubRepo, BuiltinUpdateGitHubRepo = oldURL, oldRepo, oldBuiltin })
+	t.Cleanup(func() {
+		DefaultUpdateURL, DefaultUpdateGitHubRepo, BuiltinUpdateGitHubRepo = oldURL, oldRepo, oldBuiltin
+	})
 	path := configPath(t)
 
 	// 什么都没有 -> 内置仓库兜底。

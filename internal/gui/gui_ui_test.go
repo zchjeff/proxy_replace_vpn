@@ -1281,29 +1281,30 @@ func TestUIConfigStateDirOverride(t *testing.T) {
 }
 
 // TestUpdateSourceResolution 覆盖更新源解析:仓库优先、地址回退、内置兜底与格式校验,以及下载加速源透传。
+// 解析逻辑已迁到 clientconfig 共享层(GUI 与 CLI 同一语义)。
 func TestUpdateSourceResolution(t *testing.T) {
-	src, err := updateSourceFromValues("https://console.example.com", "o/r", "")
+	src, err := clientconfig.UpdateSourceFromValues("https://console.example.com", "o/r", "")
 	if err != nil || src.GitHub == nil || src.GitHub.Owner != "o" || src.GitHub.Repo != "r" {
 		t.Fatalf("仓库优先解析失败: src=%+v err=%v", src, err)
 	}
-	src, err = updateSourceFromValues("https://console.example.com/", "", "")
+	src, err = clientconfig.UpdateSourceFromValues("https://console.example.com/", "", "")
 	if err != nil || src.GitHub != nil || src.BaseURL != "https://console.example.com" {
 		t.Fatalf("地址解析失败: src=%+v err=%v", src, err)
 	}
-	if _, err := updateSourceFromValues("", "bad", ""); err == nil {
+	if _, err := clientconfig.UpdateSourceFromValues("", "bad", ""); err == nil {
 		t.Fatal("非法仓库格式应报错")
 	}
-	if _, err := updateSourceFromValues("ftp://x", "", ""); err == nil {
+	if _, err := clientconfig.UpdateSourceFromValues("ftp://x", "", ""); err == nil {
 		t.Fatal("非 http(s) 地址应报错")
 	}
-	if _, err := updateSourceFromValues("", "o/r", "ftp://mirror"); err == nil {
+	if _, err := clientconfig.UpdateSourceFromValues("", "o/r", "ftp://mirror"); err == nil {
 		t.Fatal("非 http(s) 下载加速源应报错")
 	}
-	src, err = updateSourceFromValues("", "", "")
+	src, err = clientconfig.UpdateSourceFromValues("", "", "")
 	if err != nil || src.GitHub == nil {
 		t.Fatalf("空配置应回落到内置仓库: src=%+v err=%v", src, err)
 	}
-	src, err = updateSourceFromValues("", "o/r", "https://ghfast.top/")
+	src, err = clientconfig.UpdateSourceFromValues("", "o/r", "https://ghfast.top/")
 	if err != nil || src.GitHub == nil || src.GitHub.Mirror != "https://ghfast.top" {
 		t.Fatalf("下载加速源应透传并去尾斜杠: src=%+v err=%v", src, err)
 	}

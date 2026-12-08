@@ -24,7 +24,13 @@ const usageText = `zz — ZZ 内网服务安全接入平台
     show-cap          显示本地 cap
     cap set <cidrs>   修改本地 cap(逗号分隔 CIDR 列表)
   server <子命令>    服务端(M2,仅全量构建)
-  client <子命令>    客户端(M4,仅全量/client 构建)
+  client <子命令>    命令行客户端(仅全量/client 构建)
+    setup             首次配置服务器地址与指纹
+    login             登录(交互输入密码)
+    run               前台运行(建议用 systemd 常驻)
+    status/channels   查看状态 / 通道列表(--json 可选)
+    enable/disable    启用 / 停用通道
+    logout/update     退出登录 / 更新检查与下载
 `
 
 func main() {
@@ -53,7 +59,9 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "zz: %v\n", err)
-		os.Exit(1)
+		// clientcli.ExitError 携带语义化退出码(0/1/78):78 = 需人工干预,
+		// systemd 不应自动重启;其余错误统一退出 1。
+		os.Exit(clientExitCode(err))
 	}
 }
 

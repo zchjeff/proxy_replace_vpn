@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"image/color"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -98,7 +97,7 @@ func showSettingsDialog(g *gui) {
 		if channelSel.Selected == "测试版" {
 			ch = "beta"
 		}
-		src, err := updateSourceFromValues(updateURL.Text, updateRepo.Text, updateMirror.Text)
+		src, err := clientconfig.UpdateSourceFromValues(updateURL.Text, updateRepo.Text, updateMirror.Text)
 		if err != nil {
 			dialog.ShowError(err, g.win)
 			return
@@ -109,7 +108,7 @@ func showSettingsDialog(g *gui) {
 	update.Importance = widget.HighImportance
 	// 更新源变化即时反馈:可解析则启用按钮,否则置灰并提示未配置/格式错误。
 	refreshUpdateSource := func() {
-		if _, err := updateSourceFromValues(updateURL.Text, updateRepo.Text, updateMirror.Text); err != nil {
+		if _, err := clientconfig.UpdateSourceFromValues(updateURL.Text, updateRepo.Text, updateMirror.Text); err != nil {
 			update.Disable()
 			updateChip.Text = "未配置更新源"
 			updateChip.Color = colWarning
@@ -296,18 +295,18 @@ func showSettingsDialog(g *gui) {
 			dialog.ShowInformation("设置", "端口范围不合法(应为 1..65535 且起 ≤ 止)。", g.win)
 			return false, false
 		}
-		repo, rerr := normalizeUpdateRepo(updateRepo.Text)
+		repo, rerr := clientconfig.NormalizeUpdateRepo(updateRepo.Text)
 		if rerr != nil {
 			dialog.ShowInformation("设置", rerr.Error(), g.win)
 			return false, false
 		}
-		mirror, merr := normalizeUpdateMirror(updateMirror.Text)
+		mirror, merr := clientconfig.NormalizeUpdateMirror(updateMirror.Text)
 		if merr != nil {
 			dialog.ShowInformation("设置", merr.Error(), g.win)
 			return false, false
 		}
 		updateAddr := strings.TrimSpace(updateURL.Text)
-		if _, uerr := updateSourceFromValues(updateAddr, repo, mirror); uerr != nil {
+		if _, uerr := clientconfig.UpdateSourceFromValues(updateAddr, repo, mirror); uerr != nil {
 			dialog.ShowInformation("设置", uerr.Error(), g.win)
 			return false, false
 		}
@@ -495,67 +494,6 @@ func certExpiryWarning() string {
 	}
 }
 
-// normalizeUpdateRepo 校验并规范化「owner/repo」形式的 GitHub 更新仓库;空串原样返回。
-func normalizeUpdateRepo(repo string) (string, error) {
-	repo = strings.TrimSpace(repo)
-	if repo == "" {
-		return "", nil
-	}
-	owner, name, ok := strings.Cut(repo, "/")
-	owner, name = strings.TrimSpace(owner), strings.TrimSpace(name)
-	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-		return "", fmt.Errorf("更新仓库格式应为 owner/repo: %q", repo)
-	}
-	return owner + "/" + name, nil
-}
-
-// normalizeUpdateMirror 校验下载加速源前缀(可选):空串原样返回;非空须为 http(s):// 地址,
-// 去掉末尾斜杠。它只用于加速安装包下载(拼在完整 GitHub 地址前),清单仍直连 GitHub 校验。
-func normalizeUpdateMirror(mirror string) (string, error) {
-	raw := strings.TrimSpace(mirror)
-	if raw == "" {
-		return "", nil
-	}
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("下载加速源应为 http(s):// 开头的完整地址: %q", raw)
-	}
-	return strings.TrimRight(raw, "/"), nil
-}
-
-// updateSourceFromValues 依据界面上的「更新地址 / GitHub 仓库 / 下载加速源」构造更新源:
-// 仓库非空且合法时优先 GitHub;否则用更新地址;两者都为空时回落安装包内置仓库。
-// 下载加速源仅对 GitHub 源生效(拼在安装包地址前加速),控制台源不走加速。
-func updateSourceFromValues(urlText, repoText, mirrorText string) (updater.Source, error) {
-	repo, err := normalizeUpdateRepo(repoText)
-	if err != nil {
-		return updater.Source{}, err
-	}
-	mirror, merr := normalizeUpdateMirror(mirrorText)
-	if merr != nil {
-		return updater.Source{}, merr
-	}
-	if repo == "" && strings.TrimSpace(urlText) == "" {
-		repo = strings.TrimSpace(clientconfig.BuiltinUpdateGitHubRepo)
-	}
-	if repo != "" {
-		owner, name, _ := strings.Cut(repo, "/")
-		return updater.Source{GitHub: &updater.GitHubRepo{Owner: owner, Repo: name, Mirror: mirror}}, nil
-	}
-	raw := strings.TrimSpace(urlText)
-	u, perr := url.Parse(raw)
-	if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return updater.Source{}, fmt.Errorf("更新地址应为 http(s):// 开头的完整地址: %q", raw)
-	}
-	return updater.Source{BaseURL: strings.TrimRight(raw, "/")}, nil
-}
-
-// parseUpdateSource 依据配置决定更新源(update_github_repo 优先,其次 update_url,
-// 都为空时回落安装包内置仓库);update_mirror 是加速前缀,仅加速 GitHub 安装包下载。
-func parseUpdateSource(cfg ClientConfig) (updater.Source, error) {
-	return updateSourceFromValues(cfg.UpdateURL, cfg.UpdateGitHubRepo, cfg.UpdateMirror)
-}
-
 // autoCheckUpdateFn 是登录后自动检查更新的实现入口;自动化 UI 测试会替换成空实现,
 // 避免测试发起真实网络请求。
 var autoCheckUpdateFn = maybeAutoCheckUpdate
@@ -572,7 +510,7 @@ func maybeAutoCheckUpdate(g *gui) {
 	if strings.TrimSpace(cfg.UpdateURL) == "" && strings.TrimSpace(cfg.UpdateGitHubRepo) == "" {
 		return
 	}
-	src, err := parseUpdateSource(cfg)
+	src, err := clientconfig.UpdateSourceFromConfig(cfg)
 	if err != nil {
 		return
 	}

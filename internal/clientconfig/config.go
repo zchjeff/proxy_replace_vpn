@@ -18,12 +18,12 @@ type ClientConfig struct {
 	ServerAddr   string `yaml:"server_addr"`
 	ServerPin    string `yaml:"server_pin"`
 	User         string `yaml:"user"`
-	RememberUser bool  `yaml:"remember_user"`
-	AutoStart    bool  `yaml:"auto_start"`
-	AutoEnable   bool  `yaml:"auto_enable"`
-	RefreshSecs  int   `yaml:"refresh_secs"`
-	PortMin      int   `yaml:"port_min"`
-	PortMax      int   `yaml:"port_max"`
+	RememberUser bool   `yaml:"remember_user"`
+	AutoStart    bool   `yaml:"auto_start"`
+	AutoEnable   bool   `yaml:"auto_enable"`
+	RefreshSecs  int    `yaml:"refresh_secs"`
+	PortMin      int    `yaml:"port_min"`
+	PortMax      int    `yaml:"port_max"`
 	AltServer    string `yaml:"alt_server"`
 	// UpdateURL 是员工端自更新的服务基址(如 https://console.example.com:7001)。
 	// 空则回落到安装包内置的 DefaultUpdateURL;再空视为未配置更新。
