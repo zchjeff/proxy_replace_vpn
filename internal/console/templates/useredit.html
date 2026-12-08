@@ -65,6 +65,6 @@
     {{end}}
     </tbody>
   </table></div>
-  {{else}}<div class="empty">尚未签发设备证书(员工首次登录客户端时自动签发,每账号最多 2 张)。</div>{{end}}
+  {{else}}<div class="empty">尚未签发设备证书(员工首次登录客户端时自动签发,每账号最多 {{.CertQuota}} 张)。</div>{{end}}
 </div>
 {{end}}

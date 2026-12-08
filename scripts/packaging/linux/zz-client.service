@@ -1,0 +1,30 @@
+# ZZ 无头客户端用户级 systemd 单元(随 zz-client 安装包发布)。
+#
+# 启用(当前用户,登录会话内常驻):
+#   systemctl --user enable --now zz-client
+# 无人值守(服务器/无桌面场景,重启后不经登录也保持运行):
+#   sudo loginctl enable-linger <用户名>
+#
+# 服务读取用户级状态目录(~/.config/zz-cli:client.yaml / state.json / 设备证书),
+# 首次使用需先在终端完成:
+#   zz client setup --server <地址:端口> --pin <证书指纹>
+#   zz client login
+[Unit]
+Description=ZZ 安全通道无头客户端
+Documentation=https://github.com/zchjeff/proxy_replace_vpn
+# 60 秒内最多 5 次重启,防崩溃风暴;超过后进入 failed 状态待人工处理。
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/zz-client client run
+# 78 = 需人工干预(未配置 / 未登录 / 认证失效 / 已登出),自动重启无意义;
+# 其余非零退出码视为暂时性错误,按下面的间隔自动重启。
+Restart=on-failure
+RestartPreventExitStatus=78
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

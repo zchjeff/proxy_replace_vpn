@@ -23,6 +23,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"zz/internal/buildinfo"
+	"zz/internal/clientconfig"
 	"zz/internal/clientcore"
 	"zz/internal/transport"
 )
@@ -289,7 +290,7 @@ func (g *gui) showLogin() {
 	usePresetRow.Hide()
 	usePresetBtn.OnTapped = func() {
 		pin.SetText(presetPin())
-		if a := strings.TrimSpace(defaultServerAddr); a != "" {
+		if a := strings.TrimSpace(clientconfig.DefaultServerAddr); a != "" {
 			server.SetText(a)
 		}
 		pin.SetValidationError(nil)
@@ -527,7 +528,7 @@ func loginBrandColumn() fyne.CanvasObject {
 	)
 	brandBottom := container.NewVBox(
 		whiteText("首次登录自动签发设备证书", 11, 185),
-		whiteText("(每账号最多 2 台)", 11, 185),
+		whiteText("(上限由服务端配置)", 11, 185),
 		whiteText("登录失败 5 次将锁定 10 分钟", 11, 185),
 		vSpace(16),
 		whiteText("版本 "+buildinfo.Version, 10, 140),

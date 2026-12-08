@@ -63,6 +63,10 @@ type Config struct {
 	// AgentImage 不再使用。AgentSource 是源码归档路径(空 = 内置位置)。
 	AgentBuild  bool
 	AgentSource string
+
+	// ClientCertQuota 是每账号设备证书上限(server.yaml client_cert_quota;
+	// ≤0 归一为默认 3,覆盖 win/mac GUI + Linux headless CLI 各一台)。
+	ClientCertQuota int
 }
 
 // ConsoleConfig 是控制台 SSR 配置。
@@ -103,6 +107,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.Notify == nil {
 		cfg.Notify = notify.New("")
+	}
+	if cfg.ClientCertQuota <= 0 {
+		cfg.ClientCertQuota = 3 // 默认:win/mac GUI + Linux headless CLI
 	}
 	srv := &Server{
 		cfg:      cfg,
@@ -201,6 +208,7 @@ func (srv *Server) Run(ctx context.Context) error {
 			GatewayListen: srv.cfg.Listen,
 			DownloadURL:   srv.cfg.Console.ClientDownloadURL,
 			ReleaseDir:    srv.cfg.Console.ClientReleaseDir,
+			CertQuota:     srv.cfg.ClientCertQuota,
 		}, srv.log)
 		if err != nil {
 			return err

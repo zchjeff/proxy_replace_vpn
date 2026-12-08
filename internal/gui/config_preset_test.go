@@ -7,21 +7,23 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"zz/internal/clientconfig"
 )
 
 // TestConfigPresetFallbackAndOverride 校验安装包预置值的读取优先级:
 // 用户 client.yaml 的非空值 > 包内预置 > 空;显式留空时回落到预置。
 func TestConfigPresetFallbackAndOverride(t *testing.T) {
 	t.Setenv("ZZ_STATE_DIR", t.TempDir())
-	oldAddr, oldPin := defaultServerAddr, defaultServerPin
-	defer func() { defaultServerAddr, defaultServerPin = oldAddr, oldPin }()
+	oldAddr, oldPin := clientconfig.DefaultServerAddr, clientconfig.DefaultServerPin
+	defer func() { clientconfig.DefaultServerAddr, clientconfig.DefaultServerPin = oldAddr, oldPin }()
 
-	defaultServerAddr = "10.0.0.8:7000"
-	defaultServerPin = strings.Repeat("ab", 32)
+	clientconfig.DefaultServerAddr = "10.0.0.8:7000"
+	clientconfig.DefaultServerPin = strings.Repeat("ab", 32)
 
 	// 1) 没有 client.yaml -> 用预置
 	got := loadClientConfig()
-	if got.ServerAddr != defaultServerAddr || got.ServerPin != defaultServerPin {
+	if got.ServerAddr != clientconfig.DefaultServerAddr || got.ServerPin != clientconfig.DefaultServerPin {
 		t.Fatalf("无配置时应回落预置,得到 %+v", got)
 	}
 	if !pinMatchesPreset(got.ServerPin) {
@@ -29,7 +31,7 @@ func TestConfigPresetFallbackAndOverride(t *testing.T) {
 	}
 
 	// 2) 用户填了别的值 -> 覆盖预置,不再判为预置
-	user := defaultConfig()
+	user := clientconfig.DefaultConfig()
 	user.ServerAddr = "10.9.9.9:7000"
 	user.ServerPin = strings.Repeat("cd", 32)
 	if err := saveClientConfig(user); err != nil {
@@ -48,7 +50,7 @@ func TestConfigPresetFallbackAndOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = loadClientConfig()
-	if got.ServerPin != defaultServerPin {
+	if got.ServerPin != clientconfig.DefaultServerPin {
 		t.Fatalf("空 pin 应回落预置,得到 %q", got.ServerPin)
 	}
 }
@@ -57,11 +59,11 @@ func TestConfigPresetFallbackAndOverride(t *testing.T) {
 // 员工没改过的预置值随新安装包自动更新;手改过的值保持优先。
 func TestConfigPresetFollowsUpgrade(t *testing.T) {
 	t.Setenv("ZZ_STATE_DIR", t.TempDir())
-	oldAddr, oldPin := defaultServerAddr, defaultServerPin
-	defer func() { defaultServerAddr, defaultServerPin = oldAddr, oldPin }()
+	oldAddr, oldPin := clientconfig.DefaultServerAddr, clientconfig.DefaultServerPin
+	defer func() { clientconfig.DefaultServerAddr, clientconfig.DefaultServerPin = oldAddr, oldPin }()
 
-	defaultServerAddr = "10.0.0.8:7000"
-	defaultServerPin = strings.Repeat("ab", 32)
+	clientconfig.DefaultServerAddr = "10.0.0.8:7000"
+	clientconfig.DefaultServerPin = strings.Repeat("ab", 32)
 
 	// 首次登录:值来自预置 -> 落盘标记为预置。
 	c := loadClientConfig()
@@ -73,10 +75,10 @@ func TestConfigPresetFollowsUpgrade(t *testing.T) {
 	}
 
 	// 升级安装包换了预置 -> 自动跟随。
-	defaultServerAddr = "10.0.0.9:7000"
-	defaultServerPin = strings.Repeat("cd", 32)
+	clientconfig.DefaultServerAddr = "10.0.0.9:7000"
+	clientconfig.DefaultServerPin = strings.Repeat("cd", 32)
 	got := loadClientConfig()
-	if got.ServerAddr != defaultServerAddr || !samePin(got.ServerPin, defaultServerPin) {
+	if got.ServerAddr != clientconfig.DefaultServerAddr || !samePin(got.ServerPin, clientconfig.DefaultServerPin) {
 		t.Fatalf("未手改的预置值应跟随新包: %+v", got)
 	}
 	if !got.ServerAddrFromPreset || !got.ServerPinFromPreset {
@@ -88,7 +90,7 @@ func TestConfigPresetFollowsUpgrade(t *testing.T) {
 	if err := saveClientConfig(got); err != nil {
 		t.Fatal(err)
 	}
-	defaultServerPin = strings.Repeat("12", 32)
+	clientconfig.DefaultServerPin = strings.Repeat("12", 32)
 	got = loadClientConfig()
 	if !samePin(got.ServerPin, strings.Repeat("ef", 32)) {
 		t.Fatalf("手改指纹被预置覆盖: %+v", got)
@@ -102,11 +104,11 @@ func TestConfigPresetFollowsUpgrade(t *testing.T) {
 // 与新预置不一致也不静默覆盖;登录页用「使用安装包预置」让员工一键切换。
 func TestConfigLegacyNoMarkerStaysPut(t *testing.T) {
 	t.Setenv("ZZ_STATE_DIR", t.TempDir())
-	oldPin := defaultServerPin
-	defer func() { defaultServerPin = oldPin }()
+	oldPin := clientconfig.DefaultServerPin
+	defer func() { clientconfig.DefaultServerPin = oldPin }()
 
 	old := strings.Repeat("ab", 32)
-	defaultServerPin = strings.Repeat("cd", 32)
+	clientconfig.DefaultServerPin = strings.Repeat("cd", 32)
 	body := "server_addr: 10.0.0.8:7000\nserver_pin: " + old + "\n"
 	if err := os.WriteFile(filepath.Join(os.Getenv("ZZ_STATE_DIR"), "client.yaml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)

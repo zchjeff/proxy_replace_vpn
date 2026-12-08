@@ -658,7 +658,7 @@ v1 依赖「路由器把 A/B 的包引导到 ZZ + ZZ 不做三层转发」来强
 3. **设备证书（默认启用）**：首次登录在客户端生成密钥对，ZZ 签发客户端证书，之后走 mTLS，防止「密码泄露 + 任意机器」。
 4. 登录失败限速 + 锁定；Token 绑定设备指纹；通道列表按权限动态返回，服务端二次校验。
 5. **管理员账号独立**：控制台账号与员工账号分属两套体系，15 分钟无操作锁屏；员工账号即使属于管理员组也不能登录控制台。
-6. **设备证书上限**：首次登录自动签发（不等审批），但每账号最多 2 张有效证书，换机需管理员先吊销旧证书。
+6. **设备证书上限**：首次登录自动签发（不等审批），每账号上限由服务端配置（`server.yaml` 的 `client_cert_quota`，默认 3 张，覆盖 win/mac GUI + Linux 无头 CLI 各一台），换机需管理员先吊销旧证书。
 
 权限模型：`用户 → 组 → 通道`，通道粒度 = `channel_id + 目标`，可叠加时间段 / 最大并发 / 带宽上限。
 
@@ -788,4 +788,4 @@ stateDiagram-v2
 8. ~~`zz.endpoint` 字段~~（已定：删除）：方向是 ZZ 主动连 agent，agent 不监听控制面，配置中只保留 `zz.sha256` 用于校验连入方
 9. **安装物料加密方式**：age 或 gpg 二选一（配合一次性链接 + 24h 过期）；物料内私钥仅传输中加密，落地即 0600
 10. **各云 cap 网段与初始 allowed_ports**：cap 统一 `192.168.0.0/16`（本云 VPC）；`allowed_cidrs` 按子网收到 `/24`（办公室 `192.168.1.0/24`、A `192.168.11.0/24`、B `192.168.20.0/24`、C 待定）；`allowed_ports` 初始按现有服务列（3306 / 6379 / 22 / 53），以后靠「提升白名单」扩，不再重装
-11. **客户端形态（已定：Fyne，win + mac）**：Go 单仓单 module；核心逻辑在无 GUI 的 `clientcore`（可独立集成测试），壳是 Fyne（登录 C1 / 通道卡 C2 / 托盘 C5 / 系统通知 C8）；CI 在 macOS 与 Windows runner 上原生 `fyne package`（.app 与 NSIS 安装包），不做交叉编译；内部分发不购买代码签名证书（Windows SmartScreen「仍要运行」、macOS 首次右键打开），控制台提供下载页；每账号设备证书上限 2 张，正好覆盖 win + mac 各一台
+11. **客户端形态（已定：win/mac GUI + Linux 无头 CLI）**：Go 单仓单 module；核心逻辑在无 GUI 的 `clientcore`（可独立集成测试），桌面壳是 Fyne（登录 C1 / 通道卡 C2 / 托盘 C5 / 系统通知 C8），CI 在 macOS 与 Windows runner 上原生 `fyne package`（.app 与 NSIS 安装包），不做交叉编译；Linux 员工端是无头 CLI（`zz client` 子命令，纯 Go 可交叉编译，deb/RPM 包内带用户级 systemd 单元），与桌面 GUI 共享 `clientconfig`/`clientcore` 内核但使用独立 state 目录（`~/.config/zz-cli`），详见 `docs/zz-client.md`；内部分发不购买代码签名证书（Windows SmartScreen「仍要运行」、macOS 首次右键打开），控制台提供下载页；每账号设备证书上限可配（`client_cert_quota`，默认 3），覆盖 win/mac GUI + Linux CLI

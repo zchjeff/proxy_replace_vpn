@@ -23,6 +23,7 @@ import (
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 
+	"zz/internal/clientconfig"
 	"zz/internal/clientcore"
 	"zz/internal/proto"
 	"zz/internal/transport"
@@ -254,7 +255,7 @@ func newTestGUI(t *testing.T, fc *fakeClient) *gui {
 
 	a := test.NewApp()
 	g := &gui{
-		app: a, cfg: defaultConfig(), diag: newDiagLog(), client: fc,
+		app: a, cfg: clientconfig.DefaultConfig(), diag: newDiagLog(), client: fc,
 		cardViews: map[string]*cardView{}, cloudBox: map[string]*fyne.Container{},
 		enabled: map[string]bool{}, freq: map[string]int{},
 	}
@@ -586,13 +587,13 @@ func TestUILoginFailureKeepsLoginScreen(t *testing.T) {
 // TestUILoginPresetCollapsesFingerprint 验证预置指纹默认折叠:
 // 只显示「指纹已预置」摘要,指纹框只读;点「更换」后才展开可编辑。
 func TestUILoginPresetCollapsesFingerprint(t *testing.T) {
-	oldPin := defaultServerPin
-	defaultServerPin = strings.Repeat("cd", 32)
-	t.Cleanup(func() { defaultServerPin = oldPin })
+	oldPin := clientconfig.DefaultServerPin
+	clientconfig.DefaultServerPin = strings.Repeat("cd", 32)
+	t.Cleanup(func() { clientconfig.DefaultServerPin = oldPin })
 
 	fc := newFakeClient()
 	g := newTestGUI(t, fc)
-	g.cfg.ServerPin = defaultServerPin
+	g.cfg.ServerPin = clientconfig.DefaultServerPin
 
 	g.showLogin()
 	content := g.win.Content()
@@ -612,9 +613,9 @@ func TestUILoginPresetCollapsesFingerprint(t *testing.T) {
 // TestUILoginPresetMismatchCanAdopt 验证预置与本机保存值不一致时:
 // 默认展开提示,并提供「使用安装包预置」一键切换(老配置的升级路径)。
 func TestUILoginPresetMismatchCanAdopt(t *testing.T) {
-	oldPin := defaultServerPin
-	defaultServerPin = strings.Repeat("cd", 32)
-	t.Cleanup(func() { defaultServerPin = oldPin })
+	oldPin := clientconfig.DefaultServerPin
+	clientconfig.DefaultServerPin = strings.Repeat("cd", 32)
+	t.Cleanup(func() { clientconfig.DefaultServerPin = oldPin })
 
 	fc := newFakeClient()
 	g := newTestGUI(t, fc)
@@ -630,7 +631,7 @@ func TestUILoginPresetMismatchCanAdopt(t *testing.T) {
 		t.Fatal("预置不一致时应提供一键采用按钮")
 	}
 	test.Tap(adopt)
-	if !samePin(formEntry(t, content, "指纹").Text, defaultServerPin) {
+	if !samePin(formEntry(t, content, "指纹").Text, clientconfig.DefaultServerPin) {
 		t.Fatal("一键采用后指纹应为预置值")
 	}
 	if !containsText(content, "已切换为安装包预置") {
@@ -1259,7 +1260,7 @@ func TestUIConfigStateDirOverride(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("ZZ_STATE_DIR", dir)
 
-	cfg := defaultConfig()
+	cfg := clientconfig.DefaultConfig()
 	cfg.ServerAddr = "zz.internal:8443"
 	cfg.PortMin, cfg.PortMax = 15000, 15010
 	if err := saveClientConfig(cfg); err != nil {
@@ -1280,29 +1281,30 @@ func TestUIConfigStateDirOverride(t *testing.T) {
 }
 
 // TestUpdateSourceResolution 覆盖更新源解析:仓库优先、地址回退、内置兜底与格式校验,以及下载加速源透传。
+// 解析逻辑已迁到 clientconfig 共享层(GUI 与 CLI 同一语义)。
 func TestUpdateSourceResolution(t *testing.T) {
-	src, err := updateSourceFromValues("https://console.example.com", "o/r", "")
+	src, err := clientconfig.UpdateSourceFromValues("https://console.example.com", "o/r", "")
 	if err != nil || src.GitHub == nil || src.GitHub.Owner != "o" || src.GitHub.Repo != "r" {
 		t.Fatalf("仓库优先解析失败: src=%+v err=%v", src, err)
 	}
-	src, err = updateSourceFromValues("https://console.example.com/", "", "")
+	src, err = clientconfig.UpdateSourceFromValues("https://console.example.com/", "", "")
 	if err != nil || src.GitHub != nil || src.BaseURL != "https://console.example.com" {
 		t.Fatalf("地址解析失败: src=%+v err=%v", src, err)
 	}
-	if _, err := updateSourceFromValues("", "bad", ""); err == nil {
+	if _, err := clientconfig.UpdateSourceFromValues("", "bad", ""); err == nil {
 		t.Fatal("非法仓库格式应报错")
 	}
-	if _, err := updateSourceFromValues("ftp://x", "", ""); err == nil {
+	if _, err := clientconfig.UpdateSourceFromValues("ftp://x", "", ""); err == nil {
 		t.Fatal("非 http(s) 地址应报错")
 	}
-	if _, err := updateSourceFromValues("", "o/r", "ftp://mirror"); err == nil {
+	if _, err := clientconfig.UpdateSourceFromValues("", "o/r", "ftp://mirror"); err == nil {
 		t.Fatal("非 http(s) 下载加速源应报错")
 	}
-	src, err = updateSourceFromValues("", "", "")
+	src, err = clientconfig.UpdateSourceFromValues("", "", "")
 	if err != nil || src.GitHub == nil {
 		t.Fatalf("空配置应回落到内置仓库: src=%+v err=%v", src, err)
 	}
-	src, err = updateSourceFromValues("", "o/r", "https://ghfast.top/")
+	src, err = clientconfig.UpdateSourceFromValues("", "o/r", "https://ghfast.top/")
 	if err != nil || src.GitHub == nil || src.GitHub.Mirror != "https://ghfast.top" {
 		t.Fatalf("下载加速源应透传并去尾斜杠: src=%+v err=%v", src, err)
 	}
@@ -1337,9 +1339,9 @@ func TestUISettingsUpdateSourceEditable(t *testing.T) {
 
 // TestUISettingsUpdateNoSourceDisablesCheck 验证无更新源时按钮置灰且不再弹模态。
 func TestUISettingsUpdateNoSourceDisablesCheck(t *testing.T) {
-	old := builtinUpdateGitHubRepo
-	builtinUpdateGitHubRepo = ""
-	t.Cleanup(func() { builtinUpdateGitHubRepo = old })
+	old := clientconfig.BuiltinUpdateGitHubRepo
+	clientconfig.BuiltinUpdateGitHubRepo = ""
+	t.Cleanup(func() { clientconfig.BuiltinUpdateGitHubRepo = old })
 
 	g := newTestGUI(t, newFakeClient())
 	g.cfg.UpdateURL = ""

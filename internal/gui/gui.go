@@ -24,6 +24,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
+	"zz/internal/clientconfig"
 	"zz/internal/clientcore"
 	"zz/internal/proto"
 )
@@ -355,28 +356,25 @@ func (g *gui) restoreEnabled() {
 	}
 	g.mu.Lock()
 	auto := g.cfg.AutoEnable
-	saved := make(map[string]bool, len(g.cfg.EnabledChannels))
-	for _, id := range g.cfg.EnabledChannels {
-		saved[id] = true
-	}
+	saved := g.cfg.EnabledChannels
 	g.mu.Unlock()
 
-	restored := map[string]bool{}
-	if auto {
-		for _, ch := range c.Channels() {
-			if !saved[ch.View.ChannelID] {
-				continue
-			}
-			restored[ch.View.ChannelID] = true
-			if ch.Listening {
-				continue
-			}
-			go func(id string) {
-				if _, err := c.ConnectChannel(id); err != nil {
-					g.diag.add("恢复启用失败 " + id + ": " + err.Error())
-				}
-			}(ch.View.ChannelID)
+	chans := c.Channels()
+	visible := make([]string, 0, len(chans))
+	for _, ch := range chans {
+		visible = append(visible, ch.View.ChannelID)
+	}
+	// 恢复集语义与 CLI 客户端共享:上次启用 ∩ 当前可见通道,AutoEnable 关闭时空集。
+	restored := clientconfig.RestoreSet(saved, visible, auto)
+	for _, ch := range chans {
+		if !restored[ch.View.ChannelID] || ch.Listening {
+			continue
 		}
+		go func(id string) {
+			if _, err := c.ConnectChannel(id); err != nil {
+				g.diag.add("恢复启用失败 " + id + ": " + err.Error())
+			}
+		}(ch.View.ChannelID)
 	}
 	g.mu.Lock()
 	g.enabled = restored
@@ -409,14 +407,7 @@ func (g *gui) clearEnabled() {
 // persistEnabled 把当前启用集合写回 cfg.EnabledChannels 并落盘(记住上次启用配置)。
 func (g *gui) persistEnabled() {
 	g.mu.Lock()
-	ids := make([]string, 0, len(g.enabled))
-	for id, on := range g.enabled {
-		if on {
-			ids = append(ids, id)
-		}
-	}
-	sort.Strings(ids)
-	g.cfg.EnabledChannels = ids
+	g.cfg.EnabledChannels = clientconfig.SortedIDs(g.enabled)
 	cfg := g.cfg
 	g.mu.Unlock()
 	if err := saveClientConfig(cfg); err != nil {
@@ -466,9 +457,10 @@ func (g *gui) stopAll() {
 	g.refresh(true)
 }
 
+// isHighRisk 报告通道是否高危(名称或通道 ID 含 ssh/jump);判定语义与 CLI 客户端
+// 共享(见 clientconfig.IsHighRisk)。
 func (g *gui) isHighRisk(v proto.ChannelView) bool {
-	s := strings.ToLower(v.Name + " " + v.ChannelID)
-	return strings.Contains(s, "ssh") || strings.Contains(s, "jump")
+	return clientconfig.IsHighRisk(v)
 }
 
 func (g *gui) refresh(force bool) {

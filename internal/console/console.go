@@ -126,6 +126,18 @@ type ClientConfig struct {
 	DownloadURL string
 	// ReleaseDir 是控制台托管的安装包发布目录;空 = 不托管。
 	ReleaseDir string
+	// CertQuota 是每账号设备证书上限(服务端 server.New 已归一;字面量构造
+	// 未设置时由 certQuota() 兜底为默认 3)。
+	CertQuota int
+}
+
+// certQuota 返回每账号设备证书上限,未设置(≤0)时兜底为默认 3。
+// 兜底放在读取处而非 New:测试与嵌入方可能用字面量构造 Console。
+func (c *Console) certQuota() int {
+	if c.client.CertQuota <= 0 {
+		return 3
+	}
+	return c.client.CertQuota
 }
 
 // New 构造控制台并解析模板。agentImage 是镜像仓库地址(空 = registry.example

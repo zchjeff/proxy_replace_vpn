@@ -13,3 +13,5 @@ zz-gui
 *.key
 *.tgz
 *.age
+# 本地测试镜像需要直接 COPY agent 源码归档(make docker-test-local 的 Dockerfile.local)
+!dist/zz-agent-src.tgz

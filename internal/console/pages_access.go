@@ -249,6 +249,7 @@ func (c *Console) pageUserEdit(w http.ResponseWriter, r *http.Request, user stri
 	c.render(w, r, "useredit", map[string]any{
 		"User": user, "U": u, "Groups": gcs,
 		"Channels": ccs, "Certs": certs,
+		"CertQuota": c.certQuota(),
 	})
 }
 
@@ -294,7 +295,7 @@ func (c *Console) userBundle(w http.ResponseWriter, r *http.Request, user string
 	b.WriteString("\n使用步骤:\n")
 	fmt.Fprintf(&b, "1. 打开 %s 下载对应平台安装包并安装。\n", downloadURL)
 	b.WriteString("2. 打开 zz 客户端:核对服务器地址与指纹(预置正确则直接登录),输入账号密码登录。\n")
-	b.WriteString("3. 首次登录自动签发设备证书(每账号最多 2 台);换机请联系管理员吊销旧证书。\n")
+	fmt.Fprintf(&b, "3. 首次登录自动签发设备证书(每账号最多 %d 台);换机请联系管理员吊销旧证书。\n", c.certQuota())
 	_ = c.st.Log(r.Context(), user, "client.bundle", u.Name, "下载接入配置")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="zz-onboarding-`+safeASCII(u.Name)+`.txt"`)

@@ -1,6 +1,7 @@
 name: build
 
-# 只负责「员工端」zz-gui 的打包与版本发布。
+# 只负责「员工端」的打包与版本发布：zz-gui 桌面版（macOS/Windows）与
+# zz-client 无头 CLI（Linux deb/RPM）。
 # zz 服务端与云侧 agent 不在本流水线内构建/发布。
 #   - 手动 workflow_dispatch：构建 macOS/Windows 安装包（研发版号，不发布），供验证。
 #   - 在 GitHub「Create a new release」发布 v* 标签的 Release（release: published）：
@@ -179,11 +180,74 @@ jobs:
             dist/zz-gui.exe
           if-no-files-found: error
 
+  # Linux 无头员工端：纯 Go（CGO_ENABLED=0）可在 ubuntu runner 直接交叉编译，
+  # 产出 deb/RPM（用户级 systemd 单元）amd64 + arm64。
+  # latest.json 的 linux/amd64、linux/arm64 键由本 job 的产物填充：
+  # Linux 平台员工端以无头 CLI（zz-client）为准，非 GUI 包。
+  cli-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: 计算版本号
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            v="${GITHUB_REF_NAME#v}"
+          else
+            v="0.0.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "版本: $v"
+      - name: 安装打包依赖
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq dpkg-dev rpm
+      - name: 构建 Linux 无头客户端安装包
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          ZZ_DEFAULT_UPDATE_URL: ${{ vars.ZZ_UPDATE_URL }}
+          ZZ_DEFAULT_UPDATE_GITHUB_REPO: ${{ vars.ZZ_UPDATE_GITHUB_REPO }}
+          ZZ_DEFAULT_UPDATE_MIRROR: ${{ vars.ZZ_UPDATE_MIRROR || 'https://ghfast.top/' }}
+        run: |
+          make package-client-linux GUI_VERSION="$VERSION" VERSION="$VERSION" BUILD_NUMBER="$BUILD_NUMBER" \
+            ZZ_DEFAULT_UPDATE_URL="$ZZ_DEFAULT_UPDATE_URL" ZZ_DEFAULT_UPDATE_GITHUB_REPO="$ZZ_DEFAULT_UPDATE_GITHUB_REPO" \
+            ZZ_DEFAULT_UPDATE_MIRROR="$ZZ_DEFAULT_UPDATE_MIRROR"
+      - name: 安装冒烟
+        run: |
+          deb=$(ls dist/zz-client_*_amd64.deb)
+          sudo dpkg -i "$deb"
+          [ -x /usr/bin/zz-client ] || { echo "缺少 /usr/bin/zz-client" >&2; exit 1; }
+          [ -f /usr/lib/systemd/user/zz-client.service ] || { echo "缺少 systemd 用户单元" >&2; exit 1; }
+          systemd-analyze verify /usr/lib/systemd/user/zz-client.service
+          /usr/bin/zz-client version
+          # setup 后未登录:run 应退 78(需人工干预,systemd 不自动重启的语义)。
+          /usr/bin/zz-client client setup --server 127.0.0.1:1 \
+            --pin 0000000000000000000000000000000000000000000000000000000000000000 \
+            --state-dir /tmp/zz-smoke
+          set +e
+          /usr/bin/zz-client client run --state-dir /tmp/zz-smoke
+          rc=$?
+          set -e
+          [ "$rc" -eq 78 ] || { echo "未登录时 run 应退出 78,实际 $rc" >&2; exit 1; }
+          /usr/bin/zz-client client status --state-dir /tmp/zz-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zz-client-linux
+          path: |
+            dist/zz-client_*.deb
+            dist/zz-client-*.rpm
+            dist/zz-client-*-linux-*.tar.gz
+          if-no-files-found: error
+
   # 版本发布：在 GitHub「Create a new release」发布后（release: published）运行，
-  # 汇总 macOS/Windows 产物并附加到该 Release（保留你在页面上填写的标题与说明）。
+  # 汇总 macOS/Windows/Linux 产物并附加到该 Release（保留你在页面上填写的标题与说明）。
   release:
     if: github.event_name == 'release' && startsWith(github.ref, 'refs/tags/v')
-    needs: [test, gui-macos, gui-windows]
+    needs: [test, gui-macos, gui-windows, cli-linux]
     runs-on: ubuntu-latest
     steps:
       - name: 汇总各平台产物

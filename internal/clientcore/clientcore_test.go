@@ -6,6 +6,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"zz/internal/transport"
 )
@@ -55,6 +56,40 @@ func TestLocalPortRangeFallback(t *testing.T) {
 	defer ln.Close()
 	if got := ln.Addr().(*net.TCPAddr).Port; got == 14060 {
 		t.Fatal("should fall back to random port when range is exhausted")
+	}
+}
+
+// 回归:DisconnectChannel 曾在持 listenersMu 时调 localUDP.close,
+// 而 close→sendUDPClose 会再拿 listenersMu 删 udpRefs,UDP 通道有已建立
+// 会话( sid≠0)时同 goroutine 重入,永久死锁。
+func TestDisconnectUDPChannelWithFlowNoDeadlock(t *testing.T) {
+	c := testClient(t, 0, 0)
+	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lu := &localUDP{
+		channelID: "ch-udp-deadlock",
+		pc:        pc,
+		client:    c,
+		flows:     map[string]*udpFlow{"127.0.0.1:1": {sid: 7}},
+	}
+	c.listenersMu.Lock()
+	c.udps["ch-udp-deadlock"] = lu
+	c.listenersMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		c.DisconnectChannel("ch-udp-deadlock")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("DisconnectChannel 死锁:sendUDPClose 在持锁路径内重入 listenersMu")
+	}
+	if _, still := c.udps["ch-udp-deadlock"]; still {
+		t.Fatal("通道应已从 udps 摘除")
 	}
 }
 

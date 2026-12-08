@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -354,7 +355,7 @@ func (sess *clientSession) handleAuthPassword(ctx context.Context, s transport.S
 		ExpiresInS:   int(tokenAccessTTL.Seconds()),
 		Channels:     sess.channelViews(ctx),
 		CertCount:    certCount,
-		CertQuota:    2,
+		CertQuota:    sess.srv.cfg.ClientCertQuota,
 	})
 }
 
@@ -386,7 +387,7 @@ func (sess *clientSession) handleAuthToken(ctx context.Context, s transport.Stre
 		ExpiresInS: int(tokenAccessTTL.Seconds()),
 		Channels:   sess.channelViews(ctx),
 		CertCount:  certCount,
-		CertQuota:  2,
+		CertQuota:  sess.srv.cfg.ClientCertQuota,
 	})
 }
 
@@ -459,14 +460,15 @@ func (sess *clientSession) handleCertEnroll(ctx context.Context, s transport.Str
 			}
 		}
 	} else {
-		// 每账号最多 2 张(覆盖 win+mac)
+		// 每账号设备证书上限可配(server.yaml client_cert_quota,默认 3)
 		n, err := sess.srv.st.CountClientCerts(ctx, u.ID)
 		if err != nil {
 			sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Msg: err.Error()})
 			return
 		}
-		if n >= 2 {
-			sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Code: proto.E1004, Msg: "每账号最多 2 张设备证书"})
+		if n >= sess.srv.cfg.ClientCertQuota {
+			sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: false, Code: proto.E1004,
+				Msg: fmt.Sprintf("每账号最多 %d 张设备证书", sess.srv.cfg.ClientCertQuota)})
 			return
 		}
 	}
@@ -485,7 +487,7 @@ func (sess *clientSession) handleCertEnroll(ctx context.Context, s transport.Str
 	}
 	_ = sess.srv.st.Log(ctx, u.Name, action, serial, "")
 	n, _ := sess.srv.st.CountClientCerts(ctx, u.ID)
-	sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: true, Count: n, Quota: 2,
+	sess.reply(s, env, proto.TypeCertResp, proto.CertResp{OK: true, Count: n, Quota: sess.srv.cfg.ClientCertQuota,
 		CertPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))})
 }
 

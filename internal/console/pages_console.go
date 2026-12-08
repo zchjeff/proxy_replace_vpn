@@ -2094,6 +2094,7 @@ func (c *Console) pageDownload(w http.ResponseWriter, r *http.Request, user stri
 		"ClientAddr":        c.clientAddrFor(r),
 		"ClientDownloadURL": strings.TrimSpace(c.client.DownloadURL),
 		"TunnelPin":         c.sg.TunnelPin().Colons(),
+		"CertQuota":         c.certQuota(),
 	})
 }
 

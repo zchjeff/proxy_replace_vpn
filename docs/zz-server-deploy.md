@@ -62,6 +62,7 @@ init 做四件事，**输出只此一次，立即抄存进密码管理器**：
 listen: 0.0.0.0:7000          # 客户端接入网关
 keys_dir: /etc/zz/keys         # init 生成的密钥
 data_dir: /var/lib/zz          # SQLite 数据库与备份
+client_cert_quota: 3           # 每账号设备证书上限(win/mac GUI + Linux CLI);空/0 = 默认 3
 log:
     level: info
     file: /var/log/zz/server.log
@@ -86,6 +87,7 @@ notify:
 - 私有 registry 不可达时开 `console.agent_build: true`：物料额外带 `Dockerfile`/`.dockerignore`/`src/`（`make agent-src` 生成的源码子集，`build-server` 已自动生成；容器镜像内置 `/usr/share/zz/agent-src.tgz`），目标机 `docker compose up -d --build` 现场构建。归档不在约定位置时用 `console.agent_source` 指定；首次构建需能拉 golang/alpine 基础镜像（`build.args` 可覆盖）；
 - `listen` 默认 `0.0.0.0:7000`，7000 端口在部分网络环境可能被占（无关紧要，但测试机上注意）。
 - 控制台「用户 → 编辑 → 下载接入配置」里的**服务器地址**取自 `console.client_addr`；留空时按"访问控制台的主机名 + 网关端口"推导（从 `192.168.5.40:7001` 打开 → `192.168.5.40:7000`）。控制台与网关不同机、或控制台挂在反代/域名后时必须显式配置，否则员工拿到的是控制台地址。安装包下载地址取 `console.client_download_url`，留空才回落到控制台 `/download`。
+- `client_cert_quota`（顶层，默认 3）是每账号设备证书上限：超出后 enroll 返回 E1004（文案带实际值），换机需管理员先吊销旧证书；控制台下载页与接入配置说明里的数字随该配置动态生成。
 
 ## 5. docker compose 部署
 
@@ -141,6 +143,9 @@ docker compose -f deploy/compose.server.yaml logs -f zz-server
   `{name,sha256,size,kind}`。
   macOS 现按架构分别构建：Apple Silicon 与 Intel 各出一个包（文件名带 `-arm64` / `-amd64`），
   清单用精确平台键 `darwin/arm64`、`darwin/amd64`，避免 Intel 机器拿到 arm64 包。
+  Linux 键 `linux/amd64`、`linux/arm64` 指向 **zz-client**（无头 CLI）的 deb 包（`cli-linux`
+  job 交叉编译 + 打包，kind 为 deb，RPM 同名键下不发——清单一平台一键）；GUI 桌面包与 CLI 包
+  共用同一发布流程与 `SHA256SUMS`。
 - 服务端把 `<client_release_dir>`（默认 `DataDir/client-releases`，可配 `client_release_dir`）
   作为公开只读目录对外提供：`GET /updates/latest.json`、`GET /updates/file/<name>`（无需登录）。
 - 部署时把 Release 里的安装包与 `latest.json` 一起放到该目录；员工端按清单里的 sha256 校验后
@@ -150,6 +155,6 @@ docker compose -f deploy/compose.server.yaml logs -f zz-server
 - 只把安装包发布到 GitHub Release 也可以：安装说明里的下载地址由 `console.client_download_url`
   指定（如 `https://github.com/<owner>/<repo>/releases/latest`）；留空才用控制台 `/download`。
 - 也可直接让客户端从 GitHub Release 取更新：在 `client.yaml` 配 `update_github_repo: <owner>/<repo>`
-  （公开仓库），或打包时用 `-X zz/internal/gui.defaultUpdateGitHubRepo=<owner>/<repo>` 预置
+  （公开仓库），或打包时用 `-X zz/internal/clientconfig.DefaultUpdateGitHubRepo=<owner>/<repo>` 预置
   （`make build-gui ZZ_DEFAULT_UPDATE_GITHUB_REPO=<owner>/<repo>`）。它优先于 `update_url`，
   仅取最新正式版；要求该 Release 已含 `latest.json` 与各平台安装包。

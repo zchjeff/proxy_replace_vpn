@@ -15,7 +15,7 @@
   </div>
   <div class="card">
     <h2>员工客户端</h2>
-    <p>客户端用于建立本地监听端口并接入 ZZ;安装包内置服务器地址与指纹,员工装好核对后直接登录,首次登录自动签发设备证书(每账号最多 2 张)。</p>
+    <p>客户端用于建立本地监听端口并接入 ZZ;安装包内置服务器地址与指纹,员工装好核对后直接登录,首次登录自动签发设备证书(每账号最多 {{.CertQuota}} 张,上限由服务端配置)。</p>
     <div class="kv">
       <div class="k">接入地址</div><div class="mono">{{if .ClientAddr}}{{.ClientAddr}}{{else}}未配置(在 server.yaml 设置 console.client_addr){{end}}</div>
       <div class="k">隧道指纹</div><div class="mono" style="word-break:break-all">{{.TunnelPin}}</div>
