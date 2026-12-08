@@ -178,6 +178,66 @@ func TestBuildAgentPackageListenPort(t *testing.T) {
 	}
 }
 
+// 物料内敏感文件(policy/cap/证书/私钥)必须保持 0600:
+// agent 自检要求 cap.yaml 0600,解压侧(如 Windows 中转)丢权限会直接拒绝启动。
+func TestBuildAgentPackageFileModes(t *testing.T) {
+	dir := t.TempDir()
+	sg, err := Init(filepath.Join(dir, "keys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := sg.BuildAgentPackage(filepath.Join(dir, "out"), AgentPackageOptions{
+		CloudID:  "a",
+		CapCIDRs: []string{"10.0.0.0/8"},
+		Tag:      "v1.2.3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(pkg.ArchivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	modes := map[string]int64{} // name(去顶层目录) -> mode
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := strings.SplitN(filepath.ToSlash(hdr.Name), "/", 2)
+		if len(parts) == 2 {
+			modes[parts[1]] = hdr.Mode
+		}
+	}
+	// 必须严格 0600 的敏感文件:白名单与私钥(agent.crt 是公钥证书,0644 属常规)。
+	for _, name := range []string{
+		"etc/zz/policy.yaml",
+		"etc/zz/cap.yaml",
+		"etc/zz/certs/agent.key",
+	} {
+		mode, ok := modes[name]
+		if !ok {
+			t.Fatalf("物料缺少 %s", name)
+		}
+		if mode != 0o600 {
+			t.Fatalf("物料内 %s 权限应为 0600,实际 %#o", name, mode)
+		}
+	}
+	if mode, ok := modes["etc/zz/certs/agent.crt"]; !ok || mode != 0o644 {
+		t.Fatalf("物料内 agent.crt 应存在且 0644(公钥证书),实际 %#o", mode)
+	}
+}
+
 // 源码归档含路径穿越时整包拒绝。
 func TestBuildAgentPackageRejectsTraversal(t *testing.T) {
 	dir := t.TempDir()
