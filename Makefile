@@ -15,22 +15,23 @@ GUI_OS ?= $(shell $(GO) env GOOS)
 DOCKER_COMPOSE ?= docker compose
 DOCKER_GOARCH ?= $(or $(shell docker info --format '{{.Architecture}}' 2>/dev/null | sed 's/aarch64/arm64/;s/x86_64/amd64/'),arm64)
 LDFLAGS := -s -w -X zz/internal/buildinfo.Version=$(VERSION)
-# 安装包预置(client_download):发布时把服务器地址与指纹编进 zz-gui。
+# 安装包预置(client_download):发布时把服务器地址与指纹编进员工端
+# (zz-gui 与 zz-client 共用 clientconfig 注入点)。
 # 例:make build-gui ZZ_DEFAULT_SERVER=10.0.0.8:7000 ZZ_DEFAULT_PIN=<64hex>
 ZZ_DEFAULT_SERVER ?=
 ZZ_DEFAULT_PIN ?=
 ZZ_DEFAULT_UPDATE_URL ?=
 ZZ_DEFAULT_UPDATE_GITHUB_REPO ?=
 ZZ_DEFAULT_UPDATE_MIRROR ?=
-GUI_LDFLAGS := $(LDFLAGS) -X zz/internal/clientconfig.DefaultServerAddr=$(ZZ_DEFAULT_SERVER) -X zz/internal/clientconfig.DefaultServerPin=$(ZZ_DEFAULT_PIN) -X zz/internal/clientconfig.DefaultUpdateURL=$(ZZ_DEFAULT_UPDATE_URL) -X zz/internal/clientconfig.DefaultUpdateGitHubRepo=$(ZZ_DEFAULT_UPDATE_GITHUB_REPO) -X zz/internal/clientconfig.DefaultUpdateMirror=$(ZZ_DEFAULT_UPDATE_MIRROR)
+PRESET_LDFLAGS := $(LDFLAGS) -X zz/internal/clientconfig.DefaultServerAddr=$(ZZ_DEFAULT_SERVER) -X zz/internal/clientconfig.DefaultServerPin=$(ZZ_DEFAULT_PIN) -X zz/internal/clientconfig.DefaultUpdateURL=$(ZZ_DEFAULT_UPDATE_URL) -X zz/internal/clientconfig.DefaultUpdateGitHubRepo=$(ZZ_DEFAULT_UPDATE_GITHUB_REPO) -X zz/internal/clientconfig.DefaultUpdateMirror=$(ZZ_DEFAULT_UPDATE_MIRROR)
 REGISTRY ?= registry.example
 ZZ_AGENT_BASE_IMAGE ?= alpine:3.20
 AGENT_IMAGE_CTX ?= .build/agent-image
 AGENT_IMAGE_REF ?= $(REGISTRY)/zz/zz-agent:$(VERSION)
 AGENT_SRC_ARCHIVE ?= dist/zz-agent-src.tgz
 
-.PHONY: build-server build-agent build-client build-gui version agent-src test test-gui test-ui test-ui-console test-e2e lint fyne-tool clean \
-	package-linux package-windows package-macos \
+.PHONY: build-server build-agent build-client build-client-linux build-gui version agent-src test test-gui test-ui test-ui-console test-e2e lint fyne-tool clean \
+	package-linux package-client-linux package-windows package-macos \
 	build-agent-image push-agent-image \
 	docker-build docker-up docker-down docker-test docker-logs docker-local-bin docker-build-local docker-test-local
 
@@ -68,6 +69,14 @@ build-client:
 	CGO_ENABLED=0 $(GO) build -tags client -trimpath -ldflags "$(LDFLAGS)" \
 		-o dist/zz-client-$(VERSION) ./cmd/zz
 
+# 无头客户端 Linux 二进制:纯 Go,可在任意平台交叉编译 amd64+arm64。
+# 供 package-client-linux 打 deb/RPM;预置注入与 zz-gui 共用 PRESET_LDFLAGS。
+build-client-linux:
+	for arch in amd64 arm64; do \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -tags client -trimpath \
+			-ldflags "$(PRESET_LDFLAGS)" -o dist/zz-client-linux-$$arch ./cmd/zz; \
+	done
+
 # GUI 客户端:须在目标平台原生执行(fyne package 出 .app / .zip / .tar.gz)
 # 先安装 Fyne 打包工具(不要用旧路径 fyne.io/fyne/v2/cmd/fyne):
 #   make fyne-tool
@@ -80,7 +89,7 @@ build-gui:
 else
 build-gui:
 	mkdir -p dist
-	CGO_ENABLED=1 $(GO) build -trimpath -ldflags "$(GUI_LDFLAGS)" -o $(CURDIR)/dist/zz-gui ./cmd/zz-gui
+	CGO_ENABLED=1 $(GO) build -trimpath -ldflags "$(PRESET_LDFLAGS)" -o $(CURDIR)/dist/zz-gui ./cmd/zz-gui
 	cd dist && $(FYNE) package --executable $(CURDIR)/dist/zz-gui -src $(CURDIR)/cmd/zz-gui -name zz -appVersion $(GUI_VERSION) -appBuild $(BUILD_NUMBER) -os $(GUI_OS)
 endif
 
@@ -99,6 +108,18 @@ package-linux:
 	$(MAKE) build-gui GUI_OS=linux
 	sh scripts/packaging/linux/build-deb.sh "$(GUI_VERSION)" "$$(dpkg --print-architecture)"
 	sh scripts/packaging/linux/build-rpm.sh "$(GUI_VERSION)" "$$(uname -m)"
+
+# 无头客户端 Linux 安装包：deb + RPM（含用户级 systemd 单元），amd64 + arm64。
+# 二进制纯 Go 可交叉编译，但打包依赖 dpkg-deb/rpmbuild，须在 Linux 运行。
+# 发布后 latest.json 的 linux/amd64、linux/arm64 键指向 zz-client 包
+# （Linux 员工端以无头 CLI 为准）。
+package-client-linux:
+	@case "$$(uname -s)" in Linux) ;; *) echo "package-client-linux 需在 Linux 上运行" >&2; exit 1;; esac
+	$(MAKE) build-client-linux
+	sh scripts/packaging/linux/build-deb-cli.sh "$(GUI_VERSION)" amd64
+	sh scripts/packaging/linux/build-rpm-cli.sh "$(GUI_VERSION)" amd64
+	sh scripts/packaging/linux/build-deb-cli.sh "$(GUI_VERSION)" arm64
+	sh scripts/packaging/linux/build-rpm-cli.sh "$(GUI_VERSION)" arm64
 
 # Windows 安装包：需在 Windows 上原生构建（Fyne/cgo + Inno Setup 6）。
 package-windows:
@@ -141,6 +162,7 @@ docker-test:
 	$(DOCKER_COMPOSE) up -d --build --wait
 	$(DOCKER_COMPOSE) run --rm --no-deps client-a
 	$(DOCKER_COMPOSE) run --rm --no-deps client-b
+	$(DOCKER_COMPOSE) run --rm --no-deps client-cli
 
 test-e2e: docker-test
 
@@ -163,6 +185,7 @@ docker-test-local: docker-local-bin
 	ZZ_DOCKERFILE=Dockerfile.local $(DOCKER_COMPOSE) up -d --build --wait
 	$(DOCKER_COMPOSE) run --rm --no-deps client-a
 	$(DOCKER_COMPOSE) run --rm --no-deps client-b
+	$(DOCKER_COMPOSE) run --rm --no-deps client-cli
 
 docker-logs:
 	$(DOCKER_COMPOSE) logs -f server agent-a agent-b

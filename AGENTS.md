@@ -16,9 +16,11 @@ ZZ 内网服务安全接入平台:员工客户端本机端口 → QUIC/TCP 隧�
 | `zz`(`-tags agent`) | `make build-agent` | 云上 agent,物理剔除 signer/store/console 代码 |
 | `zz`(`-tags client`) | `make build-client` | 无 GUI 客户端 CLI |
 | `zz-gui` | `make build-gui` | Fyne 壳(`cmd/zz-gui` 与 `internal/gui` 均 `//go:build cgo`) |
+| `zz-client` 安装包 | `make package-client-linux` | Linux 无头员工端 deb/RPM(含用户级 systemd 单元);二进制纯 Go 可交叉编译,打包需 Linux 上的 dpkg-deb/rpmbuild |
 
 - **签名/存储/控制台代码绝不能进 agent 二进制**:这些包带 `//go:build !agent && !client`,动 build tag 前先想清楚信任边界(agent 不能是 ZZ 的傀儡)。
-- GUI/Fyne 依赖 cgo + OpenGL,**不做交叉编译**;`make package-linux/windows/macos` 只能在对应平台原生跑。
+- GUI/Fyne 依赖 cgo + OpenGL,**不做交叉编译**;`make package-linux/windows/macos` 只能在对应平台原生跑。无头 CLI(`-tags client`)是纯 Go,可交叉编译,不受此限。
+- 无头 CLI 的 systemd 退出码契约:`run` 退 78 = 需人工干预(未配置/未登录/认证失效/登出),单元用 `RestartPreventExitStatus=78`;其余非零视为暂时性错误可自动重启。
 - fyne 打包工具装 `fyne.io/tools/cmd/fyne@latest`(`make fyne-tool`),不是旧的 `fyne.io/fyne/v2/cmd/fyne`。
 - 版本注入 `-X zz/internal/buildinfo.Version=...`;`internal/buildinfo/flavor*.go` 按 tag 设 `Flavor`。
 
@@ -32,7 +34,7 @@ make lint               # go vet ./...
 make test-gui           # Fyne test driver 离屏 GUI 测试(须在目标平台原生跑,Linux CI 用 xvfb-run)
 make test-ui-console    # 控制台 Playwright E2E(真实 zz 二进制 + 临时 SQLite + Chromium)
 make test-ui            # 控制台 E2E + GUI 离屏测试
-make docker-test        # Docker 双云联合测试(server + 2 agent + 2 backend + client)
+make docker-test        # Docker 双云联合测试(server + 2 agent + 2 backend + client + 无头 CLI 客户端)
 make docker-test-local  # Docker Hub 不可达时:本机交叉编译 linux 二进制塞 alpine
 make docker-up / docker-logs / docker-down
 ```
@@ -45,7 +47,7 @@ make docker-up / docker-logs / docker-down
 
 - **已知红项是实现缺口,不是环境问题,不要强行改绿**:服务端不发 `CHANNELS_CHANGED` / `FORCE_LOGOUT`、GUI 无周期拉取、E4001 几乎不触发。清单见 `docs/zz-test-automation.md` §4.4 与 `e2e/console/tests/12-gaps.spec.js`。
 - 控制台 E2E 每轮重新 `zz server init` + CLI 播种 + admin 登录态复用;产物(截图/HTML 报告/server.log)在 `test-results/<日期>/ui-console/`;端口与产物目录可用 `ZZ_E2E_CONSOLE_PORT` / `ZZ_E2E_TUNNEL_PORT` / `ZZ_E2E_RESULTS` 覆盖(默认 17801/17802)。
-- Docker 联合栈(根 `compose.yaml`,project `zz-e2e`):宿主 `17000` 网关(tcp+udp)、`17001` 控制台、`18443/18444` agent;账号 `alice/alice-pw-000`(云 a)、`bob/bob-pw-000`(云 b);连接指纹 `ZZ_PIN` 取自 `docker compose exec server cat /var/lib/zz/test.env`。客户端 `docker compose run --rm client-a`,成功打印 `SELFTEST-CLIENT-OK`。
+- Docker 联合栈(根 `compose.yaml`,project `zz-e2e`):宿主 `17000` 网关(tcp+udp)、`17001` 控制台、`18443/18444` agent;账号 `alice/alice-pw-000`(云 a)、`bob/bob-pw-000`(云 b);连接指纹 `ZZ_PIN` 取自 `docker compose exec server cat /var/lib/zz/test.env`。客户端 `docker compose run --rm client-a`,成功打印 `SELFTEST-CLIENT-OK`;无头 CLI 客户端 `docker compose run --rm client-cli`(真实 zz client 子命令链路,成功打印 `SELFTEST-CLIENT-CLI-OK`)。
 - **每账号设备证书上限 2 张**:客户端 state 在命名卷里,`down -v` 后用同一账号反复登记会撞配额。
 - macOS Docker 的 UDP/QUIC 不稳,以 Linux 为准;本环境 Docker Hub 常不可达,联合测试走 `make docker-test-local`。
 

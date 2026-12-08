@@ -3,6 +3,7 @@
 #   docker compose up -d --build
 #   docker compose run --rm client-a
 #   docker compose run --rm client-b
+#   docker compose run --rm client-cli
 #   docker compose down -v
 #
 # 宿主机端口:
@@ -191,6 +192,31 @@ services:
       backend-b:
         condition: service_started
 
+  # 无头 CLI 客户端:走真实 zz client 子命令(setup/login/run/IPC/转发/登出),
+  # 与 client-a/b(直连 clientcore 的 zzselftest)互补,专测 CLI 层。
+  # 默认不随 up 启动:docker compose run --rm client-cli。
+  # 状态在命名卷里,重跑复用设备证书与登录态(每账号证书配额有限)。
+  client-cli:
+    <<: *zz
+    profiles: ["test"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        . /run/zz/test.env
+        exec zz-cli-selftest server:7000 "$$ZZ_PIN" alice "$$ZZ_PASSWORD_A" ch-a-01 ch-a-02
+    networks: [ctrl]
+    volumes:
+      - zz-data:/run/zz:ro
+      - ./scripts/e2e/cli-selftest.sh:/usr/local/bin/zz-cli-selftest:ro
+      - client-cli-state:/tmp/zz-cli-state
+    depends_on:
+      server:
+        condition: service_healthy
+      agent-a:
+        condition: service_started
+      backend-a:
+        condition: service_started
+
 networks:
   ctrl:
   cloud-a:
@@ -213,3 +239,4 @@ volumes:
   agent-b-log:
   client-a-state:
   client-b-state:
+  client-cli-state:
